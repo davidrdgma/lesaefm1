@@ -2,34 +2,13 @@
 /* EASEL core: low pass gate. See easel_lpg.h. */
 #include "easel_lpg.h"
 
-/* log2(x) for x > 0, init only: exponent from the bits, then Newton on easel_exp2f (|error| < 1e-6). */
-static float lpg_log2(float x)
-{
-    easel_fu_t v;
-    float m, y;
-    int i;
-    v.f = x;
-    y = (float)((int32_t)((v.u >> 23) & 0xFFu) - 127);
-    v.u = (v.u & 0x007FFFFFu) | 0x3F800000u;             /* mantissa in [1, 2) */
-    m = v.f;
-    {
-        float t = m - 1.0f;
-        for (i = 0; i < 4; i++) {
-            float p = easel_exp2f(t);
-            t -= (p - m) / (p * 0.693147181f);
-        }
-        y += t;
-    }
-    return y;
-}
-
 void easel_lpg_init(easel_lpg_t *g, float sample_rate)
 {
     float fs = easel_clampf(sample_rate, 8000.0f, 192000.0f);
     float t = EASEL_LPG_FC_MIN / (2.0f * fs);             /* pi fc / fs in turns of 2 pi */
     float G = easel_sin_c(t) / easel_sin_c(t + 0.25f);    /* tan(pi fc / fs) */
     g->k_min = G / (1.0f + G);
-    g->oct = lpg_log2(EASEL_LPG_K_MAX / g->k_min);
+    g->oct = easel_log2f(EASEL_LPG_K_MAX / g->k_min);
     g->s1 = g->s2 = 0.0f;
     g->mode = g->prev = EASEL_LPG_BOTH;
     g->xf = 0u;

@@ -123,23 +123,30 @@ static void osc_params_apply(easel_cx_params_t *p)   /* the new controls into th
     p->pw = (float)osc_pv[P_PW] / 100.0f;    /* 50 / 100: exactly the core's default 0.5 */
 }
 
-/* The low pass gate after the oscillator: envelope (gate: a note or the drone; trigger: each note-on) -> vactrol ->
- * LPG. Off at boot (the bypass: the previous voice, bit for bit); turning it on or off crossfades the two paths over
- * LPG_XF samples. The ENV page sets K1 attack, K2 sustain, K3 decay, K4 the LPG mode (not saved). */
+/* The low pass gate after the oscillator: envelope (gate: a note or the drone; strikes: note-ons, the pulser, the
+ * sequencer, ROUTE K2) -> vactrol -> LPG. Off at boot (the bypass: the previous voice, bit for bit); turning it on or
+ * off crossfades the two paths over LPG_XF samples. The ENV page sets K1 attack, K2 sustain, K3 decay, K4 the LPG mode,
+ * and ALGO the envelope's mode (provisional, not saved): SUSTAINED (at boot: the previous envelope) holds the top while
+ * a key or the drone holds the gate; TRANSIENT gives the whole attack, sustain time and decay at each strike whatever
+ * the gate (the 208's switch: pulser or sequencer strikes over a held drone, percussion). Times 1 ms .. 60 s. */
 static easel_env_t env;
 static easel_vactrol_t vac;
 static easel_lpg_t lpg;
 static float ctl_buf[APP_BLOCK], lpg_buf[APP_BLOCK];
+static float env_cv[APP_BLOCK];          /* the envelope's output this block, 0..1, untouched: the LPGs' drives are copies
+                                          * (a modulation matrix will read it as a source: not done yet) */
 static const uint16_t TIME_MS[] = {1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200, 300, 500, 700, 1000, 1500,
-                                   2000, 3000, 5000, 7000, 10000};
+                                   2000, 3000, 5000, 7000, 10000, 15000, 20000, 30000, 60000};   /* the slow drones' */
 #define TIME_N ((int32_t)(sizeof TIME_MS / sizeof TIME_MS[0]))
 enum { LPG_OFF, LPG_VCA, LPG_LPF, LPG_BOTH, LPG_MODES };
 static const char *const LPG_NAME[LPG_MODES] = {"OFF", "VCA", "LPF", "BOTH"};
+static const char *const ENV_MODE_NAME[EASEL_ENV_MODES] = {"SUSTAINED", "TRANSIENT"};
 #define LPG_XF 256
 static volatile int32_t env_a_i = 3;     /* K1 (ENV page): attack, TIME_MS index: 5 ms */
 static volatile int32_t env_s_i;         /* K2: sustain, 0 = none, else TIME_MS[i - 1] */
 static volatile int32_t env_d_i = 15;    /* K3: decay: 500 ms */
 static volatile int32_t lpg_mode_i;      /* K4: LPG_OFF.. */
+static volatile int32_t env_mode_i = EASEL_ENV_SUSTAINED;   /* ALGO (ENV page): the envelope's mode */
 static uint8_t env_trig;                 /* a note-on since the last block (audio interrupt only) */
 static float lpg_level = 0.25f, tail_vel = 1.0f;   /* the LPG path's level: the last note's velocity, kept for the tail */
 static int32_t lpg_mix;                  /* 0 = bypass .. LPG_XF = the LPG path */
@@ -227,6 +234,19 @@ static void src_fill(int32_t src, const float *env_out, float *drive, uint32_t n
 }
 static int32_t env_ms(int32_t i) { return TIME_MS[clamp(i, 0, TIME_N - 1)]; }
 static int32_t sus_ms(int32_t i) { return i > 0 ? TIME_MS[clamp(i - 1, 0, TIME_N - 1)] : 0; }
+/* The envelope's times as a modulation matrix will address them (not done yet): by id, in seconds, and as 0..1 on the
+ * core's time curve (easel_env_norm_from_time: equal steps are equal ratios; modulation will add there, then
+ * easel_env_time_from_norm). A sustain of 0 (none) reads 0. Its CV is env_cv. */
+enum { EP_ATTACK, EP_SUSTAIN, EP_DECAY, EP_COUNT };
+static float env_param_s(int id)
+{
+    return (float)(id == EP_ATTACK ? env_ms(env_a_i) : (id == EP_SUSTAIN ? sus_ms(env_s_i) : env_ms(env_d_i))) * 0.001f;
+}
+static float env_param_norm(int id)
+{
+    float s = env_param_s(id);
+    return s > 0.0f ? easel_env_norm_from_time(s) : 0.0f;
+}
 #define NOTE_DEFAULT 57                  /* the pitch before any note: A3 = 220 Hz */
 static volatile int32_t last_note = NOTE_DEFAULT;   /* the pitch: the last note played (the drone keeps it) */
 static volatile float cur_hz;            /* the oscillator's frequency now */
@@ -375,8 +395,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     easel_ev_clear(&cut_ev);
     easel_ev_merge(&cut_ev, &pev);
     easel_ev_merge(&cut_ev, &adv_ev);       /* (the sequencer's value steps at each advance, pulse or not) */
-    easel_env_set(&env, (float)env_ms(env_a_i) * 0.001f, (float)sus_ms(env_s_i) * 0.001f,
-                  (float)env_ms(env_d_i) * 0.001f);
+    easel_env_set(&env, env_param_s(EP_ATTACK), env_param_s(EP_SUSTAIN), env_param_s(EP_DECAY));
+    easel_env_set_mode(&env, (easel_env_mode_t)env_mode_i);
     for (a = 0; a < n; a = b) {
         uint8_t src = (uint8_t)((a == 0 && key ? EVB_KEYS : 0) | (easel_ev_at(&pev, a) ? EVB_PULSE : 0)
                                 | (easel_ev_at(&sev, a) ? EVB_SEQ : 0));   /* what happens at this sample */
@@ -406,13 +426,13 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         easel_cx_set(&osc, &osc_par);
         easel_cx_render_mod(&osc, osc_buf + a, mod_buf + a, b - a);   /* the core: mono float; and the modulator heard */
         easel_env_gate(&env, gate, strike);
-        easel_env_run(&env, ctl_buf + a, b - a);
+        easel_env_run(&env, env_cv + a, b - a);
         easel_random_smooth(&rnd, b - a, 44100.0f, RND_TAU);
         seq_sm += (seq_cv[a] - seq_sm) * ((float)(b - a) / (SEQ_TAU * 44100.0f + (float)(b - a)));
     }
     /* envelope / pulser -> each LPG's source -> its vactrol -> its LPG, always running (a switch finds them warm) */
-    src_fill(lpg2_src, ctl_buf, cell2_buf, n);          /* channel 2's drive first: it reads the envelope */
-    src_fill(lpg1_src, ctl_buf, ctl_buf, n);
+    src_fill(lpg2_src, env_cv, cell2_buf, n);           /* env_cv stays the envelope's CV */
+    src_fill(lpg1_src, env_cv, ctl_buf, n);
     easel_vactrol_run(&vac, ctl_buf, n);
     easel_vactrol_run(&vac2, cell2_buf, n);
     if (mode != LPG_OFF)
@@ -505,7 +525,8 @@ void app_init(void)
     easel_random_init(&rnd, RND_SEED);
     easel_seq_init(&seq);
     easel_spring_init(&spring, 44100.0f);
-    (void)param_set_norm;                    /* the hook for a modulation matrix / presets: not called yet */
+    (void)param_set_norm;                    /* the hooks for a modulation matrix / presets: not called yet */
+    (void)env_param_norm;
     pev.n = sev.n = adv_ev.n = cut_ev.n = 0u;
     pev.dropped = sev.dropped = adv_ev.dropped = cut_ev.dropped = 0u;
 }
@@ -836,6 +857,10 @@ static void speak(void)
             mod_text(k, o);
             text_cat(t, o);
         }
+        if (page == PAGE_ENV) {
+            text_cat(t, ". ENV MODE ");
+            text_cat(t, ENV_MODE_NAME[env_mode_i]);
+        }
         if (midi_count) {                    /* the last MIDI message in, as the screen shows it */
             static const char *const PORT[NPORTS] = {"USB", "BLE", "TRS"};
             static const char HEX[] = "0123456789ABCDEF";
@@ -1013,6 +1038,9 @@ static void input(void)
         if (k == EN_ALGO && FM1B_BLE_CENTRAL && ui.looking) {
             btdev_choose(btdev_pick() + e);
             ble_device_say();
+        } else if (k == EN_ALGO && page == PAGE_ENV) {   /* the envelope's mode (provisional) */
+            env_mode_i = clamp(env_mode_i + e, 0, EASEL_ENV_MODES - 1);
+            app_say("ENV MODE", ENV_MODE_NAME[env_mode_i]);
         } else if (is_mod_enc(k)) {
             mod_turn(k, e);
         } else if (k == EN_PRESET) {             /* the main wave: on in turn, both ways, round */
@@ -1099,11 +1127,15 @@ static void draw(void)
              || (i == (uint32_t)B_SEL && (page == PAGE_MODOSC || page == PAGE_MODDST)));
     for (i = 0; i < NE; i++) {
         int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
-        int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u;
-        cv_text(x, y, &FONT_XS, is_mod_enc(i) ? mod_name(i) : ENC_NAME[i], lit ? C_HI : C_GRAY);
-        if (is_mod_enc(i))                   /* K1..K4: the value they set; the others: their count */
+        int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u, env_mode_enc = i == EN_ALGO && page == PAGE_ENV;
+        cv_text(x, y, &FONT_XS, is_mod_enc(i) ? mod_name(i) : (env_mode_enc ? "ENV MODE" : ENC_NAME[i]),
+                lit ? C_HI : C_GRAY);
+        if (is_mod_enc(i))                   /* K1..K4: the value they set; ALGO on ENV: the mode; others: their count */
             mod_text(i, t);
-        else
+        else if (env_mode_enc) {
+            t[0] = 0;
+            text_cat(t, ENV_MODE_NAME[env_mode_i]);
+        } else
             int_text(ui.turns[i], t);
         cv_text(x, y + 13, &FONT_XS, t, lit ? C_WHITE : C_DIM);
     }
@@ -1249,6 +1281,14 @@ int app_expect(const char *what, int *got)
         *got = lpg_mix;
     else if (!strcmp(what, "env1000"))       /* the envelope and the vactrol cell now, x 1000 */
         *got = (int)(env.level * 1000.0f + 0.5f);
+    else if (!strcmp(what, "env_mode"))      /* ALGO on the ENV page: 0 sustained, 1 transient */
+        *got = env_mode_i;
+    else if (!strcmp(what, "env_stage"))     /* 0 idle, 1 attack, 2 sustain, 3 decay */
+        *got = env.stage;
+    else if (!strcmp(what, "envcv1000"))     /* the envelope's CV (env_cv), the block's last sample, x 1000 */
+        *got = (int)(env_cv[APP_BLOCK - 1] * 1000.0f + 0.5f);
+    else if (!strncmp(what, "envnorm", 7))   /* envnormN: EP_* N on the time curve, x 1000 */
+        *got = (int)(env_param_norm(atoi(what + 7) % EP_COUNT) * 1000.0f + 0.5f);
     else if (!strcmp(what, "cell1000"))
         *got = (int)(vac.l * 1000.0f + 0.5f);
     else if (!strcmp(what, "mix1"))          /* MIX page: the channels' levels, % */

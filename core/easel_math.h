@@ -74,6 +74,25 @@ static inline float easel_exp2f(float x)
     return p * s.f;
 }
 
+/* log2(x) for x > 0 (normal floats): exponent from the bits, then Newton on easel_exp2f (|error| < 1e-6). Four
+ * exp2f: for set-up and control-rate code, not per sample. */
+static inline float easel_log2f(float x)
+{
+    easel_fu_t v;
+    float m, y, t;
+    int i;
+    v.f = x;
+    y = (float)((int32_t)((v.u >> 23) & 0xFFu) - 127);
+    v.u = (v.u & 0x007FFFFFu) | 0x3F800000u;             /* mantissa in [1, 2) */
+    m = v.f;
+    t = m - 1.0f;
+    for (i = 0; i < 4; i++) {
+        float p = easel_exp2f(t);
+        t -= (p - m) / (p * 0.693147181f);
+    }
+    return y + t;
+}
+
 /* turns/sample -> Q32 increment. Negative, NaN -> 0; >= 0.45 -> EASEL_INC_MAX. Round to nearest. */
 static inline uint32_t easel_inc_from_turns(float t)
 {
