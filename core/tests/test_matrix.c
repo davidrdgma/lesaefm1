@@ -195,7 +195,7 @@ static void t_pairs_capacity(void)
     TU_CHECK(easel_mx_connect(&m, EASEL_MX_SRC_SEQ, EASEL_MX_DST_PERIOD, 0.5f) == 3, "free once faded");
     /* bad arguments */
     TU_CHECK(!easel_mx_set(&m, 16, EASEL_MX_SRC_ENV, EASEL_MX_DST_AM, 1, 1), "slot 16");
-    TU_CHECK(!easel_mx_set(&m, 0, (easel_mx_src_t)8, EASEL_MX_DST_AM, 1, 1), "src 8");
+    TU_CHECK(!easel_mx_set(&m, 0, EASEL_MX_SRC_COUNT, EASEL_MX_DST_AM, 1, 1), "src past the last");
     TU_CHECK(!easel_mx_set(&m, 0, EASEL_MX_SRC_ENV, (easel_mx_dst_t)-1, 1, 1), "dst -1");
     TU_CHECK(easel_mx_connect(&m, EASEL_MX_SRC_ENV, (easel_mx_dst_t)8, 1) == -1, "connect dst 8");
     easel_mx_set(&m, 0, EASEL_MX_SRC_MODOSC, EASEL_MX_DST_PITCH, NAN, 1); TU_CHECK(m.c[0].depth == 0.0f, "NaN depth -> 0");

@@ -1,0 +1,982 @@
+# EASEL prototype: the performance functions (all off at boot: the previous sound, bit for bit). ALGO opens PERF
+# (K1 portamento OFF / ON / LEGATO, K2 glide time, K3 the PRESSURE source UNI / BI, K4 the sequencer's pitch QUANT /
+# CONT), turned again CLOCK (K1 arpeggiator OFF / UP / DOWN / UPDOWN / RANDOM, K2 the pulser's clock INT / MIDI,
+# K3 DIV, K4 the MIDI clock's state); on the ENV page ALGO stays the envelope's mode. The pressure: "key K down VEL
+# PRESS" (PRESS 0..100 % -> touch_pressure 0..127). The MIDI clock: "midi F8" at 120 BPM (24 a quarter, 20.83 ms),
+# FA Start, FB Continue, FC Stop. Keys: 4 A3 (57, 220 Hz), 7 C4, 11 E4, 16 A4. WAVs checked by tools/run_proto.sh.
+wait 600
+expect porta 0
+expect glide_ms 200
+expect press_bi 0
+expect seq_cont 0
+expect arp 0
+expect sync 0
+expect clk_div 6
+expect clk_run 0
+expect arp_note -1
+
+# 1. the pages: ALGO opens PERF, then CLOCK, then PERF; on ENV it is the envelope's mode as before
+spin ALGO 1
+wait 30
+expect page 11
+spin ALGO 1
+wait 30
+expect page 12
+spin ALGO -1
+wait 30
+expect page 11
+shot perf_page.png
+tap ENV
+wait 30
+expect page 1
+spin ALGO 1
+wait 30
+expect env_mode 1
+expect page 1
+spin ALGO -1
+wait 30
+expect env_mode 0
+tap ENV
+wait 30
+expect page 0
+
+# 2. pressure -> the matrix (slot 1: PRESSURE -> PITCH +50 %: +12 st at full pressure). UNI: none 0 st, full +12 st;
+#    BI: none -12 st. Then PRESSURE -> LPG1 -100 % (VCA): pressing closes the gate smoothly, no click
+spin SELECT 1
+wait 30
+expect page 10
+spin K1 8
+spin K3 50
+wait 30
+expect pat_src 8
+expect pat_depth 50
+key 4 down 100 0
+wait 300
+expect press_raw 0
+expect pitch100 22000
+key 4 down 100 100
+wait 400
+expect press_raw 127
+expect press1000 1000
+expect pitch100 44000
+wav press_up.wav
+wait 500
+wavstop
+key 4 down 100 50
+wait 400
+expect press_raw 64
+expect press1000 504
+spin ALGO 1
+wait 30
+expect page 11
+spin K3 1
+wait 30
+expect press_bi 1
+key 4 down 100 0
+wait 400
+expect pitch100 11000
+spin K3 -1
+wait 400
+expect press_bi 0
+expect pitch100 22000
+spin SELECT 1
+wait 30
+expect page 10
+spin K2 5
+spin K3 -150
+wait 30
+expect pat_dst 5
+expect pat_depth -100
+tap ENV
+wait 30
+spin K4 1
+wait 300
+expect lpg 1
+wav press_lpg.wav
+wait 200
+key 4 down 100 25
+wait 300
+key 4 down 100 50
+wait 300
+key 4 down 100 100
+wait 400
+expect cell1000 <80
+key 4 down 100 50
+wait 300
+key 4 down 100 0
+wait 400
+expect cell1000 >990
+wavstop
+key 4 up
+wait 30
+expect press_raw 0
+spin SELECT 1
+wait 30
+spin K4 -2
+wait 300
+expect mx_used 0
+expect mx_busy 0
+tap ENV
+wait 30
+spin K4 -1
+wait 300
+expect lpg 0
+tap ENV
+wait 30
+expect page 0
+
+# 3. portamento (200 ms: 95 % of the way). ON: A3 then A4, not overlapping: it glides. LEGATO: not overlapping, a jump;
+#    A4 over a held A3, a glide; A4 let go, back to A3 gliding (the note priority as before). OFF: a jump
+spin ALGO 1
+wait 30
+expect page 11
+spin K1 1
+wait 30
+expect porta 1
+key 4 down 100
+wait 300
+expect glide100 5700
+key 4 up
+wait 30
+wav porta_on.wav
+key 16 down 100
+wait 100
+expect glide100 >6000
+expect glide100 <6800
+wait 900
+expect glide100 6900
+key 16 up
+wait 300
+wavstop
+spin K1 1
+wait 30
+expect porta 2
+key 4 down 100
+wait 20
+expect glide100 5700
+expect pitch100 22000
+wav porta_legato.wav
+wait 300
+key 16 down 100
+wait 100
+expect note 69
+expect glide100 >6000
+expect glide100 <6800
+key 16 up
+wait 100
+expect note 57
+expect glide100 >5800
+expect glide100 <6300
+wait 600
+expect glide100 5700
+wavstop
+key 4 up
+wait 300
+spin K1 -2
+wait 30
+expect porta 0
+key 16 down 100
+wait 20
+expect pitch100 44000
+key 16 up
+wait 300
+
+# 4. the sequencer's pitch: stage 1 at 30 %, 12 st of depth, on the drone's A4 (the last note played): QUANT 3.6 ->
+#    4 st (554.37 Hz), CONT 3.6 st (541.70 Hz)
+tap EDIT
+wait 30
+expect page 5
+spin K3 12
+wait 30
+expect seq_pitch 12
+tap EDIT
+wait 30
+spin K2 30
+wait 30
+expect seq_val1 30
+tap PLAY
+wait 300
+expect pitch100 55437
+spin ALGO 1
+wait 30
+expect page 11
+spin K4 1
+wait 100
+expect seq_cont 1
+expect pitch100 54170
+wav seq_cont.wav
+wait 600
+wavstop
+spin K4 -1
+wait 30
+expect seq_cont 0
+tap PLAY
+wait 30
+tap EDIT
+wait 30
+expect page 5
+spin K3 -12
+tap EDIT
+wait 30
+spin K2 -30
+wait 30
+expect seq_pitch 0
+expect seq_val1 0
+
+# 5. MIDI clock: SYNC MIDI, the pulser on (CYCLE: under the clock it fires at each DIV of it), LPG 1 (VCA) on the
+#    pulser, the sequencer advanced by it. Ticks without Start: the tempo is measured, nothing fires
+spin ALGO 1
+wait 30
+spin ALGO 1
+wait 30
+expect page 12
+spin K2 1
+wait 30
+expect sync 1
+tap LFO
+wait 30
+expect page 3
+spin K1 2
+wait 30
+expect pulser 2
+tap LFO
+wait 30
+spin K1 2
+wait 30
+expect lpg1_src 2
+tap EDIT
+wait 30
+spin K1 2
+wait 30
+expect seq_adv 2
+tap ENV
+wait 30
+spin K4 1
+wait 30
+expect lpg 1
+tap ENV
+wait 30
+expect page 0
+
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+expect clk_run 0
+expect clk_ticks 48
+expect pulses 0
+expect clk_bpm10 >1182
+expect clk_bpm10 <1218
+# Start: a firing every 6 ticks (sixteenths, 125 ms): 16 in 96 ticks; the sequencer from stage 1
+midi FA
+wav clk_run.wav
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+wavstop
+expect clk_run 1
+expect clk_bpm10 >1194
+expect clk_bpm10 <1206
+expect pulses 16
+expect seq_steps 16
+expect seq_stage 1
+# Stop: ticks go on, nothing fires; Continue: on from where it stopped
+midi FC
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+expect clk_run 0
+expect pulses 16
+midi FB
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+expect clk_run 1
+expect pulses 20
+# Start again: back to the top (the next tick fires, the sequencer on stage 1)
+midi FA
+midi F8
+wait 19
+expect pulses 21
+expect seq_stage 1
+# DIV 1/8 (12 ticks): 4 firings in 48 ticks
+spin ALGO 1
+wait 30
+spin ALGO 1
+wait 30
+expect page 12
+spin K3 -2
+wait 30
+expect clk_div 12
+midi FA
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 18
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+expect pulses 25
+midi FC
+wait 30
+# back: the pulser off first (nothing fires on the way), the clock internal, the routes as at boot
+tap LFO
+wait 30
+expect page 3
+spin K1 -2
+wait 30
+expect pulser 0
+spin ALGO 1
+wait 30
+spin ALGO 1
+wait 30
+expect page 12
+spin K2 -1
+spin K3 2
+wait 30
+expect sync 0
+expect clk_div 6
+tap LFO
+wait 30
+tap LFO
+wait 30
+expect page 4
+spin K1 -2
+wait 30
+expect lpg1_src 0
+tap EDIT
+wait 30
+spin K1 -2
+wait 30
+expect seq_adv 0
+tap ENV
+wait 30
+spin K4 -1
+wait 300
+expect lpg 0
+expect pulses 25
+tap ENV
+wait 30
+expect page 0
+
+# 6. the arpeggiator. First, no loop: the pulser TRIG triggered by the keys (EXT KEYS), the arpeggio stepping at its
+#    firings: three keys, three firings (the arpeggio's notes do not trigger the pulser)
+spin ALGO 1
+wait 30
+spin ALGO 1
+wait 30
+expect page 12
+spin K1 1
+wait 30
+expect arp 1
+tap LFO
+wait 30
+spin K1 1
+wait 30
+expect pulser 1
+tap LFO
+wait 30
+spin K3 1
+wait 30
+expect pulse_ext 1
+key 4 down 100
+wait 300
+expect arp_note 57
+expect note 57
+key 7 down 100
+wait 300
+key 11 down 100
+wait 300
+expect pulses 28
+wait 1000
+expect pulses 28
+key 4 up
+key 7 up
+key 11 up
+wait 100
+expect arp_note -1
+expect note -1
+expect held 0
+spin K3 -1
+wait 30
+expect pulse_ext 0
+# UP, DOWN, UPDOWN over A3 C4 E4 (0 3 7 st), the pulser CYCLE 250 ms, the LPG off (a steady tone)
+tap LFO
+wait 30
+tap LFO
+wait 30
+expect page 3
+spin K1 1
+wait 30
+expect pulser 2
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 300
+expect held 3
+wav arp_up.wav
+wait 2700
+wavstop
+spin ALGO 1
+wait 30
+spin ALGO 1
+wait 30
+expect page 12
+spin K1 1
+wait 300
+expect arp 2
+wav arp_down.wav
+wait 2700
+wavstop
+spin K1 1
+wait 300
+expect arp 3
+wav arp_updown.wav
+wait 2700
+wavstop
+spin K1 1
+wait 300
+expect arp 4
+expect arp_note >56
+expect arp_note <65
+wait 260
+expect arp_note >56
+expect arp_note <65
+# a MIDI note joins the arpeggio and leaves it; all let go: nothing sounds, nothing hangs
+midi 90 45 64
+wait 600
+expect held 4
+midi 80 45 00
+wait 30
+expect held 3
+key 4 up
+key 7 up
+key 11 up
+wait 100
+expect held 0
+expect arp_note -1
+expect note -1
+wav arp_silent.wav
+wait 500
+wavstop
+spin K1 -4
+wait 30
+expect arp 0
+tap LFO
+wait 30
+spin K1 -2
+wait 30
+expect pulser 0
+spin ALGO 1
+wait 30
+expect page 11
+expect kdrop 0
+expect ev_dropped 0

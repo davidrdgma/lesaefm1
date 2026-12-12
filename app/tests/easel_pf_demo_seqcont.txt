@@ -1,0 +1,81 @@
+# EASEL prototype, performance demo 3: the sequencer's pitch continuous (CONT). Five stages 0 17 41 68 100 %, 7 st
+# of depth: 0, 1.19, 2.87, 4.76, 7 st (between the semitones), advanced by the pulser (CYCLE 300 ms), whose pulses strike
+# a TRANSIENT envelope (1 ms, 200 ms) through LPG 1 (BOTH); ratio 1.5, PM 0.25, reverb 20 %. Ten seconds; at 5 s the
+# depth goes to 12 st: the same stages, wider intervals (0, 2.04, 4.92, 8.16, 12 st), still off the semitones.
+wait 600
+spin K1 2
+spin K2 5
+wait 30
+expect ratio1000 1500
+expect pm100 25
+tap ENV
+wait 30
+spin ALGO 1
+spin K1 -3
+spin K3 -2
+spin K4 3
+wait 30
+expect env_mode 1
+expect decay_ms 200
+tap LFO
+wait 30
+spin K2 1
+wait 30
+expect period_ms 300
+tap LFO
+wait 30
+spin K2 3
+wait 30
+expect env_trig 3
+tap EDIT
+wait 30
+spin K1 2
+spin K3 7
+wait 30
+expect seq_adv 2
+expect seq_pitch 7
+tap EDIT
+wait 30
+spin K1 1
+spin K2 -8
+spin K1 1
+spin K2 -9
+spin K1 1
+spin K2 -7
+wait 30
+expect seq_val2 17
+expect seq_val3 41
+expect seq_val4 68
+tap FX
+wait 30
+spin K1 20
+wait 30
+spin ALGO 1
+wait 30
+expect page 11
+spin K4 1
+wait 30
+expect seq_cont 1
+tap PLAY
+wait 30
+tap LFO
+wait 30
+expect page 3
+wav demo_pf_seqcont.wav
+spin K1 2
+wait 5000
+tap EDIT
+wait 30
+expect page 5
+spin K3 5
+wait 30
+expect seq_pitch 12
+wait 5000
+tap LFO
+wait 30
+expect page 3
+spin K1 -2
+wait 2500
+wavstop
+expect kdrop 0
+expect ev_dropped 0

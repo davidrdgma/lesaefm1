@@ -5,7 +5,7 @@
 static const easel_mx_src_info_t SRC_INFO[EASEL_MX_SRC_COUNT] = {
     {"MODOSC", "", -1.0f, 1.0f}, {"ENV", "", 0.0f, 1.0f}, {"PULSER", "", 0.0f, 1.0f},
     {"RND1", "", -1.0f, 1.0f}, {"RND2", "", -1.0f, 1.0f}, {"RND3", "", -1.0f, 1.0f}, {"RND4", "", -1.0f, 1.0f},
-    {"SEQ", "", 0.0f, 1.0f},
+    {"SEQ", "", 0.0f, 1.0f}, {"PRESSURE", "", -1.0f, 1.0f},
 };
 static const easel_mx_dst_info_t DST_INFO[EASEL_MX_DST_COUNT] = {
     {"PITCH", "st", 24.0f, 0u, 0u}, {"PM", "turns", 2.0f, 1u, 0u}, {"TIMBRE", "", 1.0f, 1u, 0u},

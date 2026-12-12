@@ -21,6 +21,8 @@
  *   PULSER   unipolar  0..1   the pulser's decaying ramp.
  *   RND1..4  bipolar  -1..1   the Source of Uncertainty's four held values, 2 v - 1 (0 before the first draw).
  *   SEQ      unipolar  0..1   the sequencer's stage value (held, steps at each advance).
+ *   PRESSURE -1..1            the keys' pressure: the caller gives it unipolar (0..1, 0 at rest) or bipolarised
+ *                             (2 p - 1: -1 at rest, +1 at full pressure), smoothed.
  * DESTINATIONS (offset = clamp(sum of depth x source, -1, 1) x full scale; the caller clamps base + offset to the
  * destination's own legal range):
  *   PITCH    +-24 semitones     applied per tick (the oscillator ramps its increment); no smoothing: a stepped source
@@ -46,8 +48,8 @@
  * through the matrix (MODOSC -> MODFREQ, MODOSC -> PM, PULSER -> PERIOD, ENV -> LPG ...) has an explicit delay: one
  * tick (EASEL_MX_TICK samples), or for PERIOD the rest of the audio block (applied at the next block).
  *
- * EXTENSION. Sources are numbered values the caller supplies, the matrix does not know where they come from: key
- * pressure and macros will be new source ids (after EASEL_MX_SRC_SEQ), new destinations new ids; the connection
+ * EXTENSION. Sources are numbered values the caller supplies, the matrix does not know where they come from: macros
+ * will be new source ids (after EASEL_MX_SRC_PRESSURE), new destinations new ids; the connection
  * table is plain data (easel_mx_conn_t) for presets to store. None of them exists yet.
  * Cost per tick: one multiply-add per active connection, one clamp and one pole per destination. */
 #ifndef EASEL_MATRIX_H
@@ -62,7 +64,8 @@
 #define EASEL_MX_MODOSC_HI   80.0f
 
 typedef enum { EASEL_MX_SRC_MODOSC = 0, EASEL_MX_SRC_ENV, EASEL_MX_SRC_PULSER, EASEL_MX_SRC_RND1, EASEL_MX_SRC_RND2,
-               EASEL_MX_SRC_RND3, EASEL_MX_SRC_RND4, EASEL_MX_SRC_SEQ, EASEL_MX_SRC_COUNT } easel_mx_src_t;
+               EASEL_MX_SRC_RND3, EASEL_MX_SRC_RND4, EASEL_MX_SRC_SEQ, EASEL_MX_SRC_PRESSURE,
+               EASEL_MX_SRC_COUNT } easel_mx_src_t;
 typedef enum { EASEL_MX_DST_PITCH = 0, EASEL_MX_DST_PM, EASEL_MX_DST_TIMBRE, EASEL_MX_DST_AM, EASEL_MX_DST_MODFREQ,
                EASEL_MX_DST_LPG1, EASEL_MX_DST_LPG2, EASEL_MX_DST_PERIOD, EASEL_MX_DST_COUNT } easel_mx_dst_t;
 
