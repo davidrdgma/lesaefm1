@@ -11,6 +11,11 @@
  * Control: easel_cx_set() once per block; every parameter that has a "_cur" ramps linearly over each chunk of at
  * most EASEL_BLOCK_MAX samples. pitch_hz is applied through the same exact integer ramp.
  * fold_bias is reserved: the field exists, is forced to 0 and is ignored.
+ * A change of wave, main or modulator, cross-fades the old wave into the new one over EASEL_CX_XFADE samples, linearly,
+ * from the next rendered sample (each wave keeps its own BLEP pipeline meanwhile): no step in the output, nor in what the
+ * modulator drives (PM, pitch, fold, AM). The fade's length and shape do not depend on how the render is split (its
+ * position is kept between calls). A change during a fade waits for it to end (the latest change wins) and starts at
+ * once on the sample it ends, so a burst of changes never cuts a fade short.
  *
  * Guarantees (what is tested):
  *   - output is finite and within [-1, 1] for any parameter values, including NaN/inf;
@@ -30,6 +35,7 @@
 #include "easel_fold.h"
 
 #define EASEL_BLOCK_MAX 256u
+#define EASEL_CX_XFADE  256u           /* wave change cross-fade, samples */
 
 typedef enum { EASEL_FOLD_SMOOTH = 0, EASEL_FOLD_HARD, EASEL_FOLD_COUNT } easel_fold_shape_t;
 
@@ -57,8 +63,8 @@ typedef struct {                       /* what the app sets, once per block */
 typedef struct {                       /* fields are private: only the tests read them. Static storage, ~2.2 KiB */
     float             sample_rate, inv_sr;
     easel_cx_params_t p;               /* last targets, sanitised */
-    easel_wv_t        main, main_prev, mod;
-    easel_wave_t      wave_prev;
+    easel_wv_t        main, main_prev, mod, mod_prev;
+    easel_wave_t      wave_cur, wave_prev, mod_wave_cur, mod_wave_prev;   /* the waves running, and the outgoing ones */
     float             fold_cur, cap_cur, idx_cur, tim_cur, am_cur, pw_cur;   /* ramped values */
     float             oct_cur;         /* slow pitch modulation state, octaves (updated on control-block boundaries only) */
     float             oct_gain;        /* exp2(oct_cur), computed once per control block */
@@ -68,7 +74,8 @@ typedef struct {                       /* fields are private: only the tests rea
     uint32_t          ctl_inc0, ctl_end, ctl_base;   /* pitch ramp line: start increment, target, block position where it starts */
     int32_t           ctl_q, ctl_r;    /* its integer slope (quotient, remainder) over 256 - ctl_base steps */
     uint8_t           cur_valid;       /* 0 until the first chunk: ramps start at their targets */
-    uint8_t           xf_on;           /* wave changed: cross-fade this chunk */
+    uint16_t          xf_left;         /* main wave cross-fade: samples left (0: none) */
+    uint16_t          mxf_left;        /* the modulator's */
     float             mod_buf[EASEL_BLOCK_MAX];
     float             xbuf[EASEL_BLOCK_MAX];
 } easel_cx_t;

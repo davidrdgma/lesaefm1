@@ -97,7 +97,7 @@ expect wave 1
 wav mod_tri_pm_fold.wav
 wait 600
 wavstop
-spin PRESET 1
+spin PRESET -1
 wait 50
 expect wave 0
 

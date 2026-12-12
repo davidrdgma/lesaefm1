@@ -1,0 +1,517 @@
+# EASEL prototype: the oscillators' other controls. PRESET: the main wave (sine, triangle, saw, pulse, round both ways).
+# SEL (the button) turns K1..K4 to MODOSC (K1 the modulator's wave, K2 TRACK / FREE, K3 its free frequency by
+# semitone: 440 * 2^((n - 69) / 12) Hz, n -104..111 = 0.02 Hz .. 5 kHz, -8 at boot = 5.14 Hz; K4 fine, cents), SEL
+# again to MODDST (K1 pitch modulation, octaves x 100; K2 timbre modulation %; K3 pulse width %; K4 shows the main
+# wave), SEL again to OSC. WAVs checked by tools/analyse_mod.py, analyse_osc.py, analyse_mix.py, analyse_lpg.py.
+wait 600
+expect wave 0
+expect mod_wave 0
+expect mod_mode 0
+expect mod_note -8
+expect mod_fine 0
+expect mod_hz1000 >5100
+expect mod_hz1000 <5200
+expect pitch_mod 0
+expect tim_mod 0
+expect pw 50
+
+# PRESET: round both ways
+spin PRESET 1
+wait 30
+expect wave 1
+spin PRESET 1
+wait 30
+expect wave 2
+spin PRESET 1
+wait 30
+expect wave 3
+spin PRESET 1
+wait 30
+expect wave 0
+spin PRESET -1
+wait 30
+expect wave 3
+spin PRESET 1
+wait 30
+expect wave 0
+
+# pages: SEL -> MODOSC -> MODDST -> OSC
+tap SEL
+wait 30
+expect page 8
+tap SEL
+wait 30
+expect page 9
+tap SEL
+wait 30
+expect page 0
+tap SEL
+wait 30
+expect page 8
+
+# MODOSC's ends
+spin K1 9
+spin K2 5
+spin K3 300
+spin K4 200
+wait 30
+expect mod_wave 3
+expect mod_mode 1
+expect mod_note 111
+expect mod_hz1000 >4900000
+expect mod_fine 100
+expect pnorm0 1000
+expect pnorm2 1000
+shot modosc_page.png
+spin K1 -9
+spin K2 -5
+spin K3 -300
+spin K4 -200
+wait 30
+expect mod_wave 0
+expect mod_mode 0
+expect mod_note -104
+expect mod_fine -100
+expect pnorm2 0
+spin K3 96
+spin K4 100
+wait 30
+expect mod_note -8
+expect mod_fine 0
+expect mod_hz1000 >5100
+expect mod_hz1000 <5200
+
+# MODDST's ends; nothing else touched
+tap SEL
+wait 30
+expect page 9
+spin K1 300
+spin K2 200
+spin K3 -100
+wait 30
+expect pitch_mod 200
+expect tim_mod 100
+expect pw 2
+shot moddst_page.png
+spin K1 -300
+spin K2 -200
+spin K3 200
+wait 30
+expect pitch_mod 0
+expect tim_mod 0
+expect pw 98
+spin K3 -48
+wait 30
+expect pw 50
+expect ratio1000 1000
+expect pm100 0
+expect fold 0
+expect lpg 0
+expect rvb_amt 0
+expect seq_adv 0
+expect pulser 0
+expect mix2 0
+tap SEL
+wait 30
+expect page 0
+
+# 1. the main waves: saw, pulse (50 %), pulse 25 % (every 4th harmonic missing); the drone, A3
+spin PRESET 2
+tap PLAY
+wait 300
+expect wave 2
+expect drone 1
+wav osc_saw.wav
+wait 600
+wavstop
+spin PRESET 1
+wait 100
+expect wave 3
+wav osc_pulse.wav
+wait 600
+wavstop
+tap SEL
+wait 30
+tap SEL
+wait 30
+expect page 9
+spin K3 -25
+wait 100
+expect pw 25
+wav osc_pulse25.wav
+wait 600
+wavstop
+spin K3 25
+spin PRESET 1
+wait 30
+expect wave 0
+expect pw 50
+
+# 2. sub-audio pitch modulation: the modulator FREE at 0.514 Hz (n -48), pitch 0.08 octave (0.96 semitone)
+spin K1 8
+tap SEL
+wait 30
+tap SEL
+wait 30
+expect page 8
+spin K2 1
+spin K3 -40
+wait 300
+expect mod_mode 1
+expect mod_note -48
+expect pitch_mod 8
+wav osc_vibrato.wav
+wait 6000
+wavstop
+
+# 3. sub-audio timbre modulation: 2.05 Hz (n -24), timbre 80 %, fold 10 %, no pitch modulation
+spin K3 24
+tap SEL
+wait 30
+expect page 9
+spin K1 -8
+spin K2 80
+tap SEL
+wait 30
+expect page 0
+spin K3 10
+wait 300
+expect mod_note -24
+expect tim_mod 80
+expect pitch_mod 0
+expect fold 10
+wav osc_timbre.wav
+wait 3000
+wavstop
+spin K3 -10
+tap SEL
+wait 30
+tap SEL
+wait 30
+expect page 9
+spin K2 -80
+wait 30
+expect tim_mod 0
+expect fold 0
+
+# 4. independent oscillators: the modulator FREE at 329.63 Hz (n 64) heard on channel 2 (MIX: level 2 at 100 %);
+# channel 1 follows the notes (C4, then G4), channel 2 stays
+tap SEL
+wait 30
+expect page 0
+tap SEL
+wait 30
+expect page 8
+spin K3 88
+tap GLO
+wait 30
+expect page 2
+spin K2 100
+key 7 down 127
+wait 30
+key 7 up
+wait 300
+expect mod_note 64
+expect mix2 100
+expect lastnote 60
+wav osc_indep_c4.wav
+wait 600
+wavstop
+key 14 down 127
+wait 30
+key 14 up
+wait 300
+expect lastnote 67
+wav osc_indep_g4.wav
+wait 600
+wavstop
+
+# 5. beats: channel 1 at A3 (220 Hz), channel 2 FREE at A3 + 8 cents (221.02 Hz), both at 100 %: ~1 Hz beating
+key 4 down 127
+wait 30
+key 4 up
+tap SEL
+wait 30
+expect page 8
+spin K3 -7
+spin K4 8
+wait 300
+expect lastnote 57
+expect mod_note 57
+expect mod_fine 8
+wav osc_beats.wav
+wait 4000
+wavstop
+
+# 6. smooth changes, channel 2 alone (220 Hz): the modulator's wave sine <-> triangle, TRACK <-> FREE (329.63 Hz)
+tap GLO
+wait 30
+expect page 2
+spin K1 -100
+tap SEL
+wait 30
+expect page 8
+spin K4 -8
+wait 100
+expect mix1 0
+expect mod_fine 0
+wav osc_switch.wav
+wait 200
+spin K1 1
+wait 150
+spin K1 -1
+wait 150
+spin K1 1
+wait 150
+spin K1 -1
+wait 150
+spin K2 -1
+wait 150
+spin K3 7
+wait 150
+spin K2 1
+wait 150
+spin K2 -1
+wait 150
+wavstop
+expect mod_wave 0
+expect mod_mode 0
+expect mod_note 64
+
+# 7. a fast modulator (TRACK, ratio 1: 220 Hz) with pitch modulation 1 octave: the core fades it out: a steady A3
+tap GLO
+wait 30
+spin K1 100
+spin K2 -100
+tap SEL
+wait 30
+tap SEL
+wait 30
+expect page 9
+spin K1 100
+wait 300
+expect mix1 100
+expect mix2 0
+expect pitch_mod 100
+wav osc_fastmod.wav
+wait 600
+wavstop
+spin K1 -100
+tap PLAY
+wait 300
+expect drone 0
+expect pitch_mod 0
+
+# 8. wave changes while the pulser (CYCLE 10 ms, routed nowhere) cuts the blocks into pieces: the 256-sample fades do
+# not depend on the pieces; 40 changes 11..37 ms apart land at many places of the pieces. The main wave on channel 1
+# alone, then the modulator's wave on channel 2 alone (one sound each: the click measure is against one wave)
+tap LFO
+wait 30
+expect page 3
+spin K1 2
+spin K2 -8
+tap SEL
+wait 30
+expect page 8
+tap PLAY
+wait 300
+expect pulser 2
+expect period_ms 10
+expect drone 1
+wav osc_xfade_pulser_main.wav
+wait 100
+spin PRESET 1
+wait 23
+spin PRESET -1
+wait 17
+spin PRESET 1
+wait 31
+spin PRESET -1
+wait 13
+spin PRESET 1
+wait 29
+spin PRESET -1
+wait 19
+spin PRESET 1
+wait 37
+spin PRESET -1
+wait 11
+spin PRESET 1
+wait 23
+spin PRESET -1
+wait 17
+spin PRESET 1
+wait 31
+spin PRESET -1
+wait 13
+spin PRESET 1
+wait 29
+spin PRESET -1
+wait 19
+spin PRESET 1
+wait 37
+spin PRESET -1
+wait 11
+spin PRESET 1
+wait 23
+spin PRESET -1
+wait 17
+spin PRESET 1
+wait 31
+spin PRESET -1
+wait 13
+spin PRESET 1
+wait 29
+spin PRESET -1
+wait 19
+spin PRESET 1
+wait 37
+spin PRESET -1
+wait 11
+spin PRESET 1
+wait 23
+spin PRESET -1
+wait 17
+spin PRESET 1
+wait 31
+spin PRESET -1
+wait 13
+spin PRESET 1
+wait 29
+spin PRESET -1
+wait 19
+spin PRESET 1
+wait 37
+spin PRESET -1
+wait 11
+spin PRESET 1
+wait 23
+spin PRESET -1
+wait 17
+spin PRESET 1
+wait 31
+spin PRESET -1
+wait 13
+spin PRESET 1
+wait 29
+spin PRESET -1
+wait 19
+spin PRESET 1
+wait 37
+spin PRESET -1
+wait 11
+wait 150
+wavstop
+expect wave 0
+tap GLO
+wait 30
+expect page 2
+spin K1 -100
+spin K2 100
+tap SEL
+wait 30
+expect page 8
+wait 100
+expect mix1 0
+expect mix2 100
+wav osc_xfade_pulser_mod.wav
+wait 100
+spin K1 1
+wait 23
+spin K1 -1
+wait 17
+spin K1 1
+wait 31
+spin K1 -1
+wait 13
+spin K1 1
+wait 29
+spin K1 -1
+wait 19
+spin K1 1
+wait 37
+spin K1 -1
+wait 11
+spin K1 1
+wait 23
+spin K1 -1
+wait 17
+spin K1 1
+wait 31
+spin K1 -1
+wait 13
+spin K1 1
+wait 29
+spin K1 -1
+wait 19
+spin K1 1
+wait 37
+spin K1 -1
+wait 11
+spin K1 1
+wait 23
+spin K1 -1
+wait 17
+spin K1 1
+wait 31
+spin K1 -1
+wait 13
+spin K1 1
+wait 29
+spin K1 -1
+wait 19
+spin K1 1
+wait 37
+spin K1 -1
+wait 11
+spin K1 1
+wait 23
+spin K1 -1
+wait 17
+spin K1 1
+wait 31
+spin K1 -1
+wait 13
+spin K1 1
+wait 29
+spin K1 -1
+wait 19
+spin K1 1
+wait 37
+spin K1 -1
+wait 11
+spin K1 1
+wait 23
+spin K1 -1
+wait 17
+spin K1 1
+wait 31
+spin K1 -1
+wait 13
+spin K1 1
+wait 29
+spin K1 -1
+wait 19
+spin K1 1
+wait 37
+spin K1 -1
+wait 11
+wait 150
+wavstop
+expect mod_wave 0
+expect pulses >50
+tap PLAY
+wait 300
+tap GLO
+wait 30
+spin K1 100
+spin K2 -100
+tap LFO
+wait 30
+expect page 3
+spin K1 -2
+wait 30
+expect pulser 0
+expect mix1 100
+expect mix2 0
+expect kdrop 0

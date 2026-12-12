@@ -42,7 +42,8 @@ typedef struct {
 static settings_t set;
 static uint8_t set_dirty;                /* changed since the last save: SAVE is lit */
 
-static const char *const WAVE_NAME[] = {"SINE", "TRIANGLE"};
+static const char *const WAVE_NAME[] = {"SINE", "TRIANGLE", "SAW", "PULSE"};   /* = easel_wave_t (PRESET) */
+#define WAVES 4u
 /* the controls by their names in plat.h, in its order */
 static const char *const BTN_NAME[NB] = {"FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ",
                                          "PLAY", "REC", "OCT-", "OCT+"};
@@ -73,6 +74,54 @@ static volatile int32_t mod_ratio_i = MOD_RATIO_DEFAULT; /* K1: index into MOD_R
 static volatile int32_t pm_idx_q;        /* K2: PM index in 0.05 turns */
 static volatile int32_t fold_pct;        /* K3: fold amount, % */
 static volatile int32_t am_pct;          /* K4: AM depth, % (unipolar) */
+
+/* The oscillators' other controls (core/easel_cx: all of it was there; nothing saved, the boot values give the
+ * previous sound bit for bit). PRESET: the main wave (sine, triangle, saw, pulse). SEL: the MODOSC page (K1 the
+ * modulator's wave, K2 its mode: TRACK = the note x ratio (OSC K1), FREE = its own frequency, K3 that frequency by
+ * semitone (0.02 Hz .. 5 kHz: sub-audio to audio), K4 fine, cents), SEL again: MODDST (K1 pitch modulation, octaves
+ * x 100 for m = +-1: a slow modulator only, the core fades it above ~30..60 Hz; K2 timbre modulation: the modulator
+ * drives the fold, %; K3 the main pulse width, %; K4 shows the main wave), SEL again: OSC.
+ * Each control is a row of OSC_PARAM: an id, a range, a default, a unit, its value; param_norm / param_set_norm read
+ * and write any of them as 0..1. A modulation matrix or presets will address them by id (not done yet). */
+enum { MODE_TRACK, MODE_FREE, MODE_COUNT };
+static const char *const MODE_NAME[MODE_COUNT] = {"TRACK", "FREE"};
+enum { U_PLAIN, U_WAVE, U_MODE, U_HZ, U_CENT, U_PCT };
+enum { P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE, P_PITCH_MOD, P_TIM_MOD, P_PW, P_COUNT };
+static volatile int32_t osc_pv[P_COUNT] = {0, MODE_TRACK, -8, 0, 0, 0, 50};   /* the values, at their defaults */
+typedef struct { const char *name; int16_t lo, hi, def; uint8_t unit; } param_t;
+static const param_t OSC_PARAM[P_COUNT] = {
+    {"MOD WAVE", 0, (int16_t)WAVES - 1, 0, U_WAVE},          /* easel_wave_t */
+    {"MODE", 0, MODE_COUNT - 1, MODE_TRACK, U_MODE},
+    {"FREQ", -104, 111, -8, U_HZ},                           /* MIDI-style note: 440 * 2^((n - 69) / 12) Hz; -8: 5.1 Hz */
+    {"FINE", -100, 100, 0, U_CENT},
+    {"PITCH", 0, 200, 0, U_PLAIN},                           /* octaves x 100 */
+    {"TIMBRE", 0, 100, 0, U_PCT},
+    {"PW", 2, 98, 50, U_PCT},
+};
+static float param_norm(int id)          /* 0..1 over its range */
+{
+    const param_t *p = &OSC_PARAM[id];
+    return (float)(osc_pv[id] - p->lo) / (float)(p->hi - p->lo);
+}
+static void param_set_norm(int id, float x)   /* (for a matrix / presets: not used yet) */
+{
+    const param_t *p = &OSC_PARAM[id];
+    osc_pv[id] = p->lo + (int32_t)(fm_clampf(x, 0.0f, 1.0f) * (float)(p->hi - p->lo) + 0.5f);
+}
+static void param_turn(int id, int32_t e) { osc_pv[id] = clamp(osc_pv[id] + e, OSC_PARAM[id].lo, OSC_PARAM[id].hi); }
+static float mod_free_hz(void)           /* the modulator's own frequency (FREE) */
+{
+    return 440.0f * easel_exp2f(((float)(osc_pv[P_MOD_NOTE] - 69) + (float)osc_pv[P_MOD_FINE] * 0.01f) * (1.0f / 12.0f));
+}
+static void osc_params_apply(easel_cx_params_t *p)   /* the new controls into the core's parameters */
+{
+    p->mod_wave = (easel_wave_t)osc_pv[P_MOD_WAVE];
+    p->mod_track = osc_pv[P_MOD_MODE] == MODE_TRACK ? 1u : 0u;
+    p->mod_hz = mod_free_hz();
+    p->pitch_mod_oct = (float)osc_pv[P_PITCH_MOD] / 100.0f;
+    p->tim_mod = (float)osc_pv[P_TIM_MOD] / 100.0f;
+    p->pw = (float)osc_pv[P_PW] / 100.0f;    /* 50 / 100: exactly the core's default 0.5 */
+}
 
 /* The low pass gate after the oscillator: envelope (gate: a note or the drone; trigger: each note-on) -> vactrol ->
  * LPG. Off at boot (the bypass: the previous voice, bit for bit); turning it on or off crossfades the two paths over
@@ -344,7 +393,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         if (rnd_pitch_st || seq_pitch_st)
             cur_hz *= easel_exp2f(semis * (1.0f / 12.0f));
         osc_par.pitch_hz = cur_hz;
-        osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
+        osc_par.wave = (easel_wave_t)set.wave;   /* 0 sine, 1 triangle as before; 2 saw, 3 pulse */
+        osc_params_apply(&osc_par);
         osc_par.mod_ratio = (float)MOD_RATIO_X1000[mod_ratio_i] * 0.001f;   /* the core ramps these over the piece */
         osc_par.fm_index = (float)pm_idx_q * 0.05f;
         osc_par.fold = (float)fold_pct * 0.01f;
@@ -420,7 +470,7 @@ static void settings_defaults(void)
 static void settings_load(void)          /* the saved settings, or the defaults when there are none or they are wrong */
 {
     if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || set.magic != SET_MAGIC
-        || set.octave < -2 || set.octave > 2 || set.wave > 1u || set.ble_off > 1u)
+        || set.octave < -2 || set.octave > 2 || set.wave >= WAVES || set.ble_off > 1u)
         settings_defaults();
 }
 
@@ -442,7 +492,8 @@ void app_init(void)
     osc_par.am_ring = 0u;
     osc_par.am_depth = (float)am_pct * 0.01f;
     osc_par.pitch_hz = cur_hz;
-    osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
+    osc_par.wave = (easel_wave_t)set.wave;
+    osc_params_apply(&osc_par);
     easel_cx_set(&osc, &osc_par);
     easel_env_init(&env, 44100.0f);
     easel_vactrol_init(&vac, 44100.0f);
@@ -454,6 +505,7 @@ void app_init(void)
     easel_random_init(&rnd, RND_SEED);
     easel_seq_init(&seq);
     easel_spring_init(&spring, 44100.0f);
+    (void)param_set_norm;                    /* the hook for a modulation matrix / presets: not called yet */
     pev.n = sev.n = adv_ev.n = cut_ev.n = 0u;
     pev.dropped = sev.dropped = adv_ev.dropped = cut_ev.dropped = 0u;
 }
@@ -498,15 +550,58 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 
 /* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
  * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
-enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGES };   /* RVB: FX */
-static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE", "SEQ", "STAGES", "REVERB"};
+enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
+       PAGES };   /* RVB: FX; MODOSC, MODDST: SEL */
+static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE", "SEQ", "STAGES", "REVERB", "MODOSC",
+                                             "MODDST"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "FOLD", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG"},
                                                {"LEVEL1", "LEVEL2", "LPG2", "SRC2"},
                                                {"PULSER", "PERIOD", "RND PIT", "RND TIM"},
                                                {"SRC1", "ENV TRIG", "EXT", "RND TRIG"},
                                                {"ADVANCE", "LENGTH", "SEQ PIT", "SEQ TIM"},
                                                {"STAGE", "VALUE", "PULSE", "NOW"},
-                                               {"REVERB", "DECAY", "DAMPING", "SPRING"}};
+                                               {"REVERB", "DECAY", "DAMPING", "SPRING"},
+                                               {"MOD WAVE", "MODE", "FREQ", "FINE"},
+                                               {"PITCH", "TIMBRE", "PW", "MAIN"}};
+/* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST shows the main wave) */
+static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
+static void hz_text(float hz, char *b)   /* 0.02HZ .. 9.99HZ, 10.0HZ .. 99.9HZ, 100HZ.. */
+{
+    int32_t h = (int32_t)(hz * 100.0f + 0.5f);
+    char t[12];
+    int_text(hz < 100.0f ? h / 100 : (h + 50) / 100, b);
+    if (hz < 100.0f) {
+        text_cat(b, ".");
+        if (hz < 10.0f) {
+            t[0] = (char)('0' + h % 100 / 10);
+            t[1] = (char)('0' + h % 10);
+            t[2] = 0;
+        } else {
+            t[0] = (char)('0' + h % 100 / 10);
+            t[1] = 0;
+        }
+        text_cat(b, t);
+    }
+    text_cat(b, "HZ");
+}
+static void param_text(int id, char *b)
+{
+    int32_t v = osc_pv[id];
+    char t[12];
+    b[0] = 0;
+    switch (OSC_PARAM[id].unit) {
+    case U_WAVE: text_cat(b, WAVE_NAME[v]); break;
+    case U_MODE: text_cat(b, MODE_NAME[v]); break;
+    case U_HZ:   hz_text(mod_free_hz(), b); break;          /* the frequency with its fine */
+    case U_CENT: if (v > 0) text_cat(b, "+"); int_text(v, t); text_cat(b, t); text_cat(b, "CT"); break;
+    case U_PCT:  int_text(v, t); text_cat(b, t); text_cat(b, "%"); break;
+    default:                                                 /* octaves x 100 */
+        int_text(v / 100, t); text_cat(b, t); text_cat(b, ".");
+        t[0] = (char)('0' + v % 100 / 10); t[1] = (char)('0' + v % 10); t[2] = 0;
+        text_cat(b, t); text_cat(b, "OCT");
+        break;
+    }
+}
 static volatile uint8_t page;            /* main loop only */
 static int is_mod_enc(uint32_t k) { return k >= (uint32_t)EN_K1 && k <= (uint32_t)EN_K4; }
 static const char *mod_name(uint32_t k) { return MOD_NAME[page][k - (uint32_t)EN_K1]; }
@@ -558,6 +653,16 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         case 1:  int_text(seq_len, b); break;
         case 2:  int_text(seq_pitch_st, b); text_cat(b, " ST"); break;
         default: int_text(seq_tim_pct, b); text_cat(b, "%"); break;
+        }
+        return;
+    }
+    if (page == PAGE_MODOSC || page == PAGE_MODDST) {
+        int id = PAGE_PARAM[page - PAGE_MODOSC][k - (uint32_t)EN_K1];
+        if (id < 0) {
+            b[0] = 0;
+            text_cat(b, WAVE_NAME[set.wave]);
+        } else {
+            param_text(id, b);
         }
         return;
     }
@@ -643,6 +748,10 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
         case 2:  seq_pitch_st = clamp(seq_pitch_st + e, 0, 24); break;
         default: seq_tim_pct = clamp(seq_tim_pct + e, 0, PCT_MAX); break;
         }
+    } else if (page == PAGE_MODOSC || page == PAGE_MODDST) {
+        int id = PAGE_PARAM[page - PAGE_MODOSC][k - (uint32_t)EN_K1];
+        if (id >= 0)
+            param_turn(id, e);               /* (K4 of MODDST: the main wave is PRESET's) */
     } else if (page == PAGE_RVB) {
         switch (k - (uint32_t)EN_K1) {
         case 0:  rvb_amt = clamp(rvb_amt + e, 0, PCT_MAX); break;
@@ -848,6 +957,9 @@ static void input(void)
         } else if (k == B_LFO) {                 /* PULSE, then ROUTE, then back to OSC */
             page = page == PAGE_PULSE ? PAGE_ROUTE : (page == PAGE_ROUTE ? PAGE_OSC : PAGE_PULSE);
             app_say("PAGE", PAGE_NAME[page]);
+        } else if (k == B_SEL) {                 /* MODOSC, then MODDST, then back to OSC */
+            page = page == PAGE_MODOSC ? PAGE_MODDST : (page == PAGE_MODDST ? PAGE_OSC : PAGE_MODOSC);
+            app_say("PAGE", PAGE_NAME[page]);
         } else if (k == B_FX) {                  /* K1..K4: the REVERB page (FX again: OSC) */
             page = page == PAGE_RVB ? PAGE_OSC : PAGE_RVB;
             app_say("PAGE", PAGE_NAME[page]);
@@ -903,8 +1015,8 @@ static void input(void)
             ble_device_say();
         } else if (is_mod_enc(k)) {
             mod_turn(k, e);
-        } else if (k == EN_PRESET) {
-            set.wave ^= 1u;
+        } else if (k == EN_PRESET) {             /* the main wave: on in turn, both ways, round */
+            set.wave = (uint8_t)(((int32_t)set.wave + e % (int32_t)WAVES + (int32_t)WAVES) % (int32_t)WAVES);
             set_dirty = 1;
             app_say("WAVE", WAVE_NAME[set.wave]);
         } else {
@@ -983,7 +1095,8 @@ static void draw(void)
              || (i == (uint32_t)B_GLO && page == PAGE_MIX)
              || (i == (uint32_t)B_LFO && (page == PAGE_PULSE || page == PAGE_ROUTE))
              || (i == (uint32_t)B_EDIT && (page == PAGE_SEQ || page == PAGE_STAGES))
-             || (i == (uint32_t)B_FX && page == PAGE_RVB));
+             || (i == (uint32_t)B_FX && page == PAGE_RVB)
+             || (i == (uint32_t)B_SEL && (page == PAGE_MODOSC || page == PAGE_MODDST)));
     for (i = 0; i < NE; i++) {
         int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
         int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u;
@@ -1190,6 +1303,24 @@ int app_expect(const char *what, int *got)
         *got = (int)seq.pulses;
     else if (!strncmp(what, "seq_val", 7) && what[7] >= '1' && what[7] <= '5' && !what[8])   /* seq_val1..5: % */
         *got = seq_val[what[7] - '1'];
+    else if (!strcmp(what, "mod_wave"))      /* MODOSC page: 0 sine, 1 triangle, 2 saw, 3 pulse */
+        *got = osc_pv[P_MOD_WAVE];
+    else if (!strcmp(what, "mod_mode"))      /* 0 track (ratio), 1 free */
+        *got = osc_pv[P_MOD_MODE];
+    else if (!strcmp(what, "mod_note"))      /* the free frequency's note, 440 * 2^((n - 69) / 12) */
+        *got = osc_pv[P_MOD_NOTE];
+    else if (!strcmp(what, "mod_fine"))      /* cents */
+        *got = osc_pv[P_MOD_FINE];
+    else if (!strcmp(what, "mod_hz1000"))    /* the free frequency, Hz x 1000 */
+        *got = (int)(mod_free_hz() * 1000.0f + 0.5f);
+    else if (!strcmp(what, "pitch_mod"))     /* MODDST page: octaves x 100 */
+        *got = osc_pv[P_PITCH_MOD];
+    else if (!strcmp(what, "tim_mod"))       /* % */
+        *got = osc_pv[P_TIM_MOD];
+    else if (!strcmp(what, "pw"))            /* % */
+        *got = osc_pv[P_PW];
+    else if (!strncmp(what, "pnorm", 5))     /* pnormN: parameter N (OSC_PARAM row) as 0..1000 */
+        *got = (int)(param_norm(atoi(what + 5) % P_COUNT) * 1000.0f + 0.5f);
     else if (!strcmp(what, "rvb_amt"))       /* REVERB page: % */
         *got = rvb_amt;
     else if (!strcmp(what, "rvb_decay_ms"))

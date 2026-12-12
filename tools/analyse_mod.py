@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""analyse_mod.py FILE.wav F0 [wave=sine|tri] [ratio=R] [pm=TURNS] [fold=0..1] [am=0..1]
+"""analyse_mod.py FILE.wav F0 [wave=sine|tri|saw|pulse] [pw=0..1] [ratio=R] [pm=TURNS] [fold=0..1] [am=0..1]
 Checks a steady note of the EASEL complex oscillator against a model of core/easel_cx (sine or triangle carrier, PM by
 a sine modulator at R * F0, smooth fold, unipolar AM, clip), on the partials of F0 / L (L: the smallest number of carrier
 periods holding whole modulator periods). The only free value is the modulator's phase (the oscillators run free): it
@@ -21,10 +21,16 @@ def load(f):
     return sr, d[0::c], (d[1::c] if c > 1 else d[0::c])
 
 
-def wave_fn(name):
+def wave_fn(name, pw=0.5):              # core/easel_wave easel_wave_naive
     if name == 'sine':
         return lambda q: math.sin(2.0 * math.pi * q)
-    return lambda q: 4.0 * q if q < 0.25 else (2.0 - 4.0 * q if q < 0.75 else 4.0 * q - 4.0)   # easel_wave_naive tri
+    if name == 'saw':
+        return lambda q: 2.0 * q - 1.0
+    if name == 'pulse':
+        dc = 2.0 * pw - 1.0
+        sc = 1.0 / (1.0 + abs(dc))
+        return lambda q: ((1.0 if q < pw else -1.0) - dc) * sc
+    return lambda q: 4.0 * q if q < 0.25 else (2.0 - 4.0 * q if q < 0.75 else 4.0 * q - 4.0)   # triangle
 
 
 def measure(s, sr, freqs):
@@ -90,7 +96,7 @@ def main():
     between = measure(s, sr, [(k + 0.5) * fb for k in range(0, kmax)])
     mref = max(meas)
     mdb = [db(v, mref) for v in meas]
-    wv = wave_fn(wv_name)
+    wv = wave_fn(wv_name, float(a.get('pw', 0.5)))
     modulated = pm > 0.0 or am > 0.0
 
     def fit(psi):

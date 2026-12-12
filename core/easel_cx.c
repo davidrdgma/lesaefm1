@@ -61,6 +61,10 @@ void easel_cx_init(easel_cx_t *c, float sample_rate)
     easel_wv_init(&c->main_prev, 0u, 0u);
     easel_wv_init(&c->mod, 0u, 0u);
     c->wave_prev = EASEL_WAVE_SINE;
+    easel_wv_init(&c->mod_prev, 0u, 0u);
+    c->mod_wave_prev = EASEL_WAVE_SINE;
+    c->wave_cur = c->mod_wave_cur = EASEL_WAVE_SINE;
+    c->xf_left = c->mxf_left = 0u;
     c->fold_cur = 0.0f; c->cap_cur = 0.0f; c->idx_cur = 0.0f; c->tim_cur = 0.0f; c->am_cur = 0.0f; c->pw_cur = 0.5f;
     c->oct_cur = 0.0f;
     c->oct_gain = 1.0f;
@@ -69,18 +73,45 @@ void easel_cx_init(easel_cx_t *c, float sample_rate)
     c->ctl_pos = 0u;
     c->ctl_inc0 = 0u; c->ctl_end = 0u; c->ctl_base = 0u; c->ctl_q = 0; c->ctl_r = 0;
     c->cur_valid = 0u;
-    c->xf_on = 0u;
     for (i = 0u; i < EASEL_BLOCK_MAX; i++) { c->mod_buf[i] = 0.0f; c->xbuf[i] = 0.0f; }
 }
 
 void easel_cx_set(easel_cx_t *c, const easel_cx_params_t *p)
 {
-    easel_wave_t old = c->p.wave;
-    cx_load(&c->p, p, c->sample_rate);
-    if (c->cur_valid && c->p.wave != old) {
-        c->main_prev = c->main;        /* 28-byte copy; the outgoing wave keeps its own BLEP pipeline for one chunk */
-        c->wave_prev = old;
-        c->xf_on = 1u;
+    cx_load(&c->p, p, c->sample_rate);   /* a new wave is taken at the next chunk (cx_fades) */
+}
+
+/* At a chunk's start: a wave that differs from the one running starts a cross-fade, unless one is under way (it then
+ * waits: easel_cx_render_mod ends a piece where that fade ends, so it starts on the exact sample, however the caller
+ * splits its calls). The outgoing generator is a copy of the running one: it goes on with its own BLEP pipeline. */
+static void cx_fades(easel_cx_t *c)
+{
+    if (!c->cur_valid) {
+        c->wave_cur = c->p.wave;
+        c->mod_wave_cur = c->p.mod_wave;
+        return;
+    }
+    if (!c->mxf_left && c->p.mod_wave != c->mod_wave_cur) {
+        c->mod_prev = c->mod;
+        c->mod_wave_prev = c->mod_wave_cur;
+        c->mod_wave_cur = c->p.mod_wave;
+        c->mxf_left = (uint16_t)EASEL_CX_XFADE;
+    }
+    if (!c->xf_left && c->p.wave != c->wave_cur) {
+        c->main_prev = c->main;        /* 28-byte copy */
+        c->wave_prev = c->wave_cur;
+        c->wave_cur = c->p.wave;
+        c->xf_left = (uint16_t)EASEL_CX_XFADE;
+    }
+}
+
+/* the outgoing wave's weight at the sample with `left` samples of fade to go: 255/256 .. 0 */
+static void cx_xfade(float *y, const float *old, uint32_t n, uint16_t *left)
+{
+    uint32_t i;
+    for (i = 0u; i < n && *left; i++, (*left)--) {
+        float a = (float)(*left - 1u) * (1.0f / (float)EASEL_CX_XFADE);
+        y[i] += (old[i] - y[i]) * a;
     }
 }
 
@@ -92,11 +123,16 @@ static void cx_chunk(easel_cx_t *c, float *out, float *mod_out, uint32_t n)
     float d_idx, d_fold, d_cap, d_tim, d_am, d_pw, fold_c, cap_c, tim_c, am_c;
     uint32_t i, inc_mod, inc_main;
 
+    cx_fades(c);
     /* ---- modulator ---- */
     f_mod = easel_clampf(p->mod_track ? p->pitch_hz * p->mod_ratio : p->mod_hz, 0.02f, 0.45f * fs);
     inc_mod = easel_inc_from_turns(f_mod * c->inv_sr);
     if (!c->cur_valid) easel_wv_set_inc(&c->mod, inc_mod);
-    easel_wv_run(&c->mod, p->mod_wave, 0.5f, 0.0f, inc_mod, 0, 0.0f, 0.0f, n, c->mod_buf);
+    easel_wv_run(&c->mod, c->mod_wave_cur, 0.5f, 0.0f, inc_mod, 0, 0.0f, 0.0f, n, c->mod_buf);
+    if (c->mxf_left) {                 /* the modulator's wave changed: the old one fades out */
+        easel_wv_run(&c->mod_prev, c->mod_wave_prev, 0.5f, 0.0f, inc_mod, 0, 0.0f, 0.0f, n, c->xbuf);
+        cx_xfade(c->mod_buf, c->xbuf, n, &c->mxf_left);
+    }
 
     /* ---- slow pitch modulation. Control update only on absolute 256-sample boundaries (ctl_pos == 0), so the result does
      * not depend on how render calls are split: fades out for a fast modulator, slope-limited, one exp2 per control block.
@@ -148,15 +184,11 @@ static void cx_chunk(easel_cx_t *c, float *out, float *mod_out, uint32_t n)
     d_am = (p->am_depth - c->am_cur) * inv_n;
     d_pw = (p->pw - c->pw_cur) * inv_n;
 
-    /* ---- main oscillator (PM + BLEP/BLAMP); cross-fade from the previous wave for one chunk after a change ---- */
-    easel_wv_run(&c->main, p->wave, c->pw_cur, d_pw, inc_main, c->mod_buf, c->idx_cur, d_idx, n, out);
-    if (c->xf_on) {
+    /* ---- main oscillator (PM + BLEP/BLAMP); after a change, the previous wave fades out (EASEL_CX_XFADE samples) ---- */
+    easel_wv_run(&c->main, c->wave_cur, c->pw_cur, d_pw, inc_main, c->mod_buf, c->idx_cur, d_idx, n, out);
+    if (c->xf_left) {
         easel_wv_run(&c->main_prev, c->wave_prev, c->pw_cur, d_pw, inc_main, c->mod_buf, c->idx_cur, d_idx, n, c->xbuf);
-        for (i = 0u; i < n; i++) {
-            float a = 1.0f - (float)(i + 1u) * inv_n;
-            out[i] += (c->xbuf[i] - out[i]) * a;
-        }
-        c->xf_on = 0u;
+        cx_xfade(out, c->xbuf, n, &c->xf_left);
     }
 
     /* ---- fold + AM + clip, per sample, with the modulator delayed like the wave ---- */
@@ -188,7 +220,12 @@ void easel_cx_render_mod(easel_cx_t *c, float *out, float *mod_out, uint32_t n)
 {
     while (n > 0u) {
         uint32_t room = EASEL_BLOCK_MAX - c->ctl_pos;        /* never cross a control boundary inside a piece */
-        uint32_t t = (n > room) ? room : n;
+        uint32_t t;
+        if (c->xf_left && c->p.wave != c->wave_cur && c->xf_left < room)
+            room = c->xf_left;                                /* a change waits: end the piece where the fade ends */
+        if (c->mxf_left && c->p.mod_wave != c->mod_wave_cur && c->mxf_left < room)
+            room = c->mxf_left;
+        t = (n > room) ? room : n;
         cx_chunk(c, out, mod_out, t);
         out += t;
         if (mod_out) mod_out += t;

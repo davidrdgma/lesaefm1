@@ -1,0 +1,209 @@
+# EASEL prototype: demonstrations of the oscillators' controls (see easel_osc2.txt for the pages): sub-audio
+# modulation, independent oscillators, a beating drone, complex pitch and timbre modulation.
+wait 600
+
+# 1. sub-audio: saw, the modulator FREE, triangle, 0.2 Hz (n -64): pitch 0.10 octave and timbre 40 % (fold 10 %);
+# the drone, reverb 30 %
+spin PRESET 2
+tap SEL
+wait 30
+expect page 8
+spin K1 1
+spin K2 1
+spin K3 -56
+tap SEL
+wait 30
+expect page 9
+spin K1 10
+spin K2 40
+tap SEL
+wait 30
+expect page 0
+spin K3 10
+tap FX
+wait 30
+spin K1 30
+wait 30
+expect wave 2
+expect mod_wave 1
+expect mod_mode 1
+expect mod_note -64
+expect pitch_mod 10
+expect tim_mod 40
+expect fold 10
+expect rvb_amt 30
+wav demo_osc_subsonic.wav
+tap PLAY
+wait 10000
+tap PLAY
+wait 1500
+wavstop
+
+# 2. independent oscillators: a plucked melody (saw, LPG 1 BOTH, decay 300 ms) over the modulator, FREE at 110 Hz
+# (n 45, sine), heard on channel 2 through LPG 2 (VCA) held OPEN at 40 %
+tap FX
+wait 30
+expect page 0
+tap ENV
+wait 30
+spin K4 3
+spin K1 -3
+spin K3 -1
+tap SEL
+wait 30
+expect page 8
+spin K1 -1
+spin K3 109
+tap SEL
+wait 30
+spin K1 -10
+spin K2 -40
+tap SEL
+wait 30
+expect page 0
+spin K3 -10
+tap GLO
+wait 30
+expect page 2
+spin K2 40
+spin K4 1
+spin K3 -2
+wait 30
+expect mod_note 45
+expect mod_wave 0
+expect pitch_mod 0
+expect tim_mod 0
+expect fold 0
+expect lpg 3
+expect mix2 40
+expect src2 1
+expect lpg2 0
+wav demo_osc_independent.wav
+key 4 down 110
+wait 40
+key 4 up
+wait 300
+key 7 down 100
+wait 40
+key 7 up
+wait 300
+key 11 down 110
+wait 40
+key 11 up
+wait 300
+key 14 down 127
+wait 40
+key 14 up
+wait 300
+key 11 down 90
+wait 40
+key 11 up
+wait 300
+key 7 down 100
+wait 40
+key 7 up
+wait 1500
+wavstop
+
+# 3. a beating drone: triangle at A2 (110 Hz) on channel 1, the modulator FREE at A2 + 6 cents (110.38 Hz) on
+# channel 2, both at 100 %: a slow beat (0.38 Hz); reverb 40 %, 4 s, damping 70 %
+spin PRESET -1
+tap ENV
+wait 30
+spin K4 -3
+tap OCT-
+wait 30
+key 4 down 1
+wait 20
+key 4 up
+tap SEL
+wait 30
+expect page 8
+spin K4 6
+tap GLO
+wait 30
+expect page 2
+spin K2 60
+spin K4 -1
+tap FX
+wait 30
+expect page 7
+spin K1 10
+spin K2 2
+spin K3 20
+wait 30
+expect wave 1
+expect lpg 0
+expect lastnote 45
+expect mod_fine 6
+expect mix2 100
+expect src2 0
+expect rvb_amt 40
+expect rvb_decay_ms 4000
+expect rvb_damp 70
+wav demo_osc_beating.wav
+tap PLAY
+wait 10000
+tap PLAY
+wait 3000
+wavstop
+
+# 4. complex pitch and timbre modulation: pulse 30 % at A3; the modulator FREE, triangle, 5.45 Hz (n -7): pitch
+# 0.12 octave, timbre 60 %, PM 0.2, fold 15 %; after 4 s the modulator jumps to audio rate (146.8 Hz, n 50: PM and
+# timbre, the pitch modulation fades), its fine is swept, then back to 5.45 Hz; channel 2 off; reverb 40 %
+tap OCT+
+wait 30
+key 4 down 1
+wait 20
+key 4 up
+spin PRESET 2
+tap SEL
+wait 30
+expect page 8
+spin K1 1
+spin K3 -52
+spin K4 -6
+tap SEL
+wait 30
+expect page 9
+spin K1 12
+spin K2 60
+spin K3 -20
+tap SEL
+wait 30
+expect page 0
+spin K2 4
+spin K3 15
+tap GLO
+wait 30
+spin K2 -100
+wait 30
+expect wave 3
+expect lastnote 57
+expect mod_wave 1
+expect mod_note -7
+expect mod_fine 0
+expect pitch_mod 12
+expect tim_mod 60
+expect pw 30
+expect pm100 20
+expect fold 15
+expect mix2 0
+wav demo_osc_complex.wav
+tap PLAY
+wait 4000
+tap SEL
+wait 30
+expect page 8
+spin K3 57
+wait 3000
+spin K4 30
+wait 1500
+spin K3 -57
+wait 2000
+tap PLAY
+wait 2000
+wavstop
+expect mod_note -7
+expect drone 0
+expect kdrop 0
