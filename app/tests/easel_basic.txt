@@ -1,0 +1,38 @@
+# EASEL prototype: boot state, PLAY drone, K1 / K2 kept but not pitching (keyboard tests: easel_keys.txt)
+wait 600
+shot boot.png
+expect lastnote 57
+expect pitch100 22000
+expect note -1
+expect held 0
+expect drone 0
+expect coarse 57
+expect fine 0
+tap PLAY
+wait 30
+expect drone 1
+peakreset
+wav a220.wav
+wait 500
+wavstop
+spin K1 12
+spin K2 25
+wait 50
+expect coarse 69
+expect fine 25
+expect pitch100 22000
+wav a220_after_k.wav
+wait 500
+wavstop
+shot easel.png
+spin K1 -100
+wait 30
+expect coarse 24
+spin K1 200
+wait 30
+expect coarse 96
+expect pitch100 22000
+tap PLAY
+wait 300
+expect drone 0
+expect kdrop 0

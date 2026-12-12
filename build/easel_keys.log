@@ -1,0 +1,89 @@
+  ok note == -1
+  ok held == 0
+  ok note == 60
+  ok held == 1
+  ok velq == 100
+  ok pitch100 == 26163
+  ok note == -1
+  ok held == 0
+  ok lastnote == 60
+  ok note == 64
+  ok pitch100 == 32963
+  ok note == -1
+  ok held == 2
+  ok note == 64
+  ok velq == 120
+  ok held == 1
+  ok note == 60
+  ok velq == 40
+  ok pitch100 == 26163
+  ok held == 0
+  ok note == -1
+  ok held == 1
+  ok note == 67
+  ok pitch100 == 39200
+  ok note == -1
+  ok drone == 1
+  ok note == -1
+  ok pitch100 == 39200
+  ok note == 60
+  ok drone == 1
+  ok note == -1
+  ok drone == 1
+  ok pitch100 == 26163
+  ok drone == 0
+  ok drone == 1
+  ok drone == 0
+  ok note == 64
+  ok held == 1
+  ok note == -1
+  ok note == 60
+  ok pitch100 == 26163
+  ok note == 64
+  ok velq == 80
+  ok note == 60
+  ok note == -1
+  ok held == 0
+  ok held == 2
+  ok note == 64
+  ok held == 1
+  ok note == 64
+  ok note == -1
+  ok held == 0
+  ok held == 2
+  ok held == 1
+  ok note == 60
+  ok held == 0
+  ok note == -1
+  ok octave == 1
+  ok note == 72
+  out 90 3C 64 -> USB
+  out 80 3C 00 -> USB
+  out 90 40 5A -> USB
+  out 80 40 00 -> USB
+  out 90 3C 28 -> USB
+  out 90 40 78 -> USB
+  out 80 40 00 -> USB
+  out 80 3C 00 -> USB
+  out 90 3C 64 -> USB
+  out 90 43 64 -> USB
+  out 80 3C 00 -> USB
+  out 80 43 00 -> USB
+  out 90 3C 64 -> USB
+  out 80 3C 00 -> USB
+  out 90 40 64 -> USB
+  out 80 40 00 -> USB
+  out 90 43 64 -> USB
+  out 80 43 00 -> USB
+  out 90 3C 64 -> USB
+  out 80 3C 00 -> USB
+  out 90 48 64 -> USB
+  ok octave == 0
+  ok note == 72
+  ok note == -1
+  ok held == 0
+  ok out 80 48 00 -> USB
+  ok pitch100 == 26163
+  ok note == 60
+  ok kdrop == 0
+host: 5856 ms simulated, 138 blits, render 0.0% of real time (host CPU)

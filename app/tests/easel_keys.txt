@@ -1,0 +1,195 @@
+# EASEL prototype: keyboard and MIDI note following, monophonic, last-note priority.
+# Keys 0..26 = F3..G5 = MIDI 53..79 (octave 0): key 7 = 60 (C4), key 11 = 64, key 14 = 67.
+wait 600
+expect note -1
+expect held 0
+
+# 1. a single key plays its note: C4 = 261.63 Hz
+key 7 down 100
+wait 50
+expect note 60
+expect held 1
+expect velq 100
+expect pitch100 26163
+wav t1_c4.wav
+wait 400
+wavstop
+
+# 2. released: the voice stops (the pitch stays at the last note)
+key 7 up
+wait 300
+expect note -1
+expect held 0
+expect lastnote 60
+wav t2_silent.wav
+wait 200
+wavstop
+
+# 3. from one note to another: E4 = 329.63 Hz
+key 11 down 90
+wait 50
+expect note 64
+expect pitch100 32963
+wav t3_e4.wav
+wait 400
+wavstop
+key 11 up
+wait 50
+expect note -1
+
+# 4. two keys held: the last pressed sounds; releasing it brings the earlier one back (with its velocity)
+key 7 down 40
+wait 30
+key 11 down 120
+wait 50
+expect held 2
+expect note 64
+expect velq 120
+wav t4_both_e4.wav
+wait 400
+wavstop
+key 11 up
+wait 50
+expect held 1
+expect note 60
+expect velq 40
+expect pitch100 26163
+wav t4_back_c4.wav
+wait 400
+wavstop
+key 7 up
+wait 50
+expect held 0
+expect note -1
+
+# 4b. releasing the OLDER key while a newer one is held changes nothing
+key 7 down
+wait 20
+key 14 down
+wait 30
+key 7 up
+wait 30
+expect held 1
+expect note 67
+expect pitch100 39200
+key 14 up
+wait 50
+expect note -1
+
+# 5. PLAY is independent of the keyboard
+tap PLAY
+wait 30
+expect drone 1
+expect note -1
+expect pitch100 39200
+wav t5_drone_g4.wav
+wait 400
+wavstop
+key 7 down
+wait 50
+expect note 60
+expect drone 1
+key 7 up
+wait 50
+expect note -1
+expect drone 1
+expect pitch100 26163
+wav t5_drone_after_key.wav
+wait 400
+wavstop
+tap PLAY
+wait 300
+expect drone 0
+wav t5_off.wav
+wait 200
+wavstop
+key 11 down
+wait 30
+tap PLAY
+wait 30
+expect drone 1
+tap PLAY
+wait 30
+expect drone 0
+expect note 64
+expect held 1
+key 11 up
+wait 50
+expect note -1
+
+# 6. incoming MIDI plays and releases the same voice
+midi 90 3C 64
+wait 30
+expect note 60
+expect pitch100 26163
+midi 90 40 50
+wait 30
+expect note 64
+expect velq 80
+midi 80 40 00
+wait 30
+expect note 60
+midi 90 3C 00
+wait 30
+expect note -1
+expect held 0
+
+# 7. keyboard and MIDI share the stack: last pressed wins, whichever source
+key 14 down 100
+wait 30
+midi 90 40 64
+wait 30
+expect held 2
+expect note 64
+key 14 up
+wait 30
+expect held 1
+expect note 64
+midi 80 40 00
+wait 30
+expect note -1
+expect held 0
+# the same note from both: one source's release does not free the other's
+key 7 down
+wait 20
+midi 90 3C 64
+wait 20
+expect held 2
+midi 80 3C 00
+wait 20
+expect held 1
+expect note 60
+key 7 up
+wait 30
+expect held 0
+expect note -1
+
+# 8. octave: the note follows it, and a key held across the change releases the note it started
+tap OCT+
+wait 30
+expect octave 1
+key 7 down
+wait 30
+expect note 72
+out
+tap OCT-
+wait 30
+expect octave 0
+expect note 72
+key 7 up
+wait 50
+expect note -1
+expect held 0
+expect_out USB 80 48 00
+
+# 9. K1 and K2 turn but do not set the pitch now
+key 7 down
+wait 30
+spin K1 5
+spin K2 10
+wait 30
+expect pitch100 26163
+expect note 60
+key 7 up
+wait 50
+expect kdrop 0
