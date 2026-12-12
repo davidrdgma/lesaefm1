@@ -182,7 +182,7 @@ expect note -1
 expect held 0
 expect_out USB 80 48 00
 
-# 9. K1 and K2 turn but do not set the pitch now
+# 9. K1 and K2 (modulator ratio, PM index) do not change the pitch
 key 7 down
 wait 30
 spin K1 5

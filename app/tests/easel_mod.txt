@@ -1,0 +1,119 @@
+# EASEL prototype: the modulation's sound. K1 ratio (1.000 at boot: table step 4), K2 PM index (0.05 turns a detent),
+# K3 fold (% a detent), K4 AM depth (% a detent). Each WAV is checked by tools/analyse_mod.py against a model of the core.
+# Drone at A3 = 220 Hz unless said; sine unless said.
+wait 600
+tap PLAY
+wait 30
+expect drone 1
+
+# 1. clean: everything at zero
+wav demo_clean.wav
+wait 600
+wavstop
+
+# 2. PM, ratio 1, index 0.40 turns
+spin K2 8
+wait 50
+expect pm100 40
+expect pitch100 22000
+wav demo_pm.wav
+wait 600
+wavstop
+
+# 3. PM, ratio 2, index 0.25: odd harmonics only
+spin K1 3
+spin K2 -3
+wait 50
+expect ratio1000 2000
+expect pm100 25
+wav mod_pm_r2.wav
+wait 600
+wavstop
+
+# 4. the modulator follows the note: the same from a key, C4
+key 7 down 100
+wait 50
+expect note 60
+expect pitch100 26163
+wav mod_pm_r2_c4.wav
+wait 600
+wavstop
+key 7 up
+key 4 down 100
+wait 30
+key 4 up
+wait 50
+expect lastnote 57
+expect pitch100 22000
+
+# 5. AM, unipolar, ratio 0.25 (sidebands at 165 and 275 Hz), depth 50 % then 100 %
+spin K2 -5
+spin K1 -6
+spin K4 50
+wait 50
+expect pm100 0
+expect ratio1000 250
+expect am 50
+wav mod_am50.wav
+wait 600
+wavstop
+spin K4 50
+wait 50
+expect am 100
+wav mod_am100.wav
+wait 600
+wavstop
+
+# 6. fold (smooth), ratio 1, 5 % then 20 %
+spin K4 -100
+spin K1 3
+spin K3 5
+wait 50
+expect am 0
+expect ratio1000 1000
+expect fold 5
+wav mod_fold5.wav
+wait 600
+wavstop
+spin K3 15
+wait 50
+expect fold 20
+wav demo_fold.wav
+wait 600
+wavstop
+
+# 7. PM + fold: index 0.25, fold 20 %
+spin K2 5
+wait 50
+expect pm100 25
+wav demo_pm_fold.wav
+wait 600
+wavstop
+
+# 8. the same on the triangle
+spin PRESET 1
+wait 50
+expect wave 1
+wav mod_tri_pm_fold.wav
+wait 600
+wavstop
+spin PRESET 1
+wait 50
+expect wave 0
+
+# 9. back to zero: the clean sine again; then off
+spin K2 -5
+spin K3 -20
+wait 100
+expect pm100 0
+expect fold 0
+wav mod_back_clean.wav
+wait 600
+wavstop
+tap PLAY
+wait 300
+expect drone 0
+wav mod_off.wav
+wait 200
+wavstop
+expect kdrop 0

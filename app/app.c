@@ -34,14 +34,24 @@ static const char *const ENC_NAME[NE] = {"SELECT", "ALGO", "PRESET", "K1", "K2",
 static volatile int32_t voice_note = -1;     /* the sounding note: top of the stack, -1 = none (audio interrupt writes) */
 static volatile float voice_vel = 1.0f;      /* the note's velocity, 0..1 */
 static float voice_level, gain_now;      /* gain_now glides to MASTER: no step at a block's edge */
-/* EASEL prototype: the complex oscillator (core/easel_cx) as a plain sine or triangle (PRESET), FM, AM, timbre and
- * fold off, pitched by the note (core/easel_pitch). K1 / K2 keep their values but do not set the pitch for now */
+/* EASEL prototype: the complex oscillator (core/easel_cx), sine or triangle (PRESET), pitched by the note
+ * (core/easel_pitch). Provisional controls, not saved (they start at zero: the plain oscillator):
+ * K1 the modulator's frequency as a ratio of the note's, K2 the PM index, K3 the (smooth) fold, K4 the AM depth.
+ * Timbre modulation and pitch modulation stay off. */
 static easel_cx_t osc;
 static easel_cx_params_t osc_par;        /* touched only by the audio interrupt, after app_init */
 static float osc_buf[APP_BLOCK];
 static volatile uint8_t drone_on;        /* PLAY latches the sound on, whatever the keys do */
-static volatile int32_t pitch_coarse = 57;   /* K1: kept, unassigned (24..96) */
-static volatile int32_t pitch_fine;          /* K2: kept, unassigned (-50..+50) */
+static const uint16_t MOD_RATIO_X1000[] = {125, 250, 500, 750, 1000, 1250, 1500, 2000, 2500, 3000, 3500, 4000,
+                                           5000, 6000, 7000, 8000, 12000, 16000};
+#define MOD_RATIO_N ((int32_t)(sizeof MOD_RATIO_X1000 / sizeof MOD_RATIO_X1000[0]))
+#define MOD_RATIO_DEFAULT 4              /* 1.000 */
+#define PM_IDX_MAX 80                    /* K2: 0..80 steps of 0.05 turns = 0..4 (easel_cx fm_index range) */
+#define PCT_MAX 100                      /* K3, K4: 0..100 % */
+static volatile int32_t mod_ratio_i = MOD_RATIO_DEFAULT; /* K1: index into MOD_RATIO_X1000 (main loop writes) */
+static volatile int32_t pm_idx_q;        /* K2: PM index in 0.05 turns */
+static volatile int32_t fold_pct;        /* K3: fold amount, % */
+static volatile int32_t am_pct;          /* K4: AM depth, % (unipolar) */
 #define NOTE_DEFAULT 57                  /* the pitch before any note: A3 = 220 Hz */
 static volatile int32_t last_note = NOTE_DEFAULT;   /* the pitch: the last note played (the drone keeps it) */
 static volatile float cur_hz;            /* the oscillator's frequency now */
@@ -140,6 +150,10 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     cur_hz = easel_midi_to_hz(last_note);    /* equal temperament, A4 = 440 Hz (core/easel_pitch) */
     osc_par.pitch_hz = cur_hz;
     osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
+    osc_par.mod_ratio = (float)MOD_RATIO_X1000[mod_ratio_i] * 0.001f;   /* the core ramps these over the block */
+    osc_par.fm_index = (float)pm_idx_q * 0.05f;
+    osc_par.fold = (float)fold_pct * 0.01f;
+    osc_par.am_depth = (float)am_pct * 0.01f;
     easel_cx_set(&osc, &osc_par);
     easel_cx_render(&osc, osc_buf, n);       /* the core: mono float, -1..1 */
     for (i = 0; i < n; i++) {
@@ -183,11 +197,16 @@ void app_init(void)
     cur_hz = easel_midi_to_hz(NOTE_DEFAULT);
     easel_cx_init(&osc, 44100.0f);           /* nominal; the hardware runs at ~44117.6 Hz (felucca-bsp BOARD_IO.md) */
     easel_cx_params_default(&osc_par);
-    osc_par.pitch_mod_oct = 0.0f;            /* the plain oscillator of the prototype: no FM, AM, timbre or fold */
-    osc_par.fm_index = 0.0f;
-    osc_par.tim_mod = 0.0f;
-    osc_par.am_depth = 0.0f;
-    osc_par.fold = 0.0f;
+    osc_par.pitch_mod_oct = 0.0f;            /* at boot the plain oscillator: PM, AM and fold at zero (K2..K4) */
+    osc_par.tim_mod = 0.0f;                  /* not assigned yet */
+    osc_par.mod_track = 1u;                  /* the modulator follows the note: pitch_hz * mod_ratio (K1) */
+    osc_par.mod_wave = EASEL_WAVE_SINE;
+    osc_par.mod_ratio = (float)MOD_RATIO_X1000[mod_ratio_i] * 0.001f;
+    osc_par.fm_index = (float)pm_idx_q * 0.05f;
+    osc_par.fold_shape = EASEL_FOLD_SMOOTH;
+    osc_par.fold = (float)fold_pct * 0.01f;
+    osc_par.am_ring = 0u;
+    osc_par.am_depth = (float)am_pct * 0.01f;
     osc_par.pitch_hz = cur_hz;
     osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
     easel_cx_set(&osc, &osc_par);
@@ -231,6 +250,47 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
     *b = 0;
 }
 
+/* K1..K4, the provisional modulation controls: their names and values as shown and spoken */
+static const char *const MOD_NAME[4] = {"RATIO", "PM", "FOLD", "AM"};
+static int is_mod_enc(uint32_t k) { return k >= (uint32_t)EN_K1 && k <= (uint32_t)EN_K4; }
+static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4 */
+{
+    int32_t v, w;
+    char *p = b;
+    switch (k - (uint32_t)EN_K1) {
+    case 0:  v = MOD_RATIO_X1000[mod_ratio_i]; w = 1000; break;   /* 0.125 .. 16.00 */
+    case 1:  v = pm_idx_q * 5;  w = 100; break;                    /* 0.00 .. 4.00 turns */
+    case 2:  v = fold_pct;      w = 0;   break;
+    default: v = am_pct;        w = 0;   break;
+    }
+    if (!w) {
+        int_text(v, b);
+        text_cat(b, "%");
+        return;
+    }
+    int_text(v / w, b);
+    while (*p)
+        p++;
+    *p++ = '.';
+    for (v %= w, w /= 10; w; w /= 10)
+        *p++ = (char)('0' + v / w % 10);
+    if (p[-1] == '0' && p[-4] == '.')        /* three decimals: 1.500 -> 1.50 (0.125 keeps its 5) */
+        p--;
+    *p = 0;
+}
+static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e detents */
+{
+    char t[12];
+    switch (k - (uint32_t)EN_K1) {
+    case 0:  mod_ratio_i = clamp(mod_ratio_i + e, 0, MOD_RATIO_N - 1); break;
+    case 1:  pm_idx_q = clamp(pm_idx_q + e, 0, PM_IDX_MAX); break;
+    case 2:  fold_pct = clamp(fold_pct + e, 0, PCT_MAX); break;
+    default: am_pct = clamp(am_pct + e, 0, PCT_MAX); break;
+    }
+    mod_text(k, t);
+    app_say(MOD_NAME[k - (uint32_t)EN_K1], t);
+}
+
 void app_say(const char *a, const char *b)
 {
     uint32_t i;
@@ -264,7 +324,8 @@ static void octave_text(char *t)
 /* a screen reader that has just started listening (or asks) hears the whole screen */
 static void speak(void)
 {
-    char t[96], o[4];
+    char t[160], o[12];
+    uint32_t k;
     if (ann_on() && ann_where()) {
         octave_text(o);
         t[0] = 0;
@@ -272,6 +333,13 @@ static void speak(void)
         text_cat(t, o);
         text_cat(t, ". WAVE ");
         text_cat(t, WAVE_NAME[set.wave]);
+        for (k = (uint32_t)EN_K1; k <= (uint32_t)EN_K4; k++) {   /* K1..K4: their values */
+            text_cat(t, ". ");
+            text_cat(t, MOD_NAME[k - (uint32_t)EN_K1]);
+            text_cat(t, " ");
+            mod_text(k, o);
+            text_cat(t, o);
+        }
         if (midi_count) {                    /* the last MIDI message in, as the screen shows it */
             static const char *const PORT[NPORTS] = {"USB", "BLE", "TRS"};
             static const char HEX[] = "0123456789ABCDEF";
@@ -424,14 +492,8 @@ static void input(void)
         if (k == EN_ALGO && FM1B_BLE_CENTRAL && ui.looking) {
             btdev_choose(btdev_pick() + e);
             ble_device_say();
-        } else if (k == EN_K1) {
-            pitch_coarse = (int32_t)fm_clampf((float)(pitch_coarse + e), 24.0f, 96.0f);
-            int_text(pitch_coarse, t);
-            app_say("K1", t);
-        } else if (k == EN_K2) {
-            pitch_fine = (int32_t)fm_clampf((float)(pitch_fine + e), -50.0f, 50.0f);
-            int_text(pitch_fine, t);
-            app_say("K2", t);
+        } else if (is_mod_enc(k)) {
+            mod_turn(k, e);
         } else if (k == EN_PRESET) {
             set.wave ^= 1u;
             set_dirty = 1;
@@ -511,8 +573,11 @@ static void draw(void)
     for (i = 0; i < NE; i++) {
         int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
         int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u;
-        cv_text(x, y, &FONT_XS, ENC_NAME[i], lit ? C_HI : C_GRAY);
-        int_text(ui.turns[i], t);
+        cv_text(x, y, &FONT_XS, is_mod_enc(i) ? MOD_NAME[i - (uint32_t)EN_K1] : ENC_NAME[i], lit ? C_HI : C_GRAY);
+        if (is_mod_enc(i))                   /* K1..K4: the value they set; the others: their count */
+            mod_text(i, t);
+        else
+            int_text(ui.turns[i], t);
         cv_text(x, y + 13, &FONT_XS, t, lit ? C_WHITE : C_DIM);
     }
     cv_blit(0, 36);
@@ -635,10 +700,14 @@ int app_expect(const char *what, int *got)
         *got = (int)kev_dropped;
     else if (!strcmp(what, "lastnote"))
         *got = last_note;
-    else if (!strcmp(what, "coarse"))
-        *got = pitch_coarse;
-    else if (!strcmp(what, "fine"))
-        *got = pitch_fine;
+    else if (!strcmp(what, "ratio1000"))     /* K1: the modulator's ratio x 1000 */
+        *got = MOD_RATIO_X1000[mod_ratio_i];
+    else if (!strcmp(what, "pm100"))         /* K2: the PM index in turns x 100 */
+        *got = pm_idx_q * 5;
+    else if (!strcmp(what, "fold"))          /* K3: % */
+        *got = fold_pct;
+    else if (!strcmp(what, "am"))            /* K4: % */
+        *got = am_pct;
     else if (!strcmp(what, "drone"))
         *got = drone_on;
     else if (!strcmp(what, "dirty"))
