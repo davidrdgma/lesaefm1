@@ -1,0 +1,79 @@
+# EASEL prototype: a generative piece with the spring reverb. The pulser (150 ms) advances the sequencer (values
+# 0 25 50 75 100 % -> 0 3 6 9 12 semitones, stage 2 silent); its pulses strike the envelope (LPG 1 BOTH, decay 300 ms)
+# and draw random values (pitch +-3, timbre 40 %); channel 2 (the modulator at 1.5 x) through LPG 2 (VCA) on the
+# pulser's ramp at 50 %; PM 0.25, fold 20 %; reverb 45 %, 3 s, damping 50 %, character 60 %. 9 s, then the pulser
+# stops and the springs ring out.
+wait 600
+spin K1 2
+spin K2 5
+spin K3 20
+tap ENV
+wait 30
+spin K4 3
+spin K1 -3
+spin K3 -1
+tap LFO
+wait 30
+expect page 3
+spin K2 -2
+spin K3 3
+spin K4 40
+tap LFO
+wait 30
+expect page 4
+spin K2 3
+spin K4 2
+tap EDIT
+wait 30
+expect page 5
+spin K1 2
+spin K3 12
+tap EDIT
+wait 30
+expect page 6
+spin K1 1
+spin K3 -1
+tap GLO
+wait 30
+expect page 2
+spin K2 50
+spin K3 -2
+spin K4 2
+tap FX
+wait 30
+expect page 7
+spin K1 45
+spin K2 1
+spin K4 10
+wait 30
+expect ratio1000 1500
+expect pm100 25
+expect fold 20
+expect lpg 3
+expect decay_ms 300
+expect period_ms 150
+expect rnd_pitch 3
+expect rnd_tim 40
+expect env_trig 3
+expect rnd_trig 3
+expect seq_adv 2
+expect seq_pitch 12
+expect seq_pulse2 0
+expect mix2 50
+expect lpg2 0
+expect src2 2
+expect rvb_amt 45
+expect rvb_decay_ms 3000
+expect rvb_char 60
+tap LFO
+wait 30
+expect page 3
+spin K1 2
+wav demo_rvb_generative.wav
+wait 9000
+spin K1 -2
+wait 4000
+wavstop
+expect pulser 0
+expect ev_dropped 0
+expect kdrop 0

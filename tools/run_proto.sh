@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD; BASE="${FM1_BASE:-$ROOT/base}"; CC="${CC:-cc}"
 [ -f "$BASE/tools/build.py" ] || { echo "fm1-base not found: git submodule add or set FM1_BASE=/path/to/fm1-base"; exit 2; }
 mkdir -p build
-echo "== 1/10 core tests (pure C99; libm only in the tests, as reference)"
+echo "== 1/11 core tests (pure C99; libm only in the tests, as reference)"
 $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_osc core/tests/test_osc.c core/easel_osc.c -lm
 build/test_osc
 $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_notes core/tests/test_notes.c core/easel_notes.c core/easel_pitch.c -lm
@@ -30,29 +30,32 @@ $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_seq cor
     core/easel_pulser.c -lm
 build/test_seq > build/test_seq.log || { cat build/test_seq.log; echo "FAIL: test_seq"; exit 1; }
 tail -1 build/test_seq.log
-echo "== 2/10 core has no undefined symbols (no libm, no libc calls)"
-for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq; do
+$CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_spring core/tests/test_spring.c core/easel_spring.c -lm
+build/test_spring > build/test_spring.log || { cat build/test_spring.log; echo "FAIL: test_spring"; exit 1; }
+tail -1 build/test_spring.log
+echo "== 2/11 core has no undefined symbols (no libm, no libc calls)"
+for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring; do
   $CC -std=c99 -O2 -c core/$f.c -o build/$f.o
   if nm build/$f.o | grep -q " U "; then echo "FAIL: $f.o needs: $(nm build/$f.o | grep ' U ')"; exit 1; fi
 done
 $CC -std=c99 -O2 -c core/easel_cx.c -o build/easel_cx.o        # easel_cx calls easel_wave only
 if nm build/easel_cx.o | grep " U " | grep -qv " easel_wv_"; then echo "FAIL: easel_cx.o needs: $(nm build/easel_cx.o | grep ' U ')"; exit 1; fi
 echo "ok"
-echo "== 3/10 host simulator (fm1-base tools/build.py --host)"
+echo "== 3/11 host simulator (fm1-base tools/build.py --host)"
 python3 "$BASE/tools/build.py" "$ROOT/app" --host
-echo "== 4/10 scripted runs"
-for t in easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix easel_pulse easel_seq; do
+echo "== 4/11 scripted runs"
+for t in easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix easel_pulse easel_seq easel_rvb easel_rvb_demo easel_rvb_gen; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log
   echo "$t: checks ok: $(grep -c '  ok' build/$t.log)"
 done
-echo "== 5/10 WAV frequencies (0 = silence)"
+echo "== 5/11 WAV frequencies (0 = silence)"
 for x in "a220 220" "a220_after_k 220" "t1_c4 261.6256" "t2_silent 0" "t3_e4 329.6276" "t4_both_e4 329.6276" \
          "t4_back_c4 261.6256" "t5_drone_g4 391.9954" "t5_drone_after_key 261.6256" "t5_off 0" \
          "demo_clean 220" "mod_back_clean 220" "mod_off 0"; do
   set -- $x; python3 tools/analyse_wav.py app/build/host/$1.wav $2
 done
-echo "== 6/10 modulation spectra against a model of the core (PM, AM, fold)"
+echo "== 6/11 modulation spectra against a model of the core (PM, AM, fold)"
 while read -r w f a; do
   python3 tools/analyse_mod.py app/build/host/$w.wav $f $a
 done <<'EOF'
@@ -69,7 +72,7 @@ demo_pm_fold 220 ratio=1 pm=0.25 fold=0.20
 mod_tri_pm_fold 220 wave=tri ratio=1 pm=0.25 fold=0.20
 mod_back_clean 220
 EOF
-echo "== 7/10 low pass gate: envelope times, retrigger, modes, silence, clicks (tools/analyse_lpg.py)"
+echo "== 7/11 low pass gate: envelope times, retrigger, modes, silence, clicks (tools/analyse_lpg.py)"
 while read -r w a; do
   python3 tools/analyse_lpg.py app/build/host/$w.wav $a
 done <<'EOF'
@@ -85,7 +88,7 @@ demo_pluck f0=220 onsets=7:7 bright_drop=3: silent_ms=500:
 demo_bell f0=220 onsets=3:3 bright_drop=2: db_at_500=-12:-3
 demo_drone_lpg f0=220 early=1500 late=3700 rise_ms=1200:1800 bright_gain=4: silent_ms=1000:
 EOF
-echo "== 8/10 the two channels and the mixer: levels, independence, clipping, clicks (analyse_mix.py, analyse_lpg.py)"
+echo "== 8/11 the two channels and the mixer: levels, independence, clipping, clicks (analyse_mix.py, analyse_lpg.py)"
 while read -r w a; do
   python3 tools/analyse_mix.py app/build/host/$w.wav $a
 done <<'EOF'
@@ -106,7 +109,7 @@ demo_mix_ch1 onsets=4:4 bright_drop=3: lr_equal=1:1
 demo_mix_ch2 onsets=4:4 lr_equal=1:1
 demo_mix_both onsets=4:4 lr_equal=1:1
 EOF
-echo "== 9/10 pulser and Source of Uncertainty: timing, triggers, routing, reproducible values (analyse_lpg, _rnd, _mod)"
+echo "== 9/11 pulser and Source of Uncertainty: timing, triggers, routing, reproducible values (analyse_lpg, _rnd, _mod)"
 python3 tools/analyse_mod.py app/build/host/pulse_unrouted.wav 220      # running, routed nowhere: the plain drone
 python3 tools/analyse_wav.py app/build/host/pulse_unrouted.wav 220
 python3 tools/analyse_mod.py app/build/host/rnd_off.wav 220             # depths back to 0, still firing: the same
@@ -125,7 +128,7 @@ python3 tools/analyse_rnd.py app/build/host/rnd_pitch.wav pitch 220 12 plateaus=
 python3 tools/analyse_rnd.py app/build/host/rnd_keys.wav pitch 220 12 plateaus=3:3 match=1:1
 python3 tools/analyse_rnd.py app/build/host/rnd_timbre.wav timbre spread=2: step=:1.5
 for w in demo_pulse_auto demo_random demo_generative; do python3 tools/analyse_mix.py app/build/host/$w.wav peak=:-6 full=0:0 lr=1:1; done
-echo "== 10/10 the sequencer: advance, length, reset, keys, pulses, routing (analyse_rnd, analyse_lpg, analyse_mod)"
+echo "== 10/11 the sequencer: advance, length, reset, keys, pulses, routing (analyse_rnd, analyse_lpg, analyse_mod)"
 python3 tools/analyse_mod.py app/build/host/seq_off.wav 220                 # off, the pulser running: the plain drone
 H=app/build/host
 python3 tools/analyse_rnd.py $H/seq_manual.wav steps 220 0,4,7,0,4 exact match=1:1      # manual: 1 2 3, reset, 1 2
@@ -142,4 +145,22 @@ for w in demo_seq_melody demo_seq_timbre demo_seq_generative; do
   python3 tools/analyse_mix.py $H/$w.wav peak=:-6 full=0:0 lr=1:1
 done
 python3 tools/analyse_lpg.py $H/demo_seq_melody.wav onsets=20:
-echo "all ok. Listen: explorer.exe app/build/host  (demo_seq_melody, demo_seq_timbre, demo_seq_generative .wav)"
+echo "== 11/11 the spring reverb: tails, decay, damping, changes, clipping (analyse_rvb, analyse_lpg, analyse_mix)"
+while read -r w a; do
+  python3 tools/analyse_rvb.py $H/$w.wav $a
+done <<'EOF'
+rvb_dry_pluck from=600 tail_db=:-90
+rvb_wet_pluck from=600 tail_db=-40:-15 rt60=1.3:2.3 full=0:0 lr=1:1
+rvb_long_pluck from=600 rt60=3.8:6.5
+rvb_bright from=600 bright=850: rt60=1.5:2.0
+rvb_dark from=600 bright=:600 rt60=1.1:1.6
+rvb_clip from=0 peak=:-0.2 full=0:0 lr=1:1
+demo_rvb_pluck from=0 peak=:-6 full=0:0 lr=1:1
+demo_rvb_bell from=0 peak=:-6 full=0:0 lr=1:1
+demo_rvb_drone from=7500 peak=:-6 full=0:0 bright=:400
+demo_rvb_generative from=9300 peak=:-6 full=0:0 tail_db=-30: rt60=1.5:3.5
+EOF
+python3 tools/analyse_lpg.py $H/rvb_changes.wav f0=220 click=0:1.2
+python3 tools/analyse_mix.py $H/rvb_changes.wav full=0:0 lr=1:1
+python3 tools/analyse_lpg.py $H/rvb_off_tail.wav f0=220 click=0:1.2 silent_ms=1000:
+echo "all ok. Listen: explorer.exe app/build/host  (demo_rvb_pluck, demo_rvb_bell, demo_rvb_drone, demo_rvb_generative .wav)"

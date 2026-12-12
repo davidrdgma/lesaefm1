@@ -14,6 +14,20 @@
 #include "easel_pulser.h"              /* the pulser (and core/easel_events.h) */
 #include "easel_random.h"              /* the Source of Uncertainty */
 #include "easel_seq.h"                 /* the five-stage sequencer */
+#include "easel_spring.h"              /* the spring reverb */
+
+/* The spring reverb (core/easel_spring) after the mixer, before MASTER; off at boot (the output bit for bit). The
+ * REVERB page (FX) sets K1 the amount, K2 the decay, K3 the damping, K4 the spring's character (not saved). The
+ * springs ring on after the notes end; the amount glides; the wet sum is rounded off above half scale (the dry mix
+ * never reaches it), so nothing clips at any MASTER. */
+static easel_spring_t spring;
+static const uint16_t RVB_MS[] = {200, 300, 500, 700, 1000, 1500, 2000, 3000, 4000, 5000, 6000, 8000, 10000};
+#define RVB_N ((int32_t)(sizeof RVB_MS / sizeof RVB_MS[0]))
+static volatile int32_t rvb_amt;         /* K1: % */
+static volatile int32_t rvb_dec_i = 6;   /* K2: RVB_MS index: 2 s */
+static volatile int32_t rvb_damp = 50;   /* K3: % */
+static volatile int32_t rvb_char = 50;   /* K4: % */
+static int32_t rvb_ms(void) { return RVB_MS[clamp(rvb_dec_i, 0, RVB_N - 1)]; }
 #include "easel_notes.h"               /* held-note stack, last-note priority */
 #include "easel_pitch.h"               /* MIDI note -> Hz, A4 = 440 */
 
@@ -373,6 +387,9 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     easel_mix_set(&mixer, (float)mix1_pct * 0.01f, (float)mix2_pct * 0.01f);
     easel_mix_run(&mixer, lpg_buf, mod_buf, lpg_buf, n);        /* at 100 % / 0 %: channel 1, bit for bit */
+    easel_spring_set(&spring, (float)rvb_amt * 0.01f, (float)rvb_ms() * 0.001f, (float)rvb_damp * 0.01f,
+                     (float)rvb_char * 0.01f);
+    easel_spring_process(&spring, lpg_buf, n);   /* off: returns at once, nothing touched */
     for (i = 0; i < n; i++) {
         float s;
         gain_now += (gain - gain_now) * 0.004f;                  /* ~5 ms: turning MASTER does not click */
@@ -436,6 +453,7 @@ void app_init(void)
     easel_pulser_init(&pulser, 44100.0f);
     easel_random_init(&rnd, RND_SEED);
     easel_seq_init(&seq);
+    easel_spring_init(&spring, 44100.0f);
     pev.n = sev.n = adv_ev.n = cut_ev.n = 0u;
     pev.dropped = sev.dropped = adv_ev.dropped = cut_ev.dropped = 0u;
 }
@@ -480,14 +498,15 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 
 /* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
  * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
-enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGES };   /* SEQ, STAGES: EDIT */
-static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE", "SEQ", "STAGES"};
+enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGES };   /* RVB: FX */
+static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE", "SEQ", "STAGES", "REVERB"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "FOLD", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG"},
                                                {"LEVEL1", "LEVEL2", "LPG2", "SRC2"},
                                                {"PULSER", "PERIOD", "RND PIT", "RND TIM"},
                                                {"SRC1", "ENV TRIG", "EXT", "RND TRIG"},
                                                {"ADVANCE", "LENGTH", "SEQ PIT", "SEQ TIM"},
-                                               {"STAGE", "VALUE", "PULSE", "NOW"}};
+                                               {"STAGE", "VALUE", "PULSE", "NOW"},
+                                               {"REVERB", "DECAY", "DAMPING", "SPRING"}};
 static volatile uint8_t page;            /* main loop only */
 static int is_mod_enc(uint32_t k) { return k >= (uint32_t)EN_K1 && k <= (uint32_t)EN_K4; }
 static const char *mod_name(uint32_t k) { return MOD_NAME[page][k - (uint32_t)EN_K1]; }
@@ -539,6 +558,16 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         case 1:  int_text(seq_len, b); break;
         case 2:  int_text(seq_pitch_st, b); text_cat(b, " ST"); break;
         default: int_text(seq_tim_pct, b); text_cat(b, "%"); break;
+        }
+        return;
+    }
+    if (page == PAGE_RVB) {
+        b[0] = 0;
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  int_text(rvb_amt, b); text_cat(b, "%"); break;
+        case 1:  time_text(rvb_ms(), b); break;
+        case 2:  int_text(rvb_damp, b); text_cat(b, "%"); break;
+        default: int_text(rvb_char, b); text_cat(b, "%"); break;
         }
         return;
     }
@@ -613,6 +642,13 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
         case 1:  seq_len = clamp(seq_len + e, 3, (int32_t)EASEL_SEQ_STAGES); break;
         case 2:  seq_pitch_st = clamp(seq_pitch_st + e, 0, 24); break;
         default: seq_tim_pct = clamp(seq_tim_pct + e, 0, PCT_MAX); break;
+        }
+    } else if (page == PAGE_RVB) {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  rvb_amt = clamp(rvb_amt + e, 0, PCT_MAX); break;
+        case 1:  rvb_dec_i = clamp(rvb_dec_i + e, 0, RVB_N - 1); break;
+        case 2:  rvb_damp = clamp(rvb_damp + e, 0, PCT_MAX); break;
+        default: rvb_char = clamp(rvb_char + e, 0, PCT_MAX); break;
         }
     } else if (page == PAGE_STAGES) {
         switch (k - (uint32_t)EN_K1) {
@@ -812,6 +848,9 @@ static void input(void)
         } else if (k == B_LFO) {                 /* PULSE, then ROUTE, then back to OSC */
             page = page == PAGE_PULSE ? PAGE_ROUTE : (page == PAGE_ROUTE ? PAGE_OSC : PAGE_PULSE);
             app_say("PAGE", PAGE_NAME[page]);
+        } else if (k == B_FX) {                  /* K1..K4: the REVERB page (FX again: OSC) */
+            page = page == PAGE_RVB ? PAGE_OSC : PAGE_RVB;
+            app_say("PAGE", PAGE_NAME[page]);
         } else if (k == B_EDIT) {                /* SEQ, then STAGES, then back to OSC */
             page = page == PAGE_SEQ ? PAGE_STAGES : (page == PAGE_STAGES ? PAGE_OSC : PAGE_SEQ);
             app_say("PAGE", PAGE_NAME[page]);
@@ -943,7 +982,8 @@ static void draw(void)
              ((ui.btn >> i) & 1u) || (i == (uint32_t)B_ENV && page == PAGE_ENV)    /* ENV / GLO lit on their page */
              || (i == (uint32_t)B_GLO && page == PAGE_MIX)
              || (i == (uint32_t)B_LFO && (page == PAGE_PULSE || page == PAGE_ROUTE))
-             || (i == (uint32_t)B_EDIT && (page == PAGE_SEQ || page == PAGE_STAGES)));
+             || (i == (uint32_t)B_EDIT && (page == PAGE_SEQ || page == PAGE_STAGES))
+             || (i == (uint32_t)B_FX && page == PAGE_RVB));
     for (i = 0; i < NE; i++) {
         int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
         int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u;
@@ -1150,6 +1190,16 @@ int app_expect(const char *what, int *got)
         *got = (int)seq.pulses;
     else if (!strncmp(what, "seq_val", 7) && what[7] >= '1' && what[7] <= '5' && !what[8])   /* seq_val1..5: % */
         *got = seq_val[what[7] - '1'];
+    else if (!strcmp(what, "rvb_amt"))       /* REVERB page: % */
+        *got = rvb_amt;
+    else if (!strcmp(what, "rvb_decay_ms"))
+        *got = rvb_ms();
+    else if (!strcmp(what, "rvb_damp"))
+        *got = rvb_damp;
+    else if (!strcmp(what, "rvb_char"))
+        *got = rvb_char;
+    else if (!strcmp(what, "rvb_active"))    /* the springs running (amount or its ramp above 0) */
+        *got = spring.active;
     else if (!strncmp(what, "seq_pulse", 9) && what[9] >= '1' && what[9] <= '5' && !what[10])   /* seq_pulse1..5 */
         *got = seq_pulse_on[what[9] - '1'];
     else if (!strcmp(what, "drone"))
