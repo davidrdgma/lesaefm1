@@ -6,7 +6,7 @@
  * played with velocity and pressure (lib/touch.h), shown on them. One of each thing the platform offers, kept short. Part of the unity build (device/unity.c, host/plat_host.c), after the platform:
  * gfx.c and announce.c are in scope. */
 #include "fastmath.h"
-#include "easel_osc.h"                 /* EASEL core (core/): pure C99, no platform headers */
+#include "easel_cx.h"                  /* EASEL core (core/): pure C99, no platform headers */
 #include "easel_notes.h"               /* held-note stack, last-note priority */
 #include "easel_pitch.h"               /* MIDI note -> Hz, A4 = 440 */
 
@@ -34,9 +34,10 @@ static const char *const ENC_NAME[NE] = {"SELECT", "ALGO", "PRESET", "K1", "K2",
 static volatile int32_t voice_note = -1;     /* the sounding note: top of the stack, -1 = none (audio interrupt writes) */
 static volatile float voice_vel = 1.0f;      /* the note's velocity, 0..1 */
 static float voice_level, gain_now;      /* gain_now glides to MASTER: no step at a block's edge */
-/* EASEL prototype: one sine oscillator (core/easel_osc), pitched by the note (core/easel_pitch). K1 / K2 keep their
- * values but do not set the pitch for now */
-static easel_osc_t osc;
+/* EASEL prototype: the complex oscillator (core/easel_cx) as a plain sine or triangle (PRESET), FM, AM, timbre and
+ * fold off, pitched by the note (core/easel_pitch). K1 / K2 keep their values but do not set the pitch for now */
+static easel_cx_t osc;
+static easel_cx_params_t osc_par;        /* touched only by the audio interrupt, after app_init */
 static float osc_buf[APP_BLOCK];
 static volatile uint8_t drone_on;        /* PLAY latches the sound on, whatever the keys do */
 static volatile int32_t pitch_coarse = 57;   /* K1: kept, unassigned (24..96) */
@@ -137,8 +138,10 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     if (n > APP_BLOCK)                       /* the platform renders APP_BLOCK frames; never more */
         n = APP_BLOCK;
     cur_hz = easel_midi_to_hz(last_note);    /* equal temperament, A4 = 440 Hz (core/easel_pitch) */
-    easel_osc_set_freq(&osc, cur_hz);
-    easel_osc_render(&osc, osc_buf, n);      /* the core: mono float, -1..1 */
+    osc_par.pitch_hz = cur_hz;
+    osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
+    easel_cx_set(&osc, &osc_par);
+    easel_cx_render(&osc, osc_buf, n);       /* the core: mono float, -1..1 */
     for (i = 0; i < n; i++) {
         float s;
         voice_level += (target - voice_level) * 0.002f;          /* ~10 ms attack and release */
@@ -178,7 +181,16 @@ void app_init(void)
     settings_load();
     easel_notes_init(&notes);
     cur_hz = easel_midi_to_hz(NOTE_DEFAULT);
-    easel_osc_init(&osc, 44100.0f);          /* nominal; the hardware runs at ~44117.6 Hz (felucca-bsp BOARD_IO.md) */
+    easel_cx_init(&osc, 44100.0f);           /* nominal; the hardware runs at ~44117.6 Hz (felucca-bsp BOARD_IO.md) */
+    easel_cx_params_default(&osc_par);
+    osc_par.pitch_mod_oct = 0.0f;            /* the plain oscillator of the prototype: no FM, AM, timbre or fold */
+    osc_par.fm_index = 0.0f;
+    osc_par.tim_mod = 0.0f;
+    osc_par.am_depth = 0.0f;
+    osc_par.fold = 0.0f;
+    osc_par.pitch_hz = cur_hz;
+    osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
+    easel_cx_set(&osc, &osc_par);
 }
 
 /* --------------------------------------------------------------------- UI --- */
