@@ -1,0 +1,284 @@
+# EASEL prototype: the modulation matrix (core/easel_matrix), through the PATCH page: the SELECT encoder opens it and
+# picks the slot (1..16); K1 the source (0 MODOSC 1 ENV 2 PULSER 3..6 RND1..4 7 SEQ), K2 the destination (0 PITCH 1 PM
+# 2 TIMBRE 3 AM 4 MODFREQ 5 LPG1 6 LPG2 7 PERIOD), K3 the depth (-100..+100 %), K4 EMPTY / OFF / ON. mxvN: destination
+# N's offset in its unit x 1000 (PITCH: semitones). The drone holds the envelope at 1 (SUSTAINED): ENV is a steady 1.
+# WAVs checked by tools/analyse_wav.py, analyse_lpg.py, analyse_mix.py (tools/run_proto.sh). Sine A3 = 220 Hz.
+wait 600
+expect page 0
+expect mx_busy 0
+expect mx_used 0
+expect pat_sel 1
+
+# 1. the PATCH page: SELECT opens it (the first turn), then picks the slot; K4 on an empty slot makes nothing
+spin SELECT 1
+wait 30
+expect page 10
+expect pat_sel 1
+expect pat_state 0
+spin SELECT 3
+wait 30
+expect pat_sel 4
+spin SELECT 30
+wait 30
+expect pat_sel 16
+spin SELECT -40
+wait 30
+expect pat_sel 1
+spin K4 -1
+wait 30
+expect pat_state 0
+expect mx_used 0
+expect mx_busy 0
+
+# 2. polarity, in semitones: ENV (1) -> PITCH at +50 %: +12 st (440 Hz); at -50 %: -12 st (110 Hz)
+tap PLAY
+wait 300
+expect drone 1
+expect pitch100 22000
+spin K1 1
+wait 30
+expect pat_state 2
+expect pat_src 1
+expect pat_dst 0
+expect mx_used 1
+expect mx_busy 1
+spin K3 50
+wait 100
+expect pat_depth 50
+expect mxv0 12000
+expect pitch100 44000
+shot mx_patch_page.png
+wav mx_pitch_up.wav
+wait 600
+wavstop
+spin K3 -100
+wait 100
+expect pat_depth -50
+expect mxv0 -12000
+expect pitch100 11000
+wav mx_pitch_down.wav
+wait 600
+wavstop
+
+# 3. the sum, the duplicate, the takeover, the saturation. The sequencer's stage 1 at 100 %: SEQ is a steady 1.
+#    Slot 1 ENV -> PITCH +50 %, slot 2 SEQ -> PITCH -25 %: +12 - 6 = +6 st (311.13 Hz). Slot 3 ENV -> PITCH again: a
+#    duplicate, it adds nothing. Slot 1 deleted: slot 3 takes over (+100 %): +24 - 6 = +18 st. Slot 2 at +100 %: 24 + 24
+#    saturates at +24 st (880 Hz).
+spin K3 100
+wait 30
+expect pat_depth 50
+tap EDIT
+wait 30
+tap EDIT
+wait 30
+expect page 6
+spin K2 100
+wait 30
+expect seq_val1 100
+spin SELECT 1
+wait 30
+expect page 10
+expect pat_sel 1
+spin SELECT 1
+wait 30
+expect pat_sel 2
+spin K1 7
+spin K3 -25
+wait 100
+expect pat_src 7
+expect pat_depth -25
+expect mx_used 2
+expect mxv0 6000
+expect pitch100 31113
+wav mx_sum.wav
+wait 600
+wavstop
+spin SELECT 1
+wait 30
+expect pat_sel 3
+spin K1 1
+spin K3 100
+wait 100
+expect pat_state 2
+expect mx_dup 1
+expect mx_used 3
+expect mxv0 6000
+spin SELECT -2
+wait 30
+expect pat_sel 1
+spin K4 -2
+wait 100
+expect pat_state 0
+expect mx_used 2
+expect mxv0 18000
+spin SELECT 1
+wait 30
+expect pat_sel 2
+spin K3 125
+wait 100
+expect pat_depth 100
+expect mxv0 24000
+expect pitch100 88000
+wav mx_sat.wav
+wait 600
+wavstop
+spin K4 -2
+spin SELECT 1
+wait 30
+expect pat_sel 3
+spin K4 -2
+wait 300
+expect mx_used 0
+expect mx_busy 0
+expect pitch100 22000
+
+# 4. changes while it sounds, through LPG 1 (VCA) on the drone: slot 1 ENV -> LPG1 at -50 % (the drive halves), off,
+#    on, +30 % (saturates: the drive stays 1), -100 % (closed), re-routed to LPG2 (LPG 1 opens again), deleted.
+#    No click at any of them.
+tap ENV
+wait 30
+spin K4 1
+wait 300
+expect lpg 1
+spin SELECT 1
+wait 30
+spin SELECT -2
+wait 30
+expect page 10
+expect pat_sel 1
+spin K1 1
+spin K2 5
+wait 30
+expect pat_src 1
+expect pat_dst 5
+expect pat_depth 0
+wav mx_changes.wav
+wait 200
+spin K3 -50
+wait 400
+expect cell1000 <540
+expect cell1000 >480
+spin K4 -1
+wait 300
+expect pat_state 1
+spin K4 1
+wait 300
+spin K3 80
+wait 300
+expect pat_depth 30
+expect cell1000 >990
+spin K3 -130
+wait 300
+expect cell1000 <100
+spin K2 1
+wait 400
+expect pat_dst 6
+expect cell1000 >990
+spin K4 -2
+wait 300
+wavstop
+expect pat_state 0
+expect mx_used 0
+expect mx_busy 0
+
+# 5. a loop through the matrix: the modulation oscillator (FREE, 5.1 Hz) drives its own frequency (+-4 octaves) and the
+#    PM index (+40 %: +-0.8 turns on 0). One tick of delay, no algebraic loop: it runs, bounded, no NaN, no clipping
+tap SEL
+wait 30
+expect page 8
+spin K2 1
+wait 30
+expect mod_mode 1
+spin SELECT 1
+wait 30
+expect page 10
+spin K2 4
+spin K3 100
+spin SELECT 1
+spin K2 1
+spin K3 40
+wait 100
+expect pat_sel 2
+expect pat_src 0
+expect pat_dst 1
+expect mx_used 2
+wav mx_loop.wav
+wait 3000
+wavstop
+expect mx_busy 1
+spin K4 -2
+spin SELECT -1
+spin K4 -2
+wait 300
+expect mx_used 0
+expect mx_busy 0
+tap SEL
+wait 30
+expect page 8
+spin K2 -1
+wait 30
+expect mod_mode 0
+
+# 6. the pulser's period: CYCLE 250 ms drives LPG 1 (ROUTE SRC1 PULSE); SEQ (1) -> PERIOD at +25 %: +1 octave, 500 ms
+tap LFO
+wait 30
+expect page 3
+spin K1 2
+wait 30
+expect pulser 2
+tap LFO
+wait 30
+spin K1 2
+wait 30
+expect lpg1_src 2
+spin SELECT 1
+wait 30
+expect pat_sel 1
+spin K1 7
+spin K2 7
+spin K3 25
+wait 600
+expect pat_src 7
+expect pat_dst 7
+expect mxv7 1000
+wav mx_period.wav
+wait 2600
+wavstop
+spin K4 -2
+wait 300
+expect mx_used 0
+expect mx_busy 0
+
+# 7. back to boot: the drone, the pulser, LPG 1's source, the stage value, the LPG off, the OSC page
+tap PLAY
+wait 30
+expect drone 0
+tap LFO
+wait 30
+expect page 3
+spin K1 -2
+tap LFO
+wait 30
+spin K1 -2
+wait 30
+expect pulser 0
+expect lpg1_src 0
+tap EDIT
+wait 30
+tap EDIT
+wait 30
+expect page 6
+spin K2 -100
+wait 30
+expect seq_val1 0
+tap ENV
+wait 30
+spin K4 -1
+wait 300
+expect lpg 0
+tap ENV
+wait 30
+expect page 0
+expect mx_busy 0
+expect kdrop 0
+expect ev_dropped 0

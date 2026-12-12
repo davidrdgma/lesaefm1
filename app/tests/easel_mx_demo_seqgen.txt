@@ -1,0 +1,81 @@
+# EASEL prototype, modulation matrix demo 3: a generative sequence. The pulser (CYCLE 200 ms) advances the sequencer
+# (stages 0 25 50 75 100 %, every pulse on), whose pulses strike a TRANSIENT envelope (1 ms, 150 ms) through LPG 1
+# (BOTH); ratio 2, PM 0.40, reverb 20 %. Five cords: SEQ -> PITCH +50 % (0 3 6 9 12 st), RND1 -> PERIOD +25 % (each
+# pulse draws the next period, 100..400 ms: the rhythm wanders; a loop through the pulser, one block of delay),
+# RND2 -> PM +40 %, ENV -> TIMBRE +40 % (brighter at each strike), SEQ -> MODFREQ -25 %. See easel_matrix.txt.
+wait 600
+spin K1 3
+spin K2 8
+wait 30
+expect ratio1000 2000
+expect pm100 40
+tap ENV
+wait 30
+spin ALGO 1
+spin K1 -3
+spin K3 -3
+spin K4 3
+wait 30
+expect env_mode 1
+expect attack_ms 1
+expect decay_ms 150
+expect lpg 3
+tap LFO
+wait 30
+spin K2 -1
+wait 30
+expect period_ms 200
+tap LFO
+wait 30
+spin K2 3
+wait 30
+expect env_trig 3
+tap EDIT
+wait 30
+spin K1 2
+wait 30
+expect seq_adv 2
+tap FX
+wait 30
+spin K1 20
+wait 30
+expect rvb_amt 20
+spin SELECT 1
+wait 30
+expect page 10
+spin K1 7
+spin K3 50
+spin SELECT 1
+spin K1 3
+spin K2 7
+spin K3 25
+spin SELECT 1
+spin K1 4
+spin K2 1
+spin K3 40
+spin SELECT 1
+spin K1 1
+spin K2 2
+spin K3 40
+spin SELECT 1
+spin K1 7
+spin K2 4
+spin K3 -25
+wait 100
+expect pat_sel 5
+expect pat_src 7
+expect pat_dst 4
+expect pat_depth -25
+expect mx_used 5
+tap LFO
+wait 30
+expect page 3
+wav demo_mx_seqgen.wav
+spin K1 2
+wait 10000
+spin K1 -2
+wait 3000
+wavstop
+expect pulser 0
+expect ev_dropped 0
+expect kdrop 0

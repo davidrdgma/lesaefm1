@@ -1,0 +1,92 @@
+# EASEL prototype, modulation matrix demo 4: an experimental drone with two loops through the matrix. A2 (110 Hz) under
+# a 7 s attack (LPG 1 BOTH), the modulation oscillator FREE at 55 Hz heard on channel 2 (45 %, LPG 2 on OPEN), fold
+# 10 %, the pulser CYCLE 500 ms, reverb 25 % (4 s). Six cords: MODOSC -> MODFREQ +30 % (its own frequency: one tick
+# of delay; at 55 Hz the source is half faded, the loop wanders without settling), PULSER -> PERIOD +50 % (its own
+# period: one block of delay), PULSER -> LPG2 -60 % (channel 2 gated by each pulse), RND1 -> TIMBRE +40 %, RND2 ->
+# MODFREQ +20 % (a second cord on MODFREQ: they add), ENV -> PM +50 % (the PM grows with the attack). See
+# easel_matrix.txt.
+wait 600
+tap OCT-
+wait 30
+expect octave -1
+spin K3 10
+wait 30
+expect fold 10
+tap SEL
+wait 30
+spin K2 1
+spin K3 41
+wait 30
+expect mod_mode 1
+expect mod_hz1000 55000
+tap GLO
+wait 30
+spin K2 45
+spin K4 1
+wait 30
+expect mix2 45
+expect src2 1
+tap ENV
+wait 30
+spin K1 19
+spin K3 5
+spin K4 3
+wait 30
+expect attack_ms 7000
+expect decay_ms 3000
+expect lpg 3
+tap LFO
+wait 30
+spin K1 2
+spin K2 3
+wait 30
+expect pulser 2
+expect period_ms 500
+tap FX
+wait 30
+spin K1 25
+spin K2 2
+wait 30
+expect rvb_amt 25
+expect rvb_decay_ms 4000
+spin SELECT 1
+wait 30
+expect page 10
+spin K2 4
+spin K3 30
+spin SELECT 1
+spin K1 2
+spin K2 7
+spin K3 50
+spin SELECT 1
+spin K1 2
+spin K2 6
+spin K3 -60
+spin SELECT 1
+spin K1 3
+spin K2 2
+spin K3 40
+spin SELECT 1
+spin K1 4
+spin K2 4
+spin K3 20
+spin SELECT 1
+spin K1 1
+spin K2 1
+spin K3 50
+wait 100
+expect pat_sel 6
+expect pat_src 1
+expect pat_dst 1
+expect pat_depth 50
+expect mx_used 6
+wav demo_mx_drone.wav
+tap PLAY
+wait 15000
+tap PLAY
+wait 6000
+wavstop
+expect drone 0
+expect mx_busy 1
+expect ev_dropped 0
+expect kdrop 0

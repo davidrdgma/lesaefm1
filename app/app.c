@@ -15,6 +15,7 @@
 #include "easel_random.h"              /* the Source of Uncertainty */
 #include "easel_seq.h"                 /* the five-stage sequencer */
 #include "easel_spring.h"              /* the spring reverb */
+#include "easel_matrix.h"              /* the modulation matrix */
 
 /* The spring reverb (core/easel_spring) after the mixer, before MASTER; off at boot (the output bit for bit). The
  * REVERB page (FX) sets K1 the amount, K2 the decay, K3 the damping, K4 the spring's character (not saved). The
@@ -226,11 +227,47 @@ static volatile uint8_t seq_pulse_on[EASEL_SEQ_STAGES] = {1, 1, 1, 1, 1};    /* 
 static volatile int32_t seq_sel;         /* STAGES page K1: the stage edited, 0..4 */
 static volatile uint8_t seq_step_req, seq_reset_req;   /* the SEQ and HOME buttons: main loop -> audio interrupt */
 
-static void src_fill(int32_t src, const float *env_out, float *drive, uint32_t n)   /* an LPG's drive from its source */
+static void src_fill(int32_t src, float *drive, uint32_t a, uint32_t b)   /* an LPG's drive from its source, a..b-1 */
 {
     uint32_t i;
-    for (i = 0; i < n; i++)
-        drive[i] = src == SRC_OPEN ? 1.0f : (src == SRC_PULSE ? pulse_cv[i] : (src == SRC_SEQ ? seq_cv[i] : env_out[i]));
+    for (i = a; i < b; i++)
+        drive[i] = src == SRC_OPEN ? 1.0f : (src == SRC_PULSE ? pulse_cv[i] : (src == SRC_SEQ ? seq_cv[i] : env_cv[i]));
+}
+
+/* The modulation matrix (core/easel_matrix): a virtual patch field, EASEL_MX_SLOTS cords, empty at boot (then nothing
+ * changes: the previous sound bit for bit). Sources: the modulation oscillator (as an LFO, faded out above 40..80 Hz),
+ * the envelope, the pulser's ramp, the four random values, the sequencer's value. Destinations: pitch, PM index,
+ * timbre (fold), AM depth, the modulator's frequency, the drives of LPG 1 and 2, the pulser's period. It runs at
+ * control rate, on a grid of EASEL_MX_TICK samples (the block is cut there while it is busy); the LPG drives are
+ * interpolated per sample, the pulser's period is taken once per block (from the last tick: a block of delay).
+ * Its offsets add once, at each destination's summing point, to the knob and to the fixed routes (random / sequencer
+ * -> pitch and fold, the LPG sources, the oscillator's own PM / AM / fold / pitch modulation at audio rate), which stay
+ * as they were: the matrix never writes a knob. The PATCH page (the SELECT encoder: turned, it opens the page, then
+ * picks the slot) edits one cord: K1 its source, K2 its destination, K3 its depth (-100..+100 %), K4 EMPTY / OFF / ON
+ * (EMPTY deletes it; turning K1..K3 on an empty slot creates it, ON, depth 0). Not saved. The main loop writes the
+ * pat_* table, the audio interrupt brings the matrix in line with it at each block (each field a single store). */
+static easel_mx_t mx;
+enum { PAT_EMPTY, PAT_OFF, PAT_ON, PAT_STATES };
+static const char *const PAT_STATE_NAME[PAT_STATES] = {"EMPTY", "OFF", "ON"};
+static volatile int8_t pat_src[EASEL_MX_SLOTS], pat_dst[EASEL_MX_SLOTS], pat_depth[EASEL_MX_SLOTS];   /* depth: % */
+static volatile uint8_t pat_state[EASEL_MX_SLOTS];
+static volatile int32_t pat_sel;         /* the slot the PATCH page edits, 0..15 */
+static int8_t pat_had_src[EASEL_MX_SLOTS], pat_had_dst[EASEL_MX_SLOTS], pat_had_depth[EASEL_MX_SLOTS];   /* (audio) */
+static uint8_t pat_had_state[EASEL_MX_SLOTS];
+static void mx_sync(void)                /* audio interrupt: the matrix follows the PATCH page's table */
+{
+    uint32_t k;
+    for (k = 0; k < EASEL_MX_SLOTS; k++) {
+        int8_t s = pat_src[k], d = pat_dst[k], p = pat_depth[k];
+        uint8_t st = pat_state[k];
+        if (s == pat_had_src[k] && d == pat_had_dst[k] && p == pat_had_depth[k] && st == pat_had_state[k])
+            continue;
+        if (st == PAT_EMPTY)
+            easel_mx_remove(&mx, k);
+        else
+            easel_mx_set(&mx, k, (easel_mx_src_t)s, (easel_mx_dst_t)d, (float)p * 0.01f, st == PAT_ON);
+        pat_had_src[k] = s; pat_had_dst[k] = d; pat_had_depth[k] = p; pat_had_state[k] = st;
+    }
 }
 static int32_t env_ms(int32_t i) { return TIME_MS[clamp(i, 0, TIME_N - 1)]; }
 static int32_t sus_ms(int32_t i) { return i > 0 ? TIME_MS[clamp(i - 1, 0, TIME_N - 1)] : 0; }
@@ -331,8 +368,9 @@ static void midi_in(void)                    /* audio interrupt: the packets tha
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     uint32_t i, a, b;
-    int gate, key, mode = lpg_mode_i;
+    int gate, key, mode = lpg_mode_i, mx_live;
     float target, lpg_target, gain = (float)master_q12 / 4096.0f * 8300000.0f;   /* MASTER, read once a block */
+    float period_s;
     if (notes_clear_req) {               /* app_panic: forget every held note */
         notes_clear_req = 0;
         easel_notes_init(&notes);
@@ -355,7 +393,12 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     /* the pulser: its triggers (the ARP button; note-ons when EXT is KEYS), then its ramp and firings for the block */
     key = env_trig;
     env_trig = 0;
-    easel_pulser_set(&pulser, (easel_pulser_mode_t)pulse_mode_i, (float)period_ms() * 0.001f);
+    mx_sync();                               /* the matrix: the PATCH page's edits; busy: cords in use, or settling */
+    mx_live = easel_mx_busy(&mx);
+    period_s = (float)period_ms() * 0.001f;
+    if (mx_live)                             /* the matrix's PERIOD, from its last tick (the block before) */
+        period_s *= easel_exp2f(easel_mx_value(&mx, EASEL_MX_DST_PERIOD));
+    easel_pulser_set(&pulser, (easel_pulser_mode_t)pulse_mode_i, period_s);
     if (pulse_manual_req) {
         pulse_manual_req = 0;
         easel_pulser_trigger(&pulser);
@@ -403,14 +446,29 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         int strike = (src & TRIG_MASK[env_trig_src]) != 0;
         float semis = 0.0f;
         b = easel_ev_next(&cut_ev, a, n);
+        if (mx_live && b - a > easel_mx_until_tick(&mx))   /* busy: also cut at the matrix's ticks (absolute grid) */
+            b = a + easel_mx_until_tick(&mx);
         if (src & TRIG_MASK[rnd_trig_src])  /* one draw per sample, whatever the sources */
             easel_random_trigger(&rnd);
+        if (mx_live && easel_mx_until_tick(&mx) == EASEL_MX_TICK) {   /* a tick: the sources as they stand now (the
+                                                                       * state the samples before left), then the sums */
+            easel_mx_set_source(&mx, EASEL_MX_SRC_MODOSC,
+                                easel_cx_mod_last(&osc) * easel_mx_modosc_gain(easel_cx_mod_hz(&osc)));
+            easel_mx_set_source(&mx, EASEL_MX_SRC_ENV, env.level);
+            easel_mx_set_source(&mx, EASEL_MX_SRC_PULSER, pulse_cv[a]);
+            for (i = 0; i < EASEL_RND_N; i++)
+                easel_mx_set_source(&mx, (easel_mx_src_t)(EASEL_MX_SRC_RND1 + i), 2.0f * rnd.v[i] - 1.0f);
+            easel_mx_set_source(&mx, EASEL_MX_SRC_SEQ, seq_cv[a]);
+            easel_mx_tick(&mx);
+        }
         cur_hz = easel_midi_to_hz(last_note);    /* equal temperament, A4 = 440 Hz (core/easel_pitch) */
         if (rnd_pitch_st)                        /* random value 0: +- depth semitones, held (steps) */
             semis = (float)rnd_pitch_st * (2.0f * rnd.v[0] - 1.0f);
         if (seq_pitch_st)                        /* the sequencer: 0..+depth, to the nearest semitone */
             semis += (float)(int32_t)(seq_cv[a] * (float)seq_pitch_st + 0.5f);
-        if (rnd_pitch_st || seq_pitch_st)
+        if (mx_live)                             /* the matrix's PITCH: semitones, added once with the others */
+            semis += easel_mx_value(&mx, EASEL_MX_DST_PITCH);
+        if (rnd_pitch_st || seq_pitch_st || mx_live)
             cur_hz *= easel_exp2f(semis * (1.0f / 12.0f));
         osc_par.pitch_hz = cur_hz;
         osc_par.wave = (easel_wave_t)set.wave;   /* 0 sine, 1 triangle as before; 2 saw, 3 pulse */
@@ -423,16 +481,32 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         if (seq_tim_pct)                         /* the sequencer's value, smoothed: adds to the fold */
             osc_par.fold = fm_clampf(osc_par.fold + (float)seq_tim_pct * 0.01f * seq_sm, 0.0f, 1.0f);
         osc_par.am_depth = (float)am_pct * 0.01f;
+        if (mx_live) {                           /* the matrix's offsets on the knobs (and fixed routes): clamped */
+            float g = easel_exp2f(easel_mx_value(&mx, EASEL_MX_DST_MODFREQ));
+            osc_par.fm_index = fm_clampf(osc_par.fm_index + easel_mx_value(&mx, EASEL_MX_DST_PM), 0.0f, 4.0f);
+            osc_par.fold = fm_clampf(osc_par.fold + easel_mx_value(&mx, EASEL_MX_DST_TIMBRE), 0.0f, 1.0f);
+            osc_par.am_depth = fm_clampf(osc_par.am_depth + easel_mx_value(&mx, EASEL_MX_DST_AM), 0.0f, 1.0f);
+            osc_par.mod_ratio *= g;              /* TRACK: the ratio; FREE: its Hz (the core clamps both) */
+            osc_par.mod_hz *= g;
+        }
         easel_cx_set(&osc, &osc_par);
         easel_cx_render_mod(&osc, osc_buf + a, mod_buf + a, b - a);   /* the core: mono float; and the modulator heard */
         easel_env_gate(&env, gate, strike);
         easel_env_run(&env, env_cv + a, b - a);
+        /* envelope / pulser / sequencer -> each LPG's source (env_cv stays the envelope's CV), + the matrix's offset */
+        src_fill(lpg2_src, cell2_buf, a, b);
+        src_fill(lpg1_src, ctl_buf, a, b);
+        if (mx_live) {
+            easel_mx_ramp_add(&mx, EASEL_MX_DST_LPG1, ctl_buf + a, b - a);   /* per sample; the vactrol clamps 0..1 */
+            easel_mx_ramp_add(&mx, EASEL_MX_DST_LPG2, cell2_buf + a, b - a);
+            easel_mx_advance(&mx, b - a);
+        }
         easel_random_smooth(&rnd, b - a, 44100.0f, RND_TAU);
         seq_sm += (seq_cv[a] - seq_sm) * ((float)(b - a) / (SEQ_TAU * 44100.0f + (float)(b - a)));
     }
-    /* envelope / pulser -> each LPG's source -> its vactrol -> its LPG, always running (a switch finds them warm) */
-    src_fill(lpg2_src, env_cv, cell2_buf, n);           /* env_cv stays the envelope's CV */
-    src_fill(lpg1_src, env_cv, ctl_buf, n);
+    if (!mx_live)                            /* idle: the grid keeps time all the same */
+        easel_mx_advance(&mx, n);
+    /* each drive -> its vactrol -> its LPG, always running (a switch finds them warm) */
     easel_vactrol_run(&vac, ctl_buf, n);
     easel_vactrol_run(&vac2, cell2_buf, n);
     if (mode != LPG_OFF)
@@ -525,7 +599,8 @@ void app_init(void)
     easel_random_init(&rnd, RND_SEED);
     easel_seq_init(&seq);
     easel_spring_init(&spring, 44100.0f);
-    (void)param_set_norm;                    /* the hooks for a modulation matrix / presets: not called yet */
+    easel_mx_init(&mx, 44100.0f);            /* empty: the pat_* table is all EMPTY, as the matrix */
+    (void)param_set_norm;                   /* the hooks for a modulation matrix / presets: not called yet */
     (void)env_param_norm;
     pev.n = sev.n = adv_ev.n = cut_ev.n = 0u;
     pev.dropped = sev.dropped = adv_ev.dropped = cut_ev.dropped = 0u;
@@ -572,9 +647,9 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 /* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
  * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
-       PAGES };   /* RVB: FX; MODOSC, MODDST: SEL */
+       PAGE_PATCH, PAGES };   /* RVB: FX; MODOSC, MODDST: SEL; PATCH: the SELECT encoder */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE", "SEQ", "STAGES", "REVERB", "MODOSC",
-                                             "MODDST"};
+                                             "MODDST", "PATCH"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "FOLD", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG"},
                                                {"LEVEL1", "LEVEL2", "LPG2", "SRC2"},
                                                {"PULSER", "PERIOD", "RND PIT", "RND TIM"},
@@ -583,7 +658,8 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "FOLD", "AM"}, {"
                                                {"STAGE", "VALUE", "PULSE", "NOW"},
                                                {"REVERB", "DECAY", "DAMPING", "SPRING"},
                                                {"MOD WAVE", "MODE", "FREQ", "FINE"},
-                                               {"PITCH", "TIMBRE", "PW", "MAIN"}};
+                                               {"PITCH", "TIMBRE", "PW", "MAIN"},
+                                               {"SOURCE", "DEST", "DEPTH", "STATE"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST shows the main wave) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
 static void hz_text(float hz, char *b)   /* 0.02HZ .. 9.99HZ, 10.0HZ .. 99.9HZ, 100HZ.. */
@@ -640,6 +716,26 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
 {
     int32_t v, w;
     char *p = b;
+    if (page == PAGE_PATCH) {                /* the cord in the slot picked: SOURCE, DEST, DEPTH, STATE */
+        int32_t s = pat_sel;
+        b[0] = 0;
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  text_cat(b, easel_mx_src_info((uint32_t)pat_src[s])->name); break;
+        case 1:  text_cat(b, easel_mx_dst_info((uint32_t)pat_dst[s])->name); break;
+        case 2:
+            if (pat_depth[s] > 0)
+                text_cat(b, "+");
+            int_text(pat_depth[s], b + (pat_depth[s] > 0));
+            text_cat(b, "%");
+            break;
+        default:
+            text_cat(b, PAT_STATE_NAME[pat_state[s]]);
+            if (pat_state[s] != PAT_EMPTY && mx.dup[s])   /* the pair is an earlier slot's: this one adds nothing */
+                text_cat(b, " DUP");
+            break;
+        }
+        return;
+    }
     if (page == PAGE_ENV) {
         switch (k - (uint32_t)EN_K1) {
         case 0:  time_text(env_ms(env_a_i), b); break;
@@ -741,7 +837,25 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
 static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e detents */
 {
     char t[12];
-    if (page == PAGE_ENV) {
+    if (page == PAGE_PATCH) {
+        int32_t s = pat_sel;
+        uint32_t kk = k - (uint32_t)EN_K1;
+        if (kk < 3u && pat_state[s] == PAT_EMPTY)   /* turning SOURCE, DEST or DEPTH on an empty slot makes the cord */
+            pat_state[s] = PAT_ON;
+        switch (kk) {
+        case 0:  pat_src[s] = (int8_t)clamp(pat_src[s] + e, 0, EASEL_MX_SRC_COUNT - 1); break;
+        case 1:  pat_dst[s] = (int8_t)clamp(pat_dst[s] + e, 0, EASEL_MX_DST_COUNT - 1); break;
+        case 2:  pat_depth[s] = (int8_t)clamp(pat_depth[s] + e, -100, 100); break;
+        default:
+            pat_state[s] = (uint8_t)clamp(pat_state[s] + e, PAT_EMPTY, PAT_STATES - 1);
+            if (pat_state[s] == PAT_EMPTY) {     /* deleted: the slot back to its blank values (a new cord: depth 0) */
+                pat_src[s] = 0;
+                pat_dst[s] = 0;
+                pat_depth[s] = 0;
+            }
+            break;
+        }
+    } else if (page == PAGE_ENV) {
         switch (k - (uint32_t)EN_K1) {
         case 0:  env_a_i = clamp(env_a_i + e, 0, TIME_N - 1); break;
         case 1:  env_s_i = clamp(env_s_i + e, 0, TIME_N); break;
@@ -860,6 +974,11 @@ static void speak(void)
         if (page == PAGE_ENV) {
             text_cat(t, ". ENV MODE ");
             text_cat(t, ENV_MODE_NAME[env_mode_i]);
+        }
+        if (page == PAGE_PATCH) {
+            int_text(pat_sel + 1, o);
+            text_cat(t, ". SLOT ");
+            text_cat(t, o);
         }
         if (midi_count) {                    /* the last MIDI message in, as the screen shows it */
             static const char *const PORT[NPORTS] = {"USB", "BLE", "TRS"};
@@ -1038,6 +1157,18 @@ static void input(void)
         if (k == EN_ALGO && FM1B_BLE_CENTRAL && ui.looking) {
             btdev_choose(btdev_pick() + e);
             ble_device_say();
+        } else if (k == EN_SELECT) {             /* the PATCH page: a turn opens it, the next ones pick the slot */
+            char s[24], n[12];
+            if (page == PAGE_PATCH)
+                pat_sel = clamp(pat_sel + e, 0, (int32_t)EASEL_MX_SLOTS - 1);
+            page = PAGE_PATCH;
+            s[0] = 0;
+            text_cat(s, "SLOT ");
+            int_text(pat_sel + 1, n);
+            text_cat(s, n);
+            text_cat(s, " ");
+            text_cat(s, PAT_STATE_NAME[pat_state[pat_sel]]);
+            app_say("PATCH", s);
         } else if (k == EN_ALGO && page == PAGE_ENV) {   /* the envelope's mode (provisional) */
             env_mode_i = clamp(env_mode_i + e, 0, EASEL_ENV_MODES - 1);
             app_say("ENV MODE", ENV_MODE_NAME[env_mode_i]);
@@ -1128,14 +1259,18 @@ static void draw(void)
     for (i = 0; i < NE; i++) {
         int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
         int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u, env_mode_enc = i == EN_ALGO && page == PAGE_ENV;
-        cv_text(x, y, &FONT_XS, is_mod_enc(i) ? mod_name(i) : (env_mode_enc ? "ENV MODE" : ENC_NAME[i]),
+        int slot_enc = i == EN_SELECT && page == PAGE_PATCH;
+        cv_text(x, y, &FONT_XS, is_mod_enc(i) ? mod_name(i) : (env_mode_enc ? "ENV MODE" : (slot_enc ? "SLOT" : ENC_NAME[i])),
                 lit ? C_HI : C_GRAY);
-        if (is_mod_enc(i))                   /* K1..K4: the value they set; ALGO on ENV: the mode; others: their count */
+        if (is_mod_enc(i))                   /* K1..K4: the value they set; ALGO on ENV: the mode; SELECT on PATCH:
+                                              * the slot; others: their count */
             mod_text(i, t);
         else if (env_mode_enc) {
             t[0] = 0;
             text_cat(t, ENV_MODE_NAME[env_mode_i]);
-        } else
+        } else if (slot_enc)
+            int_text(pat_sel + 1, t);
+        else
             int_text(ui.turns[i], t);
         cv_text(x, y + 13, &FONT_XS, t, lit ? C_WHITE : C_DIM);
     }
@@ -1281,6 +1416,33 @@ int app_expect(const char *what, int *got)
         *got = lpg_mix;
     else if (!strcmp(what, "env1000"))       /* the envelope and the vactrol cell now, x 1000 */
         *got = (int)(env.level * 1000.0f + 0.5f);
+    else if (!strcmp(what, "pat_sel"))       /* PATCH page: the slot edited, 1..16; and its cord as the page holds it */
+        *got = pat_sel + 1;
+    else if (!strcmp(what, "pat_src"))       /* easel_mx_src_t */
+        *got = pat_src[pat_sel];
+    else if (!strcmp(what, "pat_dst"))       /* easel_mx_dst_t */
+        *got = pat_dst[pat_sel];
+    else if (!strcmp(what, "pat_depth"))     /* % */
+        *got = pat_depth[pat_sel];
+    else if (!strcmp(what, "pat_state"))     /* 0 empty, 1 off, 2 on */
+        *got = pat_state[pat_sel];
+    else if (!strcmp(what, "mx_used"))       /* the matrix: slots in use (fading ones too) */
+    {
+        int k, u = 0;
+        for (k = 0; k < (int)EASEL_MX_SLOTS; k++) u += mx.c[k].used;
+        *got = u;
+    }
+    else if (!strcmp(what, "mx_dup"))        /* the slot edited is a duplicate */
+        *got = mx.dup[pat_sel];
+    else if (!strcmp(what, "mx_busy"))
+        *got = easel_mx_busy(&mx);
+    else if (!strcmp(what, "mx_ticks"))      /* ticks evaluated since boot */
+        *got = (int)mx.ticks;
+    else if (!strncmp(what, "mxv", 3))       /* mxvN: destination N's offset now, in its unit, x 1000 */
+    {
+        float v = easel_mx_value(&mx, (easel_mx_dst_t)(atoi(what + 3) % EASEL_MX_DST_COUNT)) * 1000.0f;
+        *got = (int)(v < 0.0f ? v - 0.5f : v + 0.5f);
+    }
     else if (!strcmp(what, "env_mode"))      /* ALGO on the ENV page: 0 sustained, 1 transient */
         *got = env_mode_i;
     else if (!strcmp(what, "env_stage"))     /* 0 idle, 1 attack, 2 sustain, 3 decay */

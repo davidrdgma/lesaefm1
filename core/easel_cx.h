@@ -90,4 +90,8 @@ void easel_cx_render(easel_cx_t *c, float *out, uint32_t n);         /* any n; i
  * PM (no second oscillator, nothing in the modulation changes), one sample late like the main output (first sample 0); band-limited like the main wave (a sine stays in -1..1; a corrected edge may overshoot a
  * little). out is identical to easel_cx_render()'s. */
 void easel_cx_render_mod(easel_cx_t *c, float *out, float *mod_out, uint32_t n);
+/* The modulator's state, for a control-rate reader (the modulation matrix): its last rendered sample (0 before any),
+ * and its frequency as last set (ratio x pitch, or its own Hz), Hz. Neither changes anything. */
+float easel_cx_mod_last(const easel_cx_t *c);
+float easel_cx_mod_hz(const easel_cx_t *c);
 #endif

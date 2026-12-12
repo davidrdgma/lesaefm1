@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD; BASE="${FM1_BASE:-$ROOT/base}"; CC="${CC:-cc}"
 [ -f "$BASE/tools/build.py" ] || { echo "fm1-base not found: git submodule add or set FM1_BASE=/path/to/fm1-base"; exit 2; }
 mkdir -p build
-echo "== 1/14 core tests (pure C99; libm only in the tests, as reference)"
+echo "== 1/15 core tests (pure C99; libm only in the tests, as reference)"
 $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_osc core/tests/test_osc.c core/easel_osc.c -lm
 build/test_osc
 $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_notes core/tests/test_notes.c core/easel_notes.c core/easel_pitch.c -lm
@@ -40,31 +40,36 @@ $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_env cor
     core/easel_vactrol.c core/easel_lpg.c core/easel_pulser.c core/easel_seq.c -lm
 build/test_env > build/test_env.log || { cat build/test_env.log; echo "FAIL: test_env"; exit 1; }
 tail -1 build/test_env.log
-echo "== 2/14 core has no undefined symbols (no libm, no libc calls)"
-for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring; do
+$CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_matrix core/tests/test_matrix.c core/easel_matrix.c \
+    core/easel_cx.c core/easel_wave.c core/easel_pulser.c -lm
+build/test_matrix > build/test_matrix.log || { cat build/test_matrix.log; echo "FAIL: test_matrix"; exit 1; }
+tail -1 build/test_matrix.log
+echo "== 2/15 core has no undefined symbols (no libm, no libc calls)"
+for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring easel_matrix; do
   $CC -std=c99 -O2 -c core/$f.c -o build/$f.o
   if nm build/$f.o | grep -q " U "; then echo "FAIL: $f.o needs: $(nm build/$f.o | grep ' U ')"; exit 1; fi
 done
 $CC -std=c99 -O2 -c core/easel_cx.c -o build/easel_cx.o        # easel_cx calls easel_wave only
 if nm build/easel_cx.o | grep " U " | grep -qv " easel_wv_"; then echo "FAIL: easel_cx.o needs: $(nm build/easel_cx.o | grep ' U ')"; exit 1; fi
 echo "ok"
-echo "== 3/14 host simulator (fm1-base tools/build.py --host)"
+echo "== 3/15 host simulator (fm1-base tools/build.py --host)"
 python3 "$BASE/tools/build.py" "$ROOT/app" --host
-echo "== 4/14 scripted runs"
+echo "== 4/15 scripted runs"
 SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix easel_pulse easel_seq easel_rvb easel_rvb_demo
-         easel_rvb_gen easel_osc2 easel_osc2_demo easel_env easel_env_demo"
+         easel_rvb_gen easel_osc2 easel_osc2_demo easel_env easel_env_demo easel_matrix easel_mx_demo_multi
+         easel_mx_demo_organic easel_mx_demo_seqgen easel_mx_demo_drone"
 for t in $SCRIPTS; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log
   echo "$t: checks ok: $(grep -c '  ok' build/$t.log)"
 done
-echo "== 5/14 WAV frequencies (0 = silence)"
+echo "== 5/15 WAV frequencies (0 = silence)"
 for x in "a220 220" "a220_after_k 220" "t1_c4 261.6256" "t2_silent 0" "t3_e4 329.6276" "t4_both_e4 329.6276" \
          "t4_back_c4 261.6256" "t5_drone_g4 391.9954" "t5_drone_after_key 261.6256" "t5_off 0" \
          "demo_clean 220" "mod_back_clean 220" "mod_off 0"; do
   set -- $x; python3 tools/analyse_wav.py app/build/host/$1.wav $2
 done
-echo "== 6/14 modulation spectra against a model of the core (PM, AM, fold)"
+echo "== 6/15 modulation spectra against a model of the core (PM, AM, fold)"
 while read -r w f a; do
   python3 tools/analyse_mod.py app/build/host/$w.wav $f $a
 done <<'EOF'
@@ -81,7 +86,7 @@ demo_pm_fold 220 ratio=1 pm=0.25 fold=0.20
 mod_tri_pm_fold 220 wave=tri ratio=1 pm=0.25 fold=0.20
 mod_back_clean 220
 EOF
-echo "== 7/14 low pass gate: envelope times, retrigger, modes, silence, clicks (tools/analyse_lpg.py)"
+echo "== 7/15 low pass gate: envelope times, retrigger, modes, silence, clicks (tools/analyse_lpg.py)"
 while read -r w a; do
   python3 tools/analyse_lpg.py app/build/host/$w.wav $a
 done <<'EOF'
@@ -97,7 +102,7 @@ demo_pluck f0=220 onsets=7:7 bright_drop=3: silent_ms=500:
 demo_bell f0=220 onsets=3:3 bright_drop=2: db_at_500=-12:-3
 demo_drone_lpg f0=220 early=1500 late=3700 rise_ms=1200:1800 bright_gain=4: silent_ms=1000:
 EOF
-echo "== 8/14 the two channels and the mixer: levels, independence, clipping, clicks (analyse_mix.py, analyse_lpg.py)"
+echo "== 8/15 the two channels and the mixer: levels, independence, clipping, clicks (analyse_mix.py, analyse_lpg.py)"
 while read -r w a; do
   python3 tools/analyse_mix.py app/build/host/$w.wav $a
 done <<'EOF'
@@ -118,7 +123,7 @@ demo_mix_ch1 onsets=4:4 bright_drop=3: lr_equal=1:1
 demo_mix_ch2 onsets=4:4 lr_equal=1:1
 demo_mix_both onsets=4:4 lr_equal=1:1
 EOF
-echo "== 9/14 pulser and Source of Uncertainty: timing, triggers, routing, reproducible values (analyse_lpg, _rnd, _mod)"
+echo "== 9/15 pulser and Source of Uncertainty: timing, triggers, routing, reproducible values (analyse_lpg, _rnd, _mod)"
 python3 tools/analyse_mod.py app/build/host/pulse_unrouted.wav 220      # running, routed nowhere: the plain drone
 python3 tools/analyse_wav.py app/build/host/pulse_unrouted.wav 220
 python3 tools/analyse_mod.py app/build/host/rnd_off.wav 220             # depths back to 0, still firing: the same
@@ -137,7 +142,7 @@ python3 tools/analyse_rnd.py app/build/host/rnd_pitch.wav pitch 220 12 plateaus=
 python3 tools/analyse_rnd.py app/build/host/rnd_keys.wav pitch 220 12 plateaus=3:3 match=1:1
 python3 tools/analyse_rnd.py app/build/host/rnd_timbre.wav timbre spread=2: step=:1.5
 for w in demo_pulse_auto demo_random demo_generative; do python3 tools/analyse_mix.py app/build/host/$w.wav peak=:-6 full=0:0 lr=1:1; done
-echo "== 10/14 the sequencer: advance, length, reset, keys, pulses, routing (analyse_rnd, analyse_lpg, analyse_mod)"
+echo "== 10/15 the sequencer: advance, length, reset, keys, pulses, routing (analyse_rnd, analyse_lpg, analyse_mod)"
 python3 tools/analyse_mod.py app/build/host/seq_off.wav 220                 # off, the pulser running: the plain drone
 H=app/build/host
 python3 tools/analyse_rnd.py $H/seq_manual.wav steps 220 0,4,7,0,4 exact match=1:1      # manual: 1 2 3, reset, 1 2
@@ -154,7 +159,7 @@ for w in demo_seq_melody demo_seq_timbre demo_seq_generative; do
   python3 tools/analyse_mix.py $H/$w.wav peak=:-6 full=0:0 lr=1:1
 done
 python3 tools/analyse_lpg.py $H/demo_seq_melody.wav onsets=20:
-echo "== 11/14 the spring reverb: tails, decay, damping, changes, clipping (analyse_rvb, analyse_lpg, analyse_mix)"
+echo "== 11/15 the spring reverb: tails, decay, damping, changes, clipping (analyse_rvb, analyse_lpg, analyse_mix)"
 while read -r w a; do
   python3 tools/analyse_rvb.py $H/$w.wav $a
 done <<'EOF'
@@ -172,7 +177,7 @@ EOF
 python3 tools/analyse_lpg.py $H/rvb_changes.wav f0=220 click=0:1.2
 python3 tools/analyse_mix.py $H/rvb_changes.wav full=0:0 lr=1:1
 python3 tools/analyse_lpg.py $H/rvb_off_tail.wav f0=220 click=0:1.2 silent_ms=1000:
-echo "== 12/14 the oscillators: main waves, the modulator free / tracking, pitch and timbre modulation (analyse_mod, _osc, _mix)"
+echo "== 12/15 the oscillators: main waves, the modulator free / tracking, pitch and timbre modulation (analyse_mod, _osc, _mix)"
 python3 tools/analyse_mod.py $H/osc_saw.wav 220 wave=saw                     # the main waves against their models
 python3 tools/analyse_mod.py $H/osc_pulse.wav 220 wave=pulse
 python3 tools/analyse_mod.py $H/osc_pulse25.wav 220 wave=pulse pw=0.25       # every 4th harmonic missing
@@ -188,7 +193,7 @@ python3 tools/analyse_wav.py $H/osc_fastmod.wav 220                             
 for w in demo_osc_subsonic demo_osc_independent demo_osc_beating demo_osc_complex; do
   python3 tools/analyse_rvb.py $H/$w.wav from=0 peak=:-6 full=0:0 lr=1:1
 done
-echo "== 13/14 the envelope: modes, held and short notes, pulser / sequencer strikes, changes while running (analyse_lpg, _mix)"
+echo "== 13/15 the envelope: modes, held and short notes, pulser / sequencer strikes, changes while running (analyse_lpg, _mix)"
 while read -r w a; do
   python3 tools/analyse_lpg.py $H/$w.wav $a
 done <<'EOF'
@@ -206,7 +211,18 @@ EOF
 for w in demo_env_perc demo_env_metal demo_env_sustained demo_env_drone; do
   python3 tools/analyse_mix.py $H/$w.wav peak=:-6 full=0:0 lr=1:1
 done
-echo "== 14/14 AddressSanitizer + UndefinedBehaviorSanitizer: the core tests and every scripted run (tools/cc_san.sh)"
+echo "== 14/15 the modulation matrix: polarity, sums, saturation (exact pitch), changes while sounding, a loop, the period"
+python3 tools/analyse_wav.py $H/mx_pitch_up.wav 440                 # ENV (1) x +50 % -> +12 st
+python3 tools/analyse_wav.py $H/mx_pitch_down.wav 110               # x -50 % -> -12 st
+python3 tools/analyse_wav.py $H/mx_sum.wav 311.127                  # +12 - 6 = +6 st
+python3 tools/analyse_wav.py $H/mx_sat.wav 880                      # +12 + 24 saturates at +24 st
+python3 tools/analyse_lpg.py $H/mx_changes.wav f0=220 click=0:1.1 lr_equal=1:1    # LPG 1: create, off, on, re-route...
+python3 tools/analyse_mix.py $H/mx_loop.wav peak=:-6 full=0:0 lr=1:1             # MODOSC -> its frequency and PM
+python3 tools/analyse_lpg.py $H/mx_period.wav f0=220 onsets=5:6 onset_min_gap_ms=490:510 onset_max_gap_ms=490:510   # 250 -> 500 ms
+for w in demo_mx_multi demo_mx_organic demo_mx_seqgen demo_mx_drone; do
+  python3 tools/analyse_mix.py $H/$w.wav peak=:-6 full=0:0 lr=1:1
+done
+echo "== 15/15 AddressSanitizer + UndefinedBehaviorSanitizer: the core tests and every scripted run (tools/cc_san.sh)"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
 san() {   # san TEST SOURCES...: the core test under the sanitizers
   t=$1; shift
@@ -223,6 +239,7 @@ san test_seq core/easel_seq.c core/easel_pulser.c
 san test_spring core/easel_spring.c
 san test_osc2 core/easel_cx.c core/easel_wave.c
 san test_env core/easel_env.c core/easel_vactrol.c core/easel_lpg.c core/easel_pulser.c core/easel_seq.c
+san test_matrix core/easel_matrix.c core/easel_cx.c core/easel_wave.c core/easel_pulser.c
 echo "core tests: ok"
 chmod +x tools/cc_san.sh                                            # (an editor may drop the bit)
 cp app/build/host/easelproto_host build/easelproto_host.plain      # the plain simulator stays where it was
@@ -239,4 +256,4 @@ for t in $SCRIPTS; do
   ! grep -q FAIL build/san_$t.log
 done
 echo "scripted runs: ok"
-echo "all ok. Listen: explorer.exe app/build/host  (demo_env_perc, demo_env_metal, demo_env_sustained, demo_env_drone .wav)"
+echo "all ok. Listen: explorer.exe app/build/host  (demo_mx_multi, demo_mx_organic, demo_mx_seqgen, demo_mx_drone .wav)"
