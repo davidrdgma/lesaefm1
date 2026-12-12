@@ -7,6 +7,9 @@
  * gfx.c and announce.c are in scope. */
 #include "fastmath.h"
 #include "easel_cx.h"                  /* EASEL core (core/): pure C99, no platform headers */
+#include "easel_env.h"                 /* attack / sustain / decay */
+#include "easel_vactrol.h"             /* the low pass gate's cell */
+#include "easel_lpg.h"                 /* low pass gate: VCA, LPF, BOTH */
 #include "easel_notes.h"               /* held-note stack, last-note priority */
 #include "easel_pitch.h"               /* MIDI note -> Hz, A4 = 440 */
 
@@ -52,6 +55,29 @@ static volatile int32_t mod_ratio_i = MOD_RATIO_DEFAULT; /* K1: index into MOD_R
 static volatile int32_t pm_idx_q;        /* K2: PM index in 0.05 turns */
 static volatile int32_t fold_pct;        /* K3: fold amount, % */
 static volatile int32_t am_pct;          /* K4: AM depth, % (unipolar) */
+
+/* The low pass gate after the oscillator: envelope (gate: a note or the drone; trigger: each note-on) -> vactrol ->
+ * LPG. Off at boot (the bypass: the previous voice, bit for bit); turning it on or off crossfades the two paths over
+ * LPG_XF samples. The ENV page sets K1 attack, K2 sustain, K3 decay, K4 the LPG mode (not saved). */
+static easel_env_t env;
+static easel_vactrol_t vac;
+static easel_lpg_t lpg;
+static float ctl_buf[APP_BLOCK], lpg_buf[APP_BLOCK];
+static const uint16_t TIME_MS[] = {1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200, 300, 500, 700, 1000, 1500,
+                                   2000, 3000, 5000, 7000, 10000};
+#define TIME_N ((int32_t)(sizeof TIME_MS / sizeof TIME_MS[0]))
+enum { LPG_OFF, LPG_VCA, LPG_LPF, LPG_BOTH, LPG_MODES };
+static const char *const LPG_NAME[LPG_MODES] = {"OFF", "VCA", "LPF", "BOTH"};
+#define LPG_XF 256
+static volatile int32_t env_a_i = 3;     /* K1 (ENV page): attack, TIME_MS index: 5 ms */
+static volatile int32_t env_s_i;         /* K2: sustain, 0 = none, else TIME_MS[i - 1] */
+static volatile int32_t env_d_i = 15;    /* K3: decay: 500 ms */
+static volatile int32_t lpg_mode_i;      /* K4: LPG_OFF.. */
+static uint8_t env_trig;                 /* a note-on since the last block (audio interrupt only) */
+static float lpg_level = 0.25f, tail_vel = 1.0f;   /* the LPG path's level: the last note's velocity, kept for the tail */
+static int32_t lpg_mix;                  /* 0 = bypass .. LPG_XF = the LPG path */
+static int32_t env_ms(int32_t i) { return TIME_MS[clamp(i, 0, TIME_N - 1)]; }
+static int32_t sus_ms(int32_t i) { return i > 0 ? TIME_MS[clamp(i - 1, 0, TIME_N - 1)] : 0; }
 #define NOTE_DEFAULT 57                  /* the pitch before any note: A3 = 220 Hz */
 static volatile int32_t last_note = NOTE_DEFAULT;   /* the pitch: the last note played (the drone keeps it) */
 static volatile float cur_hz;            /* the oscillator's frequency now */
@@ -74,6 +100,7 @@ static void note_on(uint8_t src, int32_t note, uint32_t vel)     /* audio interr
 {
     easel_notes_on(&notes, src, (uint8_t)(note & 0x7F), (uint8_t)(vel < 1u ? 1u : vel > 127u ? 127u : vel));
     voice_update();
+    env_trig = 1;                        /* every note-on strikes the envelope again (legato too) */
 }
 static void note_off(uint8_t src, int32_t note)                  /* audio interrupt only */
 {
@@ -135,16 +162,24 @@ static void midi_in(void)                    /* audio interrupt: the packets tha
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     uint32_t i;
-    float target, gain = (float)master_q12 / 4096.0f * 8300000.0f;   /* MASTER, read once a block */
+    int gate, mode = lpg_mode_i;
+    float target, lpg_target, gain = (float)master_q12 / 4096.0f * 8300000.0f;   /* MASTER, read once a block */
     if (notes_clear_req) {               /* app_panic: forget every held note */
         notes_clear_req = 0;
         easel_notes_init(&notes);
         kev_tail = kev_head;
         voice_update();
+        easel_env_init(&env, 44100.0f);  /* and the gate shuts at once: no tail */
+        easel_vactrol_init(&vac, 44100.0f);
+        env_trig = 0;
     }
     kbd_drain();                         /* the keyboard's events, then MIDI's: the later source wins a tie in one block */
     midi_in();
-    target = (voice_note >= 0 || drone_on) ? 0.25f * (voice_note >= 0 ? voice_vel : 1.0f) : 0.0f;
+    gate = voice_note >= 0 || drone_on;
+    target = gate ? 0.25f * (voice_note >= 0 ? voice_vel : 1.0f) : 0.0f;
+    if (gate)                                /* the LPG path keeps the last level for the tail; the gate shapes it */
+        tail_vel = voice_note >= 0 ? voice_vel : 1.0f;
+    lpg_target = 0.25f * tail_vel;
     if (n > APP_BLOCK)                       /* the platform renders APP_BLOCK frames; never more */
         n = APP_BLOCK;
     cur_hz = easel_midi_to_hz(last_note);    /* equal temperament, A4 = 440 Hz (core/easel_pitch) */
@@ -156,11 +191,31 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     osc_par.am_depth = (float)am_pct * 0.01f;
     easel_cx_set(&osc, &osc_par);
     easel_cx_render(&osc, osc_buf, n);       /* the core: mono float, -1..1 */
+    /* envelope -> vactrol -> LPG, always running (a switch finds them warm; cheap next to the oscillator) */
+    easel_env_set(&env, (float)env_ms(env_a_i) * 0.001f, (float)sus_ms(env_s_i) * 0.001f,
+                  (float)env_ms(env_d_i) * 0.001f);
+    easel_env_gate(&env, gate, env_trig);
+    env_trig = 0;
+    easel_env_run(&env, ctl_buf, n);
+    easel_vactrol_run(&vac, ctl_buf, n);
+    if (mode != LPG_OFF)
+        easel_lpg_set_mode(&lpg, (easel_lpg_mode_t)(mode - LPG_VCA));   /* a change crossfades in the LPG */
+    for (i = 0; i < n; i++)
+        lpg_buf[i] = osc_buf[i];
+    easel_lpg_run(&lpg, lpg_buf, ctl_buf, n);
     for (i = 0; i < n; i++) {
         float s;
         voice_level += (target - voice_level) * 0.002f;          /* ~10 ms attack and release */
+        lpg_level += (lpg_target - lpg_level) * 0.02f;           /* ~1 ms: a new velocity, under the gate */
         gain_now += (gain - gain_now) * 0.004f;                  /* ~5 ms: turning MASTER does not click */
-        s = osc_buf[i] * voice_level * gain_now;
+        if (mode != LPG_OFF ? lpg_mix < LPG_XF : lpg_mix > 0)    /* bypass <-> LPG: a linear crossfade */
+            lpg_mix += mode != LPG_OFF ? 1 : -1;
+        if (lpg_mix == 0)                                        /* bypass: the previous voice, exactly */
+            s = osc_buf[i] * voice_level * gain_now;
+        else {
+            float w = (float)lpg_mix * (1.0f / (float)LPG_XF);
+            s = (osc_buf[i] * voice_level + w * (lpg_buf[i] * lpg_level - osc_buf[i] * voice_level)) * gain_now;
+        }
         lr[2 * i] = (int32_t)s;                                  /* Q23 in a 32-bit word (felucca-bsp BOARD_IO.md) */
         lr[2 * i + 1] = (int32_t)s;
     }
@@ -210,6 +265,9 @@ void app_init(void)
     osc_par.pitch_hz = cur_hz;
     osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
     easel_cx_set(&osc, &osc_par);
+    easel_env_init(&env, 44100.0f);
+    easel_vactrol_init(&vac, 44100.0f);
+    easel_lpg_init(&lpg, 44100.0f);
 }
 
 /* --------------------------------------------------------------------- UI --- */
@@ -250,13 +308,37 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
     *b = 0;
 }
 
-/* K1..K4, the provisional modulation controls: their names and values as shown and spoken */
-static const char *const MOD_NAME[4] = {"RATIO", "PM", "FOLD", "AM"};
+/* K1..K4, the provisional controls, on two pages (ENV switches): OSC (the modulation) and ENV (envelope and LPG).
+ * Their names and values as shown and spoken */
+enum { PAGE_OSC, PAGE_ENV, PAGES };
+static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV"};
+static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "FOLD", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG"}};
+static volatile uint8_t page;            /* main loop only */
 static int is_mod_enc(uint32_t k) { return k >= (uint32_t)EN_K1 && k <= (uint32_t)EN_K4; }
-static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4 */
+static const char *mod_name(uint32_t k) { return MOD_NAME[page][k - (uint32_t)EN_K1]; }
+static void time_text(int32_t ms, char *b)   /* 5MS, 150MS, 1.5S, 10S */
+{
+    char t[4] = {'.', 0, 0, 0};
+    int_text(ms < 1000 ? ms : ms / 1000, b);
+    if (ms >= 1000 && ms % 1000) {
+        t[1] = (char)('0' + ms % 1000 / 100);
+        text_cat(b, t);
+    }
+    text_cat(b, ms < 1000 ? "MS" : "S");
+}
+static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page shown */
 {
     int32_t v, w;
     char *p = b;
+    if (page == PAGE_ENV) {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  time_text(env_ms(env_a_i), b); break;
+        case 1:  time_text(sus_ms(env_s_i), b); break;
+        case 2:  time_text(env_ms(env_d_i), b); break;
+        default: b[0] = 0; text_cat(b, LPG_NAME[lpg_mode_i]); break;
+        }
+        return;
+    }
     switch (k - (uint32_t)EN_K1) {
     case 0:  v = MOD_RATIO_X1000[mod_ratio_i]; w = 1000; break;   /* 0.125 .. 16.00 */
     case 1:  v = pm_idx_q * 5;  w = 100; break;                    /* 0.00 .. 4.00 turns */
@@ -281,14 +363,23 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4 */
 static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e detents */
 {
     char t[12];
-    switch (k - (uint32_t)EN_K1) {
-    case 0:  mod_ratio_i = clamp(mod_ratio_i + e, 0, MOD_RATIO_N - 1); break;
-    case 1:  pm_idx_q = clamp(pm_idx_q + e, 0, PM_IDX_MAX); break;
-    case 2:  fold_pct = clamp(fold_pct + e, 0, PCT_MAX); break;
-    default: am_pct = clamp(am_pct + e, 0, PCT_MAX); break;
+    if (page == PAGE_ENV) {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  env_a_i = clamp(env_a_i + e, 0, TIME_N - 1); break;
+        case 1:  env_s_i = clamp(env_s_i + e, 0, TIME_N); break;
+        case 2:  env_d_i = clamp(env_d_i + e, 0, TIME_N - 1); break;
+        default: lpg_mode_i = clamp(lpg_mode_i + e, 0, LPG_MODES - 1); break;
+        }
+    } else {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  mod_ratio_i = clamp(mod_ratio_i + e, 0, MOD_RATIO_N - 1); break;
+        case 1:  pm_idx_q = clamp(pm_idx_q + e, 0, PM_IDX_MAX); break;
+        case 2:  fold_pct = clamp(fold_pct + e, 0, PCT_MAX); break;
+        default: am_pct = clamp(am_pct + e, 0, PCT_MAX); break;
+        }
     }
     mod_text(k, t);
-    app_say(MOD_NAME[k - (uint32_t)EN_K1], t);
+    app_say(mod_name(k), t);
 }
 
 void app_say(const char *a, const char *b)
@@ -333,9 +424,11 @@ static void speak(void)
         text_cat(t, o);
         text_cat(t, ". WAVE ");
         text_cat(t, WAVE_NAME[set.wave]);
-        for (k = (uint32_t)EN_K1; k <= (uint32_t)EN_K4; k++) {   /* K1..K4: their values */
+        text_cat(t, ". PAGE ");
+        text_cat(t, PAGE_NAME[page]);
+        for (k = (uint32_t)EN_K1; k <= (uint32_t)EN_K4; k++) {   /* K1..K4: their values on the page shown */
             text_cat(t, ". ");
-            text_cat(t, MOD_NAME[k - (uint32_t)EN_K1]);
+            text_cat(t, mod_name(k));
             text_cat(t, " ");
             mod_text(k, o);
             text_cat(t, o);
@@ -454,7 +547,10 @@ static void input(void)
             octave_step(1);
         else if (k == B_REC && FM1B_BLE)
             ui.rec_t = plat_ms();                /* a press: on release (a hold switches Bluetooth) */
-        else if (k == B_PLAY) {
+        else if (k == B_ENV) {                   /* K1..K4: the OSC page or the ENV page */
+            page = page == PAGE_OSC ? PAGE_ENV : PAGE_OSC;
+            app_say("PAGE", PAGE_NAME[page]);
+        } else if (k == B_PLAY) {
             drone_on ^= 1u;
             app_say("DRONE", drone_on ? "ON" : "OFF");
         } else if (k == B_SAVE) {
@@ -569,11 +665,12 @@ static void draw(void)
     /* the buttons, 4 to a row, lit while held; the encoders and their counts, lit for a moment after a turn */
     cv_begin(240, 144, C_BLACK);
     for (i = 0; i < NB; i++)
-        cell(4 + (int32_t)(i % 4u) * 58, (int32_t)(i / 4u) * 21, 56, BTN_NAME[i], (ui.btn >> i) & 1u);
+        cell(4 + (int32_t)(i % 4u) * 58, (int32_t)(i / 4u) * 21, 56, BTN_NAME[i],
+             ((ui.btn >> i) & 1u) || (i == (uint32_t)B_ENV && page == PAGE_ENV));   /* ENV stays lit on its page */
     for (i = 0; i < NE; i++) {
         int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
         int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u;
-        cv_text(x, y, &FONT_XS, is_mod_enc(i) ? MOD_NAME[i - (uint32_t)EN_K1] : ENC_NAME[i], lit ? C_HI : C_GRAY);
+        cv_text(x, y, &FONT_XS, is_mod_enc(i) ? mod_name(i) : ENC_NAME[i], lit ? C_HI : C_GRAY);
         if (is_mod_enc(i))                   /* K1..K4: the value they set; the others: their count */
             mod_text(i, t);
         else
@@ -708,6 +805,22 @@ int app_expect(const char *what, int *got)
         *got = fold_pct;
     else if (!strcmp(what, "am"))            /* K4: % */
         *got = am_pct;
+    else if (!strcmp(what, "page"))          /* 0 OSC, 1 ENV */
+        *got = page;
+    else if (!strcmp(what, "attack_ms"))     /* ENV page K1..K4 */
+        *got = env_ms(env_a_i);
+    else if (!strcmp(what, "sustain_ms"))
+        *got = sus_ms(env_s_i);
+    else if (!strcmp(what, "decay_ms"))
+        *got = env_ms(env_d_i);
+    else if (!strcmp(what, "lpg"))           /* 0 off (bypass), 1 VCA, 2 LPF, 3 BOTH */
+        *got = lpg_mode_i;
+    else if (!strcmp(what, "lpgmix"))        /* bypass 0 .. 256 LPG path */
+        *got = lpg_mix;
+    else if (!strcmp(what, "env1000"))       /* the envelope and the vactrol cell now, x 1000 */
+        *got = (int)(env.level * 1000.0f + 0.5f);
+    else if (!strcmp(what, "cell1000"))
+        *got = (int)(vac.l * 1000.0f + 0.5f);
     else if (!strcmp(what, "drone"))
         *got = drone_on;
     else if (!strcmp(what, "dirty"))

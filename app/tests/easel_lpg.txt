@@ -1,0 +1,170 @@
+# EASEL prototype: envelope -> vactrol -> low pass gate. ENV (the button) turns K1..K4 to the ENV page: K1 attack,
+# K2 sustain, K3 decay, K4 the LPG (OFF = bypass, VCA, LPF, BOTH). Times: 1 2 3 5 7 10 15 20 30 50 70 100 150 200
+# 300 500 700 1000 1500 2000 3000 5000 7000 10000 ms (attack 5, decay 500 at boot: steps 3 and 15; sustain 0, then the
+# same table). WAVs checked by tools/analyse_lpg.py (tools/run_proto.sh). Sine A3 = 220 Hz unless said.
+wait 600
+expect page 0
+expect lpg 0
+expect lpgmix 0
+expect attack_ms 5
+expect sustain_ms 0
+expect decay_ms 500
+
+# 1. the ENV page: its K1..K4 leave the oscillator's alone; K4 picks the mode and stops at the ends
+tap ENV
+wait 30
+expect page 1
+spin K4 1
+wait 50
+expect lpg 1
+expect lpgmix 256
+expect ratio1000 1000
+expect pm100 0
+expect fold 0
+expect am 0
+spin K4 -5
+wait 30
+expect lpg 0
+spin K4 9
+wait 30
+expect lpg 3
+spin K4 -2
+wait 50
+expect lpg 1
+shot lpg_env_page.png
+
+# 2. closed: no note, no sound
+wav lpg_closed.wav
+wait 300
+wavstop
+
+# 3. times through the VCA: attack 300 ms, sustain 200 ms, decay 500 ms; a 50 ms tap (the attack still completes)
+spin K1 11
+spin K2 14
+wait 30
+expect attack_ms 300
+expect sustain_ms 200
+expect decay_ms 500
+wav lpg_vca_times.wav
+key 4 down 127
+wait 50
+key 4 up
+wait 4500
+wavstop
+expect env1000 0
+expect cell1000 0
+
+# 4. retrigger in the decay, keyboard and MIDI: attack 5 ms, sustain 0, decay 1 s; three notes 340 ms apart
+spin K1 -11
+spin K2 -14
+spin K3 2
+wait 30
+expect attack_ms 5
+expect sustain_ms 0
+expect decay_ms 1000
+wav lpg_retrig.wav
+key 4 down 127
+wait 40
+key 4 up
+wait 300
+key 4 down 127
+wait 40
+key 4 up
+wait 300
+midi 90 39 7F
+wait 40
+midi 80 39 00
+wait 1500
+wavstop
+
+# 5. the three modes on a bright source (fold 30 %, PM 0.25): a pluck, attack 1 ms, decay 50 ms
+tap ENV
+wait 30
+expect page 0
+spin K2 5
+spin K3 30
+wait 30
+expect pm100 25
+expect fold 30
+tap ENV
+wait 30
+expect page 1
+spin K1 -3
+spin K3 -8
+wait 30
+expect attack_ms 1
+expect decay_ms 50
+wav lpg_vca_pluck.wav
+key 4 down 127
+wait 30
+key 4 up
+wait 4500
+wavstop
+spin K4 1
+wait 30
+expect lpg 2
+wav lpg_lpf_pluck.wav
+key 4 down 127
+wait 30
+key 4 up
+wait 4500
+wavstop
+spin K4 1
+wait 30
+expect lpg 3
+wav lpg_both_pluck.wav
+key 4 down 127
+wait 30
+key 4 up
+wait 4500
+wavstop
+
+# 6. switching while a sine sounds (the drone, the gate open): BOTH, OFF, VCA, LPF, BOTH, VCA: no click, level steady
+tap ENV
+wait 30
+spin K2 -5
+spin K3 -30
+wait 30
+expect pm100 0
+expect fold 0
+tap ENV
+wait 30
+tap PLAY
+wait 300
+expect drone 1
+wav lpg_switch.wav
+wait 200
+spin K4 -3
+wait 200
+expect lpg 0
+expect lpgmix 0
+spin K4 1
+wait 200
+expect lpgmix 256
+spin K4 1
+wait 200
+spin K4 1
+wait 200
+spin K4 -2
+wait 200
+wavstop
+
+# 7. the drone's end through the gate: decay 50 ms, then the vactrol's tail, then digital silence
+wav lpg_drone_off.wav
+wait 100
+tap PLAY
+wait 4500
+wavstop
+expect drone 0
+expect env1000 0
+expect cell1000 0
+
+# 8. back to the bypass, back to the OSC page
+spin K4 -1
+wait 50
+expect lpg 0
+expect lpgmix 0
+tap ENV
+wait 30
+expect page 0
+expect kdrop 0
