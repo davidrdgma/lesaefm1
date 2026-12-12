@@ -84,7 +84,7 @@ void easel_cx_set(easel_cx_t *c, const easel_cx_params_t *p)
     }
 }
 
-static void cx_chunk(easel_cx_t *c, float *out, uint32_t n)
+static void cx_chunk(easel_cx_t *c, float *out, float *mod_out, uint32_t n)
 {
     const easel_cx_params_t *p = &c->p;
     const float fs = c->sample_rate, inv_n = 1.0f / (float)n;
@@ -165,6 +165,7 @@ static void cx_chunk(easel_cx_t *c, float *out, uint32_t n)
     for (i = 0u; i < n; i++) {
         float md = (i == 0u) ? mlast : c->mod_buf[i - 1u];
         float x = out[i], t = easel_clampf(fold_c + tim_c * md, 0.0f, 1.0f), g;
+        if (mod_out) mod_out[i] = c->mod_buf[i];    /* the modulator as heard: the PM's own samples (one sample late) */
         if (t > 0.0f) {
             if (p->fold_shape == EASEL_FOLD_HARD) x = easel_fold_hard(x, 1.0f + 15.0f * t);
             else { float beta = cap_c * t; if (beta > 0.0f) x = easel_fold_smooth(x, beta); }
@@ -183,13 +184,16 @@ static void cx_chunk(easel_cx_t *c, float *out, uint32_t n)
     c->cur_valid = 1u;
 }
 
-void easel_cx_render(easel_cx_t *c, float *out, uint32_t n)
+void easel_cx_render_mod(easel_cx_t *c, float *out, float *mod_out, uint32_t n)
 {
     while (n > 0u) {
         uint32_t room = EASEL_BLOCK_MAX - c->ctl_pos;        /* never cross a control boundary inside a piece */
         uint32_t t = (n > room) ? room : n;
-        cx_chunk(c, out, t);
+        cx_chunk(c, out, mod_out, t);
         out += t;
+        if (mod_out) mod_out += t;
         n -= t;
     }
 }
+
+void easel_cx_render(easel_cx_t *c, float *out, uint32_t n) { easel_cx_render_mod(c, out, 0, n); }

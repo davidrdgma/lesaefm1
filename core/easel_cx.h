@@ -79,4 +79,8 @@ void easel_cx_init(easel_cx_t *c, float sample_rate);
 void easel_cx_params_default(easel_cx_params_t *p);
 void easel_cx_set(easel_cx_t *c, const easel_cx_params_t *p);        /* sanitises everything; NaN -> lower bound */
 void easel_cx_render(easel_cx_t *c, float *out, uint32_t n);         /* any n; internal chunks of 256 */
+/* The same, and the modulation oscillator's own signal as well (mod_out, may be NULL): the very samples that drive the
+ * PM (no second oscillator, nothing in the modulation changes), one sample late like the main output (first sample 0); band-limited like the main wave (a sine stays in -1..1; a corrected edge may overshoot a
+ * little). out is identical to easel_cx_render()'s. */
+void easel_cx_render_mod(easel_cx_t *c, float *out, float *mod_out, uint32_t n);
 #endif
