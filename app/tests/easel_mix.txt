@@ -1,5 +1,5 @@
 # EASEL prototype: the second channel and the mixer. GLO (the button) turns K1..K4 to the MIX page: K1 level 1,
-# K2 level 2 (%), K3 LPG 2 (VCA, LPF, BOTH), K4 its source (ENV, OPEN). Channel 1: the complex oscillator through LPG 1
+# K2 level 2 (%), K3 LPG 2 (VCA, LPF, BOTH), K4 its source (ENV, OPEN, PULSE: easel_pulse.txt). Channel 1: the complex oscillator through LPG 1
 # (or its bypass); channel 2: the modulation oscillator's own signal through LPG 2. WAVs checked by tools/analyse_mix.py
 # and tools/analyse_lpg.py (tools/run_proto.sh). Drone on A3 = 220 Hz; the modulator at 1.5 x: channel 2 at 330 Hz.
 wait 600
@@ -34,7 +34,7 @@ wait 30
 expect mix1 100
 expect mix2 0
 expect lpg2 2
-expect src2 1
+expect src2 2
 spin K4 -9
 spin K3 -9
 wait 30

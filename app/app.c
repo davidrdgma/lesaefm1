@@ -11,6 +11,8 @@
 #include "easel_vactrol.h"             /* the low pass gate's cell */
 #include "easel_lpg.h"                 /* low pass gate: VCA, LPF, BOTH */
 #include "easel_mix.h"                 /* the two channels' mixer */
+#include "easel_pulser.h"              /* the pulser (and core/easel_events.h) */
+#include "easel_random.h"              /* the Source of Uncertainty */
 #include "easel_notes.h"               /* held-note stack, last-note priority */
 #include "easel_pitch.h"               /* MIDI note -> Hz, A4 = 440 */
 
@@ -83,8 +85,8 @@ static int32_t lpg_mix;                  /* 0 = bypass .. LPG_XF = the LPG path 
  * envelope (lpg1_src). The mixer (core/easel_mix) sums channel 1 (the voice as before) and channel 2; the MIX page
  * (GLO) sets K1 level 1, K2 level 2, K3 LPG 2's mode, K4 its source (not saved). At boot 100 % / 0 %: the previous
  * output, bit for bit. Each channel is at most 0.25 of full scale: both at 100 % stay at -6 dBFS before MASTER. */
-enum { SRC_ENV, SRC_OPEN, SRC_COUNT };
-static const char *const SRC_NAME[SRC_COUNT] = {"ENV", "OPEN"};
+enum { SRC_ENV, SRC_OPEN, SRC_PULSE, SRC_COUNT };
+static const char *const SRC_NAME[SRC_COUNT] = {"ENV", "OPEN", "PULSE"};
 static easel_vactrol_t vac2;
 static easel_lpg_t lpg2;
 static easel_mix_t mixer;
@@ -93,12 +95,45 @@ static volatile int32_t mix1_pct = 100;  /* K1 (MIX page): channel 1's level, % 
 static volatile int32_t mix2_pct;        /* K2: channel 2's level, %: muted at boot */
 static volatile int32_t lpg2_mode_i = EASEL_LPG_BOTH;   /* K3: LPG 2's mode (VCA, LPF, BOTH: no bypass) */
 static volatile int32_t lpg2_src = SRC_ENV;             /* K4: LPG 2's control source */
-static const int32_t lpg1_src = SRC_ENV; /* LPG 1's: the envelope, for now */
+
+/* The pulser and the Source of Uncertainty (core/easel_pulser, core/easel_random), off at boot. The pulser fires on
+ * its own (CYCLE) or once per trigger (TRIG: the ARP button, and note-ons when EXT is KEYS); its decaying ramp can be
+ * either LPG's source (SRC_PULSE), its firings can strike the envelope and new random values. Events
+ * (core/easel_events.h) cut the block at the sample they happen: the envelope, the pitch and the timbre change there.
+ * Random value 0 -> pitch (held: steps, +-depth semitones), 1 -> timbre (smoothed, tau RND_TAU: adds to the fold);
+ * 2 and 3 are free. The sequencer will be one more event source (its events into the same list) and one more
+ * control source (SRC_*). Pages: LFO -> PULSE (K1 mode, K2 period, K3 random -> pitch, K4 random -> timbre), LFO again
+ * -> ROUTE (K1 LPG 1's source, K2 what strikes the envelope, K3 the pulser's external trigger, K4 what triggers the
+ * random values). Nothing of it is saved. */
+static easel_pulser_t pulser;
+static easel_random_t rnd;
+static easel_events_t pev;               /* the pulser's firings this block (audio interrupt only) */
+static float pulse_cv[APP_BLOCK];
+#define RND_SEED 0x2081EA5Eu             /* the same values at every boot: reproducible (tests) */
+#define RND_TAU 0.04f                    /* the timbre's smoothing, s */
+static const uint16_t PERIOD_MS[] = {10, 20, 30, 50, 70, 100, 150, 200, 250, 300, 400, 500, 700, 1000, 1500, 2000,
+                                     3000, 5000, 10000};
+#define PERIOD_N ((int32_t)(sizeof PERIOD_MS / sizeof PERIOD_MS[0]))
+static const char *const PULSE_NAME[EASEL_PULSER_COUNT] = {"OFF", "TRIG", "CYCLE"};
+enum { TRIG_KEYS, TRIG_PULSE, TRIG_BOTH, TRIG_COUNT };   /* what strikes the envelope / the random values */
+static const char *const TRIG_NAME[TRIG_COUNT] = {"KEYS", "PULSE", "BOTH"};
+enum { EXT_OFF, EXT_KEYS, EXT_COUNT };   /* the pulser's external trigger */
+static const char *const EXT_NAME[EXT_COUNT] = {"OFF", "KEYS"};
+static volatile int32_t pulse_mode_i;    /* PULSE page K1: EASEL_PULSER_OFF.. */
+static volatile int32_t pulse_per_i = 8; /* K2: PERIOD_MS index: 250 ms */
+static volatile int32_t rnd_pitch_st;    /* K3: random -> pitch, +- semitones, 0..24 */
+static volatile int32_t rnd_tim_pct;     /* K4: random -> timbre (fold), 0..100 % */
+static volatile int32_t lpg1_src = SRC_ENV;       /* ROUTE page K1: LPG 1's control source */
+static volatile int32_t env_trig_src = TRIG_KEYS; /* K2: what strikes the envelope */
+static volatile int32_t pulse_ext = EXT_OFF;      /* K3: note-ons trigger the pulser */
+static volatile int32_t rnd_trig_src = TRIG_PULSE;/* K4: what draws new random values */
+static volatile uint8_t pulse_manual_req;         /* the ARP button: main loop -> audio interrupt */
+static int32_t period_ms(void) { return PERIOD_MS[clamp(pulse_per_i, 0, PERIOD_N - 1)]; }
 static void src_fill(int32_t src, const float *env_out, float *drive, uint32_t n)   /* an LPG's drive from its source */
 {
     uint32_t i;
     for (i = 0; i < n; i++)
-        drive[i] = src == SRC_OPEN ? 1.0f : env_out[i];
+        drive[i] = src == SRC_OPEN ? 1.0f : (src == SRC_PULSE ? pulse_cv[i] : env_out[i]);
 }
 static int32_t env_ms(int32_t i) { return TIME_MS[clamp(i, 0, TIME_N - 1)]; }
 static int32_t sus_ms(int32_t i) { return i > 0 ? TIME_MS[clamp(i - 1, 0, TIME_N - 1)] : 0; }
@@ -185,8 +220,8 @@ static void midi_in(void)                    /* audio interrupt: the packets tha
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
-    uint32_t i;
-    int gate, mode = lpg_mode_i;
+    uint32_t i, a, b;
+    int gate, key, mode = lpg_mode_i;
     float target, lpg_target, gain = (float)master_q12 / 4096.0f * 8300000.0f;   /* MASTER, read once a block */
     if (notes_clear_req) {               /* app_panic: forget every held note */
         notes_clear_req = 0;
@@ -207,21 +242,53 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     lpg_target = 0.25f * tail_vel;
     if (n > APP_BLOCK)                       /* the platform renders APP_BLOCK frames; never more */
         n = APP_BLOCK;
-    cur_hz = easel_midi_to_hz(last_note);    /* equal temperament, A4 = 440 Hz (core/easel_pitch) */
-    osc_par.pitch_hz = cur_hz;
-    osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
-    osc_par.mod_ratio = (float)MOD_RATIO_X1000[mod_ratio_i] * 0.001f;   /* the core ramps these over the block */
-    osc_par.fm_index = (float)pm_idx_q * 0.05f;
-    osc_par.fold = (float)fold_pct * 0.01f;
-    osc_par.am_depth = (float)am_pct * 0.01f;
-    easel_cx_set(&osc, &osc_par);
-    easel_cx_render_mod(&osc, osc_buf, mod_buf, n);   /* the core: mono float, -1..1; and the modulator heard */
-    /* envelope -> each LPG's source -> its vactrol -> its LPG, always running (a switch finds them warm) */
+    /* the pulser: its triggers (the ARP button; note-ons when EXT is KEYS), then its ramp and firings for the block */
+    key = env_trig;
+    env_trig = 0;
+    easel_pulser_set(&pulser, (easel_pulser_mode_t)pulse_mode_i, (float)period_ms() * 0.001f);
+    if (pulse_manual_req) {
+        pulse_manual_req = 0;
+        easel_pulser_trigger(&pulser);
+    }
+    if (key && pulse_ext == EXT_KEYS)
+        easel_pulser_trigger(&pulser);
+    easel_ev_clear(&pev);
+    easel_pulser_run(&pulser, pulse_cv, n, &pev);
+    /* the block in pieces, cut at each firing: there the envelope strikes, the random values change, and the pitch and
+     * timbre follow. No firing: one piece (the previous render, call for call) */
     easel_env_set(&env, (float)env_ms(env_a_i) * 0.001f, (float)sus_ms(env_s_i) * 0.001f,
                   (float)env_ms(env_d_i) * 0.001f);
-    easel_env_gate(&env, gate, env_trig);
-    env_trig = 0;
-    easel_env_run(&env, ctl_buf, n);
+    for (a = 0; a < n; a = b) {
+        int fire = easel_ev_at(&pev, a), strike = 0;
+        b = easel_ev_next(&pev, a, n);
+        if (a == 0 && key) {                 /* a note-on: at the block's start */
+            strike = env_trig_src != TRIG_PULSE;
+            if (rnd_trig_src != TRIG_PULSE)
+                easel_random_trigger(&rnd);
+        }
+        if (fire) {
+            strike |= env_trig_src != TRIG_KEYS;
+            if (rnd_trig_src != TRIG_KEYS)
+                easel_random_trigger(&rnd);
+        }
+        cur_hz = easel_midi_to_hz(last_note);    /* equal temperament, A4 = 440 Hz (core/easel_pitch) */
+        if (rnd_pitch_st)                        /* random value 0: +- depth semitones, held (steps) */
+            cur_hz *= easel_exp2f((float)rnd_pitch_st * (2.0f * rnd.v[0] - 1.0f) * (1.0f / 12.0f));
+        osc_par.pitch_hz = cur_hz;
+        osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
+        osc_par.mod_ratio = (float)MOD_RATIO_X1000[mod_ratio_i] * 0.001f;   /* the core ramps these over the piece */
+        osc_par.fm_index = (float)pm_idx_q * 0.05f;
+        osc_par.fold = (float)fold_pct * 0.01f;
+        if (rnd_tim_pct)                         /* random value 1, smoothed: adds to the fold */
+            osc_par.fold = fm_clampf(osc_par.fold + (float)rnd_tim_pct * 0.01f * rnd.sm[1], 0.0f, 1.0f);
+        osc_par.am_depth = (float)am_pct * 0.01f;
+        easel_cx_set(&osc, &osc_par);
+        easel_cx_render_mod(&osc, osc_buf + a, mod_buf + a, b - a);   /* the core: mono float; and the modulator heard */
+        easel_env_gate(&env, gate, strike);
+        easel_env_run(&env, ctl_buf + a, b - a);
+        easel_random_smooth(&rnd, b - a, 44100.0f, RND_TAU);
+    }
+    /* envelope / pulser -> each LPG's source -> its vactrol -> its LPG, always running (a switch finds them warm) */
     src_fill(lpg2_src, ctl_buf, cell2_buf, n);          /* channel 2's drive first: it reads the envelope */
     src_fill(lpg1_src, ctl_buf, ctl_buf, n);
     easel_vactrol_run(&vac, ctl_buf, n);
@@ -308,6 +375,10 @@ void app_init(void)
     easel_vactrol_init(&vac2, 44100.0f);
     easel_lpg_init(&lpg2, 44100.0f);
     easel_mix_init(&mixer, (float)mix1_pct * 0.01f, (float)mix2_pct * 0.01f);
+    easel_pulser_init(&pulser, 44100.0f);
+    easel_random_init(&rnd, RND_SEED);
+    pev.n = 0u;
+    pev.dropped = 0u;
 }
 
 /* --------------------------------------------------------------------- UI --- */
@@ -350,10 +421,12 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 
 /* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
  * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
-enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGES };
-static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX"};
+enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGES };   /* PULSE, ROUTE: the LFO button */
+static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "FOLD", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG"},
-                                               {"LEVEL1", "LEVEL2", "LPG2", "SRC2"}};
+                                               {"LEVEL1", "LEVEL2", "LPG2", "SRC2"},
+                                               {"PULSER", "PERIOD", "RND PIT", "RND TIM"},
+                                               {"SRC1", "ENV TRIG", "EXT", "RND TRIG"}};
 static volatile uint8_t page;            /* main loop only */
 static int is_mod_enc(uint32_t k) { return k >= (uint32_t)EN_K1 && k <= (uint32_t)EN_K4; }
 static const char *mod_name(uint32_t k) { return MOD_NAME[page][k - (uint32_t)EN_K1]; }
@@ -386,6 +459,25 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         case 1:  int_text(mix2_pct, b); text_cat(b, "%"); break;
         case 2:  b[0] = 0; text_cat(b, LPG_NAME[lpg2_mode_i + LPG_VCA]); break;
         default: b[0] = 0; text_cat(b, SRC_NAME[lpg2_src]); break;
+        }
+        return;
+    }
+    if (page == PAGE_PULSE) {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  b[0] = 0; text_cat(b, PULSE_NAME[pulse_mode_i]); break;
+        case 1:  time_text(period_ms(), b); break;
+        case 2:  int_text(rnd_pitch_st, b); text_cat(b, " ST"); break;
+        default: int_text(rnd_tim_pct, b); text_cat(b, "%"); break;
+        }
+        return;
+    }
+    if (page == PAGE_ROUTE) {
+        b[0] = 0;
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  text_cat(b, SRC_NAME[lpg1_src]); break;
+        case 1:  text_cat(b, TRIG_NAME[env_trig_src]); break;
+        case 2:  text_cat(b, EXT_NAME[pulse_ext]); break;
+        default: text_cat(b, TRIG_NAME[rnd_trig_src]); break;
         }
         return;
     }
@@ -426,6 +518,20 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
         case 1:  mix2_pct = clamp(mix2_pct + e, 0, PCT_MAX); break;
         case 2:  lpg2_mode_i = clamp(lpg2_mode_i + e, 0, EASEL_LPG_COUNT - 1); break;
         default: lpg2_src = clamp(lpg2_src + e, 0, SRC_COUNT - 1); break;
+        }
+    } else if (page == PAGE_PULSE) {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  pulse_mode_i = clamp(pulse_mode_i + e, 0, EASEL_PULSER_COUNT - 1); break;
+        case 1:  pulse_per_i = clamp(pulse_per_i + e, 0, PERIOD_N - 1); break;
+        case 2:  rnd_pitch_st = clamp(rnd_pitch_st + e, 0, 24); break;
+        default: rnd_tim_pct = clamp(rnd_tim_pct + e, 0, PCT_MAX); break;
+        }
+    } else if (page == PAGE_ROUTE) {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  lpg1_src = clamp(lpg1_src + e, 0, SRC_COUNT - 1); break;
+        case 1:  env_trig_src = clamp(env_trig_src + e, 0, TRIG_COUNT - 1); break;
+        case 2:  pulse_ext = clamp(pulse_ext + e, 0, EXT_COUNT - 1); break;
+        default: rnd_trig_src = clamp(rnd_trig_src + e, 0, TRIG_COUNT - 1); break;
         }
     } else {
         switch (k - (uint32_t)EN_K1) {
@@ -608,6 +714,12 @@ static void input(void)
             uint8_t want = k == B_ENV ? PAGE_ENV : PAGE_MIX;
             page = page == want ? PAGE_OSC : want;
             app_say("PAGE", PAGE_NAME[page]);
+        } else if (k == B_LFO) {                 /* PULSE, then ROUTE, then back to OSC */
+            page = page == PAGE_PULSE ? PAGE_ROUTE : (page == PAGE_ROUTE ? PAGE_OSC : PAGE_PULSE);
+            app_say("PAGE", PAGE_NAME[page]);
+        } else if (k == B_ARP) {                 /* the pulser's manual trigger (TRIG: one cycle; CYCLE: restart) */
+            pulse_manual_req = 1;
+            app_say("PULSER", pulse_mode_i == EASEL_PULSER_OFF ? "OFF" : "TRIGGER");
         } else if (k == B_PLAY) {
             drone_on ^= 1u;
             app_say("DRONE", drone_on ? "ON" : "OFF");
@@ -725,7 +837,8 @@ static void draw(void)
     for (i = 0; i < NB; i++)
         cell(4 + (int32_t)(i % 4u) * 58, (int32_t)(i / 4u) * 21, 56, BTN_NAME[i],
              ((ui.btn >> i) & 1u) || (i == (uint32_t)B_ENV && page == PAGE_ENV)    /* ENV / GLO lit on their page */
-             || (i == (uint32_t)B_GLO && page == PAGE_MIX));
+             || (i == (uint32_t)B_GLO && page == PAGE_MIX)
+             || (i == (uint32_t)B_LFO && (page == PAGE_PULSE || page == PAGE_ROUTE)));
     for (i = 0; i < NE; i++) {
         int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
         int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u;
@@ -890,6 +1003,30 @@ int app_expect(const char *what, int *got)
         *got = lpg2_src;
     else if (!strcmp(what, "cell2_1000"))    /* LPG 2's vactrol cell now, x 1000 */
         *got = (int)(vac2.l * 1000.0f + 0.5f);
+    else if (!strcmp(what, "pulser"))        /* PULSE page: 0 off, 1 trig, 2 cycle */
+        *got = pulse_mode_i;
+    else if (!strcmp(what, "period_ms"))
+        *got = period_ms();
+    else if (!strcmp(what, "rnd_pitch"))     /* semitones */
+        *got = rnd_pitch_st;
+    else if (!strcmp(what, "rnd_tim"))       /* % */
+        *got = rnd_tim_pct;
+    else if (!strcmp(what, "lpg1_src"))      /* ROUTE page: 0 env, 1 open, 2 pulse */
+        *got = lpg1_src;
+    else if (!strcmp(what, "env_trig"))      /* 0 keys, 1 pulse, 2 both */
+        *got = env_trig_src;
+    else if (!strcmp(what, "pulse_ext"))     /* 0 off, 1 keys */
+        *got = pulse_ext;
+    else if (!strcmp(what, "rnd_trig"))      /* 0 keys, 1 pulse, 2 both */
+        *got = rnd_trig_src;
+    else if (!strcmp(what, "pulses"))        /* the pulser's firings since boot */
+        *got = (int)pulser.count;
+    else if (!strcmp(what, "rnd_count"))     /* random draws (triggers) since boot */
+        *got = (int)rnd.count;
+    else if (!strncmp(what, "rnd", 3) && what[3] >= '0' && what[3] <= '3' && !what[4])   /* rnd0..rnd3: x 1000 */
+        *got = (int)(rnd.v[what[3] - '0'] * 1000.0f + 0.5f);
+    else if (!strcmp(what, "ev_dropped"))    /* firings lost to a full event list */
+        *got = (int)pev.dropped;
     else if (!strcmp(what, "drone"))
         *got = drone_on;
     else if (!strcmp(what, "dirty"))

@@ -10,7 +10,8 @@ from the start of the file. An empty LO or HI is open. Metrics:
   fall_ms       after that: from 90 % down to 10 %
   db_at_500     the envelope 500 ms after the first maximum, dB re the maximum
   silent_ms     the trailing run of exact digital zeros
-  onsets        notes struck: the envelope rising >= 1.5 dB over 10 ms (events >= 60 ms apart); onset_min_gap_ms too
+  onsets        notes struck: the envelope rising >= 1.5 dB over 10 ms (events >= 60 ms apart); onset_min_gap_ms and
+                onset_max_gap_ms too
   bright_drop   first note: brightness at the maximum / brightness where the envelope is first 30 dB down
   bright_gain   brightness at `late` / at `early`
   click         max |x[n] - x[n-1]| / (2 pi f0 peak / fs): a sine of frequency f0 gives <= 1; a step gives more
@@ -70,6 +71,7 @@ def main():
             ons.append(ms(i - per10)); last = ms(i)
     m['onsets'] = float(len(ons))
     m['onset_min_gap_ms'] = min((b - a for a, b in zip(ons, ons[1:])), default=0.0)
+    m['onset_max_gap_ms'] = max((b - a for a, b in zip(ons, ons[1:])), default=0.0)
     if 'early' in opts and 'late' in opts:
         m['bright_early_hz'], m['bright_late_hz'] = bright(opts['early']), bright(opts['late'])
         m['bright_gain'] = m['bright_late_hz'] / max(m['bright_early_hz'], 1e-9)
