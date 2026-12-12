@@ -13,6 +13,7 @@
 #include "easel_mix.h"                 /* the two channels' mixer */
 #include "easel_pulser.h"              /* the pulser (and core/easel_events.h) */
 #include "easel_random.h"              /* the Source of Uncertainty */
+#include "easel_seq.h"                 /* the five-stage sequencer */
 #include "easel_notes.h"               /* held-note stack, last-note priority */
 #include "easel_pitch.h"               /* MIDI note -> Hz, A4 = 440 */
 
@@ -85,8 +86,8 @@ static int32_t lpg_mix;                  /* 0 = bypass .. LPG_XF = the LPG path 
  * envelope (lpg1_src). The mixer (core/easel_mix) sums channel 1 (the voice as before) and channel 2; the MIX page
  * (GLO) sets K1 level 1, K2 level 2, K3 LPG 2's mode, K4 its source (not saved). At boot 100 % / 0 %: the previous
  * output, bit for bit. Each channel is at most 0.25 of full scale: both at 100 % stay at -6 dBFS before MASTER. */
-enum { SRC_ENV, SRC_OPEN, SRC_PULSE, SRC_COUNT };
-static const char *const SRC_NAME[SRC_COUNT] = {"ENV", "OPEN", "PULSE"};
+enum { SRC_ENV, SRC_OPEN, SRC_PULSE, SRC_SEQ, SRC_COUNT };
+static const char *const SRC_NAME[SRC_COUNT] = {"ENV", "OPEN", "PULSE", "SEQ"};
 static easel_vactrol_t vac2;
 static easel_lpg_t lpg2;
 static easel_mix_t mixer;
@@ -115,8 +116,10 @@ static const uint16_t PERIOD_MS[] = {10, 20, 30, 50, 70, 100, 150, 200, 250, 300
                                      3000, 5000, 10000};
 #define PERIOD_N ((int32_t)(sizeof PERIOD_MS / sizeof PERIOD_MS[0]))
 static const char *const PULSE_NAME[EASEL_PULSER_COUNT] = {"OFF", "TRIG", "CYCLE"};
-enum { TRIG_KEYS, TRIG_PULSE, TRIG_BOTH, TRIG_COUNT };   /* what strikes the envelope / the random values */
-static const char *const TRIG_NAME[TRIG_COUNT] = {"KEYS", "PULSE", "BOTH"};
+enum { TRIG_KEYS, TRIG_PULSE, TRIG_BOTH, TRIG_SEQ, TRIG_COUNT };   /* what strikes the envelope / the random values */
+static const char *const TRIG_NAME[TRIG_COUNT] = {"KEYS", "PULSE", "BOTH", "SEQ"};
+enum { EVB_KEYS = 1, EVB_PULSE = 2, EVB_SEQ = 4 };        /* the event sources, as bits */
+static const uint8_t TRIG_MASK[TRIG_COUNT] = {EVB_KEYS, EVB_PULSE, EVB_KEYS | EVB_PULSE, EVB_SEQ};
 enum { EXT_OFF, EXT_KEYS, EXT_COUNT };   /* the pulser's external trigger */
 static const char *const EXT_NAME[EXT_COUNT] = {"OFF", "KEYS"};
 static volatile int32_t pulse_mode_i;    /* PULSE page K1: EASEL_PULSER_OFF.. */
@@ -129,11 +132,35 @@ static volatile int32_t pulse_ext = EXT_OFF;      /* K3: note-ons trigger the pu
 static volatile int32_t rnd_trig_src = TRIG_PULSE;/* K4: what draws new random values */
 static volatile uint8_t pulse_manual_req;         /* the ARP button: main loop -> audio interrupt */
 static int32_t period_ms(void) { return PERIOD_MS[clamp(pulse_per_i, 0, PERIOD_N - 1)]; }
+
+/* The five-stage sequencer (core/easel_seq), off at boot. It advances on the SEQ button (manual), on the pulser's
+ * firings and / or on note-ons (ADVANCE); a reset (HOME) puts it back on stage 1. Its held value can be either LPG's
+ * source (SRC_SEQ), a pitch offset (quantised to semitones, 0..+depth) and a timbre offset (smoothed, SEQ_TAU: adds
+ * to the fold); its pulses (the stages whose pulse is on) can strike the envelope and draw random values. The events
+ * only flow one way, keys / buttons -> pulser -> sequencer -> envelope / random: nothing it sends reaches the
+ * pulser or the sequencer itself, so no trigger loop can form. Pages: EDIT -> SEQ (K1 advance, K2 length, K3 -> pitch,
+ * K4 -> timbre), EDIT again -> STAGES (K1 the stage edited, K2 its value, K3 its pulse, K4 the stage playing). */
+static easel_seq_t seq;
+static easel_events_t adv_ev, sev, cut_ev;   /* advances, the sequencer's pulses, where the block is cut */
+static float seq_cv[APP_BLOCK];
+static float seq_sm;                     /* the sequencer's value, smoothed for the timbre */
+#define SEQ_TAU 0.02f
+enum { ADV_OFF, ADV_MAN, ADV_PULSE, ADV_KEYS, ADV_BOTH, ADV_COUNT };   /* what advances the sequencer (MAN: the button) */
+static const char *const ADV_NAME[ADV_COUNT] = {"OFF", "MANUAL", "PULSE", "KEYS", "P+K"};
+static volatile int32_t seq_adv_i;       /* SEQ page K1: ADV_OFF: the sequencer stands still */
+static volatile int32_t seq_len = 5;     /* K2: 3..5 */
+static volatile int32_t seq_pitch_st;    /* K3: value -> pitch, 0..24 semitones at value 1 */
+static volatile int32_t seq_tim_pct;     /* K4: value -> timbre (fold), 0..100 % at value 1 */
+static volatile int32_t seq_val[EASEL_SEQ_STAGES] = {0, 25, 50, 75, 100};   /* STAGES page: the values, % */
+static volatile uint8_t seq_pulse_on[EASEL_SEQ_STAGES] = {1, 1, 1, 1, 1};    /* and their pulses */
+static volatile int32_t seq_sel;         /* STAGES page K1: the stage edited, 0..4 */
+static volatile uint8_t seq_step_req, seq_reset_req;   /* the SEQ and HOME buttons: main loop -> audio interrupt */
+
 static void src_fill(int32_t src, const float *env_out, float *drive, uint32_t n)   /* an LPG's drive from its source */
 {
     uint32_t i;
     for (i = 0; i < n; i++)
-        drive[i] = src == SRC_OPEN ? 1.0f : (src == SRC_PULSE ? pulse_cv[i] : env_out[i]);
+        drive[i] = src == SRC_OPEN ? 1.0f : (src == SRC_PULSE ? pulse_cv[i] : (src == SRC_SEQ ? seq_cv[i] : env_out[i]));
 }
 static int32_t env_ms(int32_t i) { return TIME_MS[clamp(i, 0, TIME_N - 1)]; }
 static int32_t sus_ms(int32_t i) { return i > 0 ? TIME_MS[clamp(i - 1, 0, TIME_N - 1)] : 0; }
@@ -254,26 +281,54 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         easel_pulser_trigger(&pulser);
     easel_ev_clear(&pev);
     easel_pulser_run(&pulser, pulse_cv, n, &pev);
-    /* the block in pieces, cut at each firing: there the envelope strikes, the random values change, and the pitch and
-     * timbre follow. No firing: one piece (the previous render, call for call) */
+    /* the sequencer: its stages, then its advances (the button, the pulser's firings, note-ons: one per sample), then
+     * its held value and its pulses for the block. It reads the pulser's events and writes its own list only */
+    for (i = 0; i < EASEL_SEQ_STAGES; i++)
+        easel_seq_set_stage(&seq, i, (float)seq_val[i] * 0.01f, seq_pulse_on[i]);
+    easel_seq_set_length(&seq, (uint32_t)seq_len);
+    if (seq_reset_req) {
+        seq_reset_req = 0;
+        easel_seq_reset(&seq);
+    }
+    if (seq_step_req) {
+        seq_step_req = 0;
+        if (seq_adv_i != ADV_OFF)
+            easel_seq_step(&seq);
+    }
+    easel_ev_clear(&adv_ev);
+    if (seq_adv_i == ADV_PULSE || seq_adv_i == ADV_BOTH)
+        easel_ev_merge(&adv_ev, &pev);
+    if (key && (seq_adv_i == ADV_KEYS || seq_adv_i == ADV_BOTH) && !easel_ev_at(&adv_ev, 0u)) {
+        easel_events_t k0;
+        k0.n = 0u;
+        k0.dropped = 0u;
+        easel_ev_add(&k0, 0u);
+        easel_ev_merge(&adv_ev, &k0);
+    }
+    easel_ev_clear(&sev);
+    easel_seq_run(&seq, &adv_ev, seq_cv, n, &sev);
+    /* the block in pieces, cut at each firing and each sequencer pulse: there the envelope strikes, the random values
+     * change, and the pitch and timbre follow. No event: one piece (the previous render, call for call) */
+    easel_ev_clear(&cut_ev);
+    easel_ev_merge(&cut_ev, &pev);
+    easel_ev_merge(&cut_ev, &adv_ev);       /* (the sequencer's value steps at each advance, pulse or not) */
     easel_env_set(&env, (float)env_ms(env_a_i) * 0.001f, (float)sus_ms(env_s_i) * 0.001f,
                   (float)env_ms(env_d_i) * 0.001f);
     for (a = 0; a < n; a = b) {
-        int fire = easel_ev_at(&pev, a), strike = 0;
-        b = easel_ev_next(&pev, a, n);
-        if (a == 0 && key) {                 /* a note-on: at the block's start */
-            strike = env_trig_src != TRIG_PULSE;
-            if (rnd_trig_src != TRIG_PULSE)
-                easel_random_trigger(&rnd);
-        }
-        if (fire) {
-            strike |= env_trig_src != TRIG_KEYS;
-            if (rnd_trig_src != TRIG_KEYS)
-                easel_random_trigger(&rnd);
-        }
+        uint8_t src = (uint8_t)((a == 0 && key ? EVB_KEYS : 0) | (easel_ev_at(&pev, a) ? EVB_PULSE : 0)
+                                | (easel_ev_at(&sev, a) ? EVB_SEQ : 0));   /* what happens at this sample */
+        int strike = (src & TRIG_MASK[env_trig_src]) != 0;
+        float semis = 0.0f;
+        b = easel_ev_next(&cut_ev, a, n);
+        if (src & TRIG_MASK[rnd_trig_src])  /* one draw per sample, whatever the sources */
+            easel_random_trigger(&rnd);
         cur_hz = easel_midi_to_hz(last_note);    /* equal temperament, A4 = 440 Hz (core/easel_pitch) */
         if (rnd_pitch_st)                        /* random value 0: +- depth semitones, held (steps) */
-            cur_hz *= easel_exp2f((float)rnd_pitch_st * (2.0f * rnd.v[0] - 1.0f) * (1.0f / 12.0f));
+            semis = (float)rnd_pitch_st * (2.0f * rnd.v[0] - 1.0f);
+        if (seq_pitch_st)                        /* the sequencer: 0..+depth, to the nearest semitone */
+            semis += (float)(int32_t)(seq_cv[a] * (float)seq_pitch_st + 0.5f);
+        if (rnd_pitch_st || seq_pitch_st)
+            cur_hz *= easel_exp2f(semis * (1.0f / 12.0f));
         osc_par.pitch_hz = cur_hz;
         osc_par.wave = set.wave ? EASEL_WAVE_TRI : EASEL_WAVE_SINE;
         osc_par.mod_ratio = (float)MOD_RATIO_X1000[mod_ratio_i] * 0.001f;   /* the core ramps these over the piece */
@@ -281,12 +336,15 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         osc_par.fold = (float)fold_pct * 0.01f;
         if (rnd_tim_pct)                         /* random value 1, smoothed: adds to the fold */
             osc_par.fold = fm_clampf(osc_par.fold + (float)rnd_tim_pct * 0.01f * rnd.sm[1], 0.0f, 1.0f);
+        if (seq_tim_pct)                         /* the sequencer's value, smoothed: adds to the fold */
+            osc_par.fold = fm_clampf(osc_par.fold + (float)seq_tim_pct * 0.01f * seq_sm, 0.0f, 1.0f);
         osc_par.am_depth = (float)am_pct * 0.01f;
         easel_cx_set(&osc, &osc_par);
         easel_cx_render_mod(&osc, osc_buf + a, mod_buf + a, b - a);   /* the core: mono float; and the modulator heard */
         easel_env_gate(&env, gate, strike);
         easel_env_run(&env, ctl_buf + a, b - a);
         easel_random_smooth(&rnd, b - a, 44100.0f, RND_TAU);
+        seq_sm += (seq_cv[a] - seq_sm) * ((float)(b - a) / (SEQ_TAU * 44100.0f + (float)(b - a)));
     }
     /* envelope / pulser -> each LPG's source -> its vactrol -> its LPG, always running (a switch finds them warm) */
     src_fill(lpg2_src, ctl_buf, cell2_buf, n);          /* channel 2's drive first: it reads the envelope */
@@ -377,8 +435,9 @@ void app_init(void)
     easel_mix_init(&mixer, (float)mix1_pct * 0.01f, (float)mix2_pct * 0.01f);
     easel_pulser_init(&pulser, 44100.0f);
     easel_random_init(&rnd, RND_SEED);
-    pev.n = 0u;
-    pev.dropped = 0u;
+    easel_seq_init(&seq);
+    pev.n = sev.n = adv_ev.n = cut_ev.n = 0u;
+    pev.dropped = sev.dropped = adv_ev.dropped = cut_ev.dropped = 0u;
 }
 
 /* --------------------------------------------------------------------- UI --- */
@@ -421,12 +480,14 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 
 /* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
  * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
-enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGES };   /* PULSE, ROUTE: the LFO button */
-static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE"};
+enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGES };   /* SEQ, STAGES: EDIT */
+static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE", "SEQ", "STAGES"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "FOLD", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG"},
                                                {"LEVEL1", "LEVEL2", "LPG2", "SRC2"},
                                                {"PULSER", "PERIOD", "RND PIT", "RND TIM"},
-                                               {"SRC1", "ENV TRIG", "EXT", "RND TRIG"}};
+                                               {"SRC1", "ENV TRIG", "EXT", "RND TRIG"},
+                                               {"ADVANCE", "LENGTH", "SEQ PIT", "SEQ TIM"},
+                                               {"STAGE", "VALUE", "PULSE", "NOW"}};
 static volatile uint8_t page;            /* main loop only */
 static int is_mod_enc(uint32_t k) { return k >= (uint32_t)EN_K1 && k <= (uint32_t)EN_K4; }
 static const char *mod_name(uint32_t k) { return MOD_NAME[page][k - (uint32_t)EN_K1]; }
@@ -468,6 +529,26 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         case 1:  time_text(period_ms(), b); break;
         case 2:  int_text(rnd_pitch_st, b); text_cat(b, " ST"); break;
         default: int_text(rnd_tim_pct, b); text_cat(b, "%"); break;
+        }
+        return;
+    }
+    if (page == PAGE_SEQ) {
+        b[0] = 0;
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  text_cat(b, ADV_NAME[seq_adv_i]); break;
+        case 1:  int_text(seq_len, b); break;
+        case 2:  int_text(seq_pitch_st, b); text_cat(b, " ST"); break;
+        default: int_text(seq_tim_pct, b); text_cat(b, "%"); break;
+        }
+        return;
+    }
+    if (page == PAGE_STAGES) {
+        b[0] = 0;
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  int_text(seq_sel + 1, b); break;
+        case 1:  int_text(seq_val[seq_sel], b); text_cat(b, "%"); break;
+        case 2:  text_cat(b, seq_pulse_on[seq_sel] ? "ON" : "OFF"); break;
+        default: int_text((int32_t)seq.stage + 1, b); break;
         }
         return;
     }
@@ -525,6 +606,20 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
         case 1:  pulse_per_i = clamp(pulse_per_i + e, 0, PERIOD_N - 1); break;
         case 2:  rnd_pitch_st = clamp(rnd_pitch_st + e, 0, 24); break;
         default: rnd_tim_pct = clamp(rnd_tim_pct + e, 0, PCT_MAX); break;
+        }
+    } else if (page == PAGE_SEQ) {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  seq_adv_i = clamp(seq_adv_i + e, 0, ADV_COUNT - 1); break;
+        case 1:  seq_len = clamp(seq_len + e, 3, (int32_t)EASEL_SEQ_STAGES); break;
+        case 2:  seq_pitch_st = clamp(seq_pitch_st + e, 0, 24); break;
+        default: seq_tim_pct = clamp(seq_tim_pct + e, 0, PCT_MAX); break;
+        }
+    } else if (page == PAGE_STAGES) {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  seq_sel = clamp(seq_sel + e, 0, (int32_t)EASEL_SEQ_STAGES - 1); break;
+        case 1:  seq_val[seq_sel] = clamp(seq_val[seq_sel] + e, 0, PCT_MAX); break;
+        case 2:  seq_pulse_on[seq_sel] = e > 0 ? 1u : 0u; break;
+        default: break;                      /* NOW: shown only */
         }
     } else if (page == PAGE_ROUTE) {
         switch (k - (uint32_t)EN_K1) {
@@ -717,6 +812,15 @@ static void input(void)
         } else if (k == B_LFO) {                 /* PULSE, then ROUTE, then back to OSC */
             page = page == PAGE_PULSE ? PAGE_ROUTE : (page == PAGE_ROUTE ? PAGE_OSC : PAGE_PULSE);
             app_say("PAGE", PAGE_NAME[page]);
+        } else if (k == B_EDIT) {                /* SEQ, then STAGES, then back to OSC */
+            page = page == PAGE_SEQ ? PAGE_STAGES : (page == PAGE_STAGES ? PAGE_OSC : PAGE_SEQ);
+            app_say("PAGE", PAGE_NAME[page]);
+        } else if (k == B_SEQ) {                 /* the sequencer's manual advance */
+            seq_step_req = 1;
+            app_say("SEQ", seq_adv_i == ADV_OFF ? "OFF" : "STEP");
+        } else if (k == B_HOME) {                /* the sequencer back to stage 1 */
+            seq_reset_req = 1;
+            app_say("SEQ", "RESET");
         } else if (k == B_ARP) {                 /* the pulser's manual trigger (TRIG: one cycle; CYCLE: restart) */
             pulse_manual_req = 1;
             app_say("PULSER", pulse_mode_i == EASEL_PULSER_OFF ? "OFF" : "TRIGGER");
@@ -838,7 +942,8 @@ static void draw(void)
         cell(4 + (int32_t)(i % 4u) * 58, (int32_t)(i / 4u) * 21, 56, BTN_NAME[i],
              ((ui.btn >> i) & 1u) || (i == (uint32_t)B_ENV && page == PAGE_ENV)    /* ENV / GLO lit on their page */
              || (i == (uint32_t)B_GLO && page == PAGE_MIX)
-             || (i == (uint32_t)B_LFO && (page == PAGE_PULSE || page == PAGE_ROUTE)));
+             || (i == (uint32_t)B_LFO && (page == PAGE_PULSE || page == PAGE_ROUTE))
+             || (i == (uint32_t)B_EDIT && (page == PAGE_SEQ || page == PAGE_STAGES)));
     for (i = 0; i < NE; i++) {
         int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
         int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u;
@@ -1025,8 +1130,28 @@ int app_expect(const char *what, int *got)
         *got = (int)rnd.count;
     else if (!strncmp(what, "rnd", 3) && what[3] >= '0' && what[3] <= '3' && !what[4])   /* rnd0..rnd3: x 1000 */
         *got = (int)(rnd.v[what[3] - '0'] * 1000.0f + 0.5f);
-    else if (!strcmp(what, "ev_dropped"))    /* firings lost to a full event list */
-        *got = (int)pev.dropped;
+    else if (!strcmp(what, "ev_dropped"))    /* events lost to a full list: pulser, advances, pulses, cuts */
+        *got = (int)(pev.dropped + adv_ev.dropped + sev.dropped + cut_ev.dropped);
+    else if (!strcmp(what, "seq_adv"))       /* SEQ page: 0 off, 1 manual, 2 pulse, 3 keys, 4 pulse + keys */
+        *got = seq_adv_i;
+    else if (!strcmp(what, "seq_len"))
+        *got = seq_len;
+    else if (!strcmp(what, "seq_pitch"))     /* semitones */
+        *got = seq_pitch_st;
+    else if (!strcmp(what, "seq_tim"))       /* % */
+        *got = seq_tim_pct;
+    else if (!strcmp(what, "seq_sel"))       /* STAGES page: the stage edited, 1..5 */
+        *got = seq_sel + 1;
+    else if (!strcmp(what, "seq_stage"))     /* the stage playing, 1..5 */
+        *got = seq.stage + 1;
+    else if (!strcmp(what, "seq_steps"))     /* advances since boot */
+        *got = (int)seq.steps;
+    else if (!strcmp(what, "seq_pulses"))    /* pulses sent since boot */
+        *got = (int)seq.pulses;
+    else if (!strncmp(what, "seq_val", 7) && what[7] >= '1' && what[7] <= '5' && !what[8])   /* seq_val1..5: % */
+        *got = seq_val[what[7] - '1'];
+    else if (!strncmp(what, "seq_pulse", 9) && what[9] >= '1' && what[9] <= '5' && !what[10])   /* seq_pulse1..5 */
+        *got = seq_pulse_on[what[9] - '1'];
     else if (!strcmp(what, "drone"))
         *got = drone_on;
     else if (!strcmp(what, "dirty"))

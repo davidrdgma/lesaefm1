@@ -1,0 +1,558 @@
+# EASEL prototype: the five-stage sequencer. EDIT (the button) turns K1..K4 to the SEQ page (K1 advance OFF / MANUAL /
+# PULSE / KEYS / P+K, K2 length 3..5, K3 value -> pitch 0..24 semitones, K4 value -> timbre %), EDIT again to STAGES
+# (K1 the stage edited, K2 its value %, K3 its pulse, K4 the stage playing), EDIT again to OSC. SEQ: a manual advance,
+# HOME: back to stage 1. Stage values at boot 0 25 50 75 100 %. Value -> pitch: round(value * depth) semitones.
+# WAVs checked by tools/analyse_rnd.py (steps, levels, pitch, timbre), analyse_lpg.py, analyse_mod.py. Sine A3 = 220 Hz.
+wait 600
+expect seq_adv 0
+expect seq_len 5
+expect seq_pitch 0
+expect seq_tim 0
+expect seq_stage 1
+expect seq_steps 0
+expect seq_sel 1
+expect seq_val1 0
+expect seq_val2 25
+expect seq_val3 50
+expect seq_val4 75
+expect seq_val5 100
+expect seq_pulse1 1
+expect seq_pulse3 1
+expect seq_pulse5 1
+
+# pages: EDIT -> SEQ -> STAGES -> OSC
+tap EDIT
+wait 30
+expect page 5
+tap EDIT
+wait 30
+expect page 6
+tap EDIT
+wait 30
+expect page 0
+tap EDIT
+wait 30
+expect page 5
+
+# the SEQ page's ends
+spin K1 9
+wait 30
+expect seq_adv 4
+spin K1 -9
+spin K2 9
+wait 30
+expect seq_adv 0
+expect seq_len 5
+spin K2 -9
+wait 30
+expect seq_len 3
+spin K2 2
+spin K3 30
+spin K4 200
+wait 30
+expect seq_len 5
+expect seq_pitch 24
+expect seq_tim 100
+shot seq_page.png
+spin K3 -30
+spin K4 -200
+wait 30
+expect seq_pitch 0
+expect seq_tim 0
+
+# the STAGES page's ends; nothing else touched
+tap EDIT
+wait 30
+expect page 6
+spin K1 9
+wait 30
+expect seq_sel 5
+spin K1 -9
+spin K2 200
+wait 30
+expect seq_sel 1
+expect seq_val1 100
+spin K2 -200
+spin K3 -1
+wait 30
+expect seq_val1 0
+expect seq_pulse1 0
+spin K3 1
+wait 30
+expect seq_pulse1 1
+expect ratio1000 1000
+expect pm100 0
+expect fold 0
+expect lpg 0
+expect pulser 0
+expect mix2 0
+expect attack_ms 5
+shot stages_page.png
+tap EDIT
+wait 30
+expect page 0
+
+# 0. off (the boot state): SEQ does nothing, the pulser running does not advance it, the drone is plain
+tap SEQ
+wait 30
+expect seq_steps 0
+tap LFO
+wait 30
+expect page 3
+spin K1 2
+tap PLAY
+wait 300
+wav seq_off.wav
+wait 600
+wavstop
+expect seq_steps 0
+expect seq_stage 1
+tap PLAY
+wait 300
+spin K1 -2
+
+# 1. manual advance and reset, value -> pitch 12: stages 0 33 58 100 58 % -> 0 4 7 12 7 semitones; the drone
+tap EDIT
+wait 30
+expect page 5
+spin K1 1
+spin K3 12
+tap EDIT
+wait 30
+expect page 6
+spin K1 1
+spin K2 8
+spin K1 1
+spin K2 8
+spin K1 1
+spin K2 25
+spin K1 1
+spin K2 -42
+wait 30
+expect seq_val2 33
+expect seq_val3 58
+expect seq_val4 100
+expect seq_val5 58
+expect seq_adv 1
+expect seq_pitch 12
+tap PLAY
+wait 300
+wav seq_manual.wav
+wait 300
+tap SEQ
+wait 300
+tap SEQ
+wait 300
+tap SEQ
+wait 300
+tap HOME
+wait 300
+tap SEQ
+wait 300
+tap SEQ
+wait 300
+wavstop
+expect seq_stage 2
+expect seq_steps 5
+
+# 2. the pulser advances it (CYCLE 250 ms): length 5, then 3, then 4
+tap EDIT
+wait 30
+tap EDIT
+wait 30
+expect page 5
+spin K1 1
+tap LFO
+wait 30
+expect page 3
+spin K1 2
+wait 600
+expect seq_adv 2
+expect pulser 2
+wav seq_len5.wav
+wait 3000
+wavstop
+tap EDIT
+wait 30
+expect page 5
+spin K2 -2
+wait 600
+expect seq_len 3
+wav seq_len3.wav
+wait 2000
+wavstop
+spin K2 1
+wait 600
+expect seq_len 4
+wav seq_len4.wav
+wait 2500
+wavstop
+
+# 3. note-ons advance it (the pulser still running does not): reset, then four presses play stages 1 2 3 4
+spin K1 1
+tap HOME
+wait 300
+expect seq_adv 3
+expect seq_stage 1
+wav seq_keys.wav
+key 4 down 127
+wait 300
+key 4 up
+wait 30
+key 4 down 127
+wait 300
+key 4 up
+wait 30
+key 4 down 127
+wait 300
+key 4 up
+wait 30
+key 4 down 127
+wait 300
+key 4 up
+wait 100
+wavstop
+expect seq_stage 4
+tap PLAY
+wait 300
+expect drone 0
+
+# 4. its pulses strike the envelope (LPG 1 VCA, attack 1 ms, decay 100 ms): stages 2 and 5 without a pulse, length 5
+spin K1 -1
+spin K2 1
+spin K3 -12
+tap EDIT
+wait 30
+expect page 6
+spin K1 -3
+spin K3 -1
+spin K1 3
+spin K3 -1
+tap ENV
+wait 30
+expect page 1
+spin K4 1
+spin K1 -3
+spin K3 -4
+tap LFO
+wait 30
+tap LFO
+wait 30
+expect page 4
+spin K2 3
+wait 30
+expect env_trig 3
+expect lpg 1
+expect seq_len 5
+expect seq_pulse2 0
+expect seq_pulse5 0
+expect seq_adv 2
+expect seq_pitch 0
+expect decay_ms 100
+wav seq_pulses.wav
+wait 2600
+wavstop
+
+# 5. its pulses draw the random values (random -> pitch +-12): new values only at stages 1, 3, 4; LPG 1 off, the drone
+tap LFO
+wait 30
+expect page 0
+tap LFO
+wait 30
+expect page 3
+spin K3 12
+tap LFO
+wait 30
+expect page 4
+spin K4 2
+tap ENV
+wait 30
+spin K4 -1
+tap PLAY
+wait 300
+expect rnd_trig 3
+expect rnd_pitch 12
+expect lpg 0
+wav seq_rnd.wav
+wait 3000
+wavstop
+tap PLAY
+wait 300
+tap LFO
+wait 30
+expect page 3
+spin K3 -12
+tap LFO
+wait 30
+spin K4 -2
+wait 30
+expect rnd_trig 1
+expect rnd_pitch 0
+
+# 6. its value as the LPGs' source: stages 100 50 25 %, length 3, 700 ms; LPG 1 (VCA), then LPG 2 (VCA) alone
+tap EDIT
+wait 30
+expect page 5
+spin K2 -2
+tap EDIT
+wait 30
+expect page 6
+spin K1 -4
+spin K2 100
+spin K1 1
+spin K2 17
+spin K1 1
+spin K2 -33
+tap LFO
+wait 30
+expect page 3
+spin K2 4
+tap LFO
+wait 30
+expect page 4
+spin K1 3
+tap ENV
+wait 30
+spin K4 1
+wait 1500
+expect seq_val1 100
+expect seq_val2 50
+expect seq_val3 25
+expect seq_len 3
+expect period_ms 700
+expect lpg1_src 3
+expect lpg 1
+wav seq_lpg1.wav
+wait 4300
+wavstop
+tap GLO
+wait 30
+expect page 2
+spin K1 -100
+spin K2 100
+spin K3 -2
+spin K4 3
+wait 1500
+expect src2 3
+expect lpg2 0
+wav seq_lpg2.wav
+wait 4300
+wavstop
+spin K1 100
+spin K2 -100
+spin K3 2
+spin K4 -3
+tap LFO
+wait 30
+tap LFO
+wait 30
+expect page 4
+spin K1 -3
+tap ENV
+wait 30
+spin K4 -1
+wait 30
+expect lpg1_src 0
+expect lpg 0
+expect src2 0
+expect mix1 100
+expect mix2 0
+
+# 7. its value -> timbre 80 % (smoothed): stages 0 100 50 %, 400 ms; the drone, the pitch steady
+tap EDIT
+wait 30
+expect page 5
+spin K4 80
+tap EDIT
+wait 30
+spin K1 -2
+spin K2 -100
+spin K1 1
+spin K2 50
+spin K1 1
+spin K2 25
+tap LFO
+wait 30
+expect page 3
+spin K2 -2
+tap PLAY
+wait 600
+expect seq_val1 0
+expect seq_val2 100
+expect seq_val3 50
+expect seq_tim 80
+expect period_ms 400
+wav seq_timbre.wav
+wait 3000
+wavstop
+tap PLAY
+wait 300
+
+# 8. demo: a melody. Stages 0 25 58 83 100 % -> 0 3 7 10 12 semitones, all pulses on, 200 ms; the pulses strike the
+# envelope (LPG 1 BOTH, decay 150 ms); PM 0.15, fold 20 %
+tap EDIT
+wait 30
+expect page 5
+spin K2 2
+spin K3 12
+spin K4 -80
+tap EDIT
+wait 30
+expect page 6
+spin K1 -2
+spin K1 1
+spin K2 -75
+spin K1 1
+spin K2 8
+spin K1 1
+spin K2 -17
+spin K1 1
+spin K2 42
+spin K3 1
+spin K1 -3
+spin K3 1
+tap LFO
+wait 30
+expect page 3
+spin K2 -3
+tap ENV
+wait 30
+spin K4 3
+spin K3 1
+tap ENV
+wait 30
+expect page 0
+spin K2 3
+spin K3 20
+tap EDIT
+wait 30
+tap HOME
+wait 30
+expect seq_val1 0
+expect seq_val2 25
+expect seq_val3 58
+expect seq_val4 83
+expect seq_val5 100
+expect seq_pulse2 1
+expect seq_pulse5 1
+expect seq_len 5
+expect seq_pitch 12
+expect seq_tim 0
+expect period_ms 200
+expect lpg 3
+expect decay_ms 150
+expect env_trig 3
+wav demo_seq_melody.wav
+wait 5000
+wavstop
+
+# 9. demo: timbre. Value -> timbre 90 %, no pitch; stages 0 60 20 100 40 %, 300 ms, decay 300 ms; channel 2 (the
+# modulator at 2 x) through LPG 2 (VCA) on the sequencer's value, at 40 %
+spin K3 -12
+spin K4 90
+tap EDIT
+wait 30
+expect page 6
+spin K2 35
+spin K1 1
+spin K2 -38
+spin K1 1
+spin K2 17
+spin K1 1
+spin K2 -60
+tap LFO
+wait 30
+spin K2 2
+tap ENV
+wait 30
+spin K3 2
+tap GLO
+wait 30
+expect page 2
+spin K2 40
+spin K3 -2
+spin K4 3
+tap GLO
+wait 30
+spin K1 3
+tap EDIT
+wait 30
+tap HOME
+wait 30
+expect seq_val2 60
+expect seq_val3 20
+expect seq_val4 100
+expect seq_val5 40
+expect seq_tim 90
+expect seq_pitch 0
+expect period_ms 300
+expect decay_ms 300
+expect mix2 40
+expect src2 3
+expect ratio1000 2000
+wav demo_seq_timbre.wav
+wait 6000
+wavstop
+
+# 10. demo: generative. The pulser (150 ms) advances the sequencer (stages 0 7 2 12 5 semitones, stages 2 and 5
+# silent); its pulses strike the envelope and draw random values (pitch +-3, timbre 50 %); value -> timbre 40 %;
+# channel 2 (the modulator at 1.5 x) through LPG 2 on the pulser's ramp, at 50 %; PM 0.25
+spin K3 12
+spin K4 -50
+tap EDIT
+wait 30
+expect page 6
+spin K1 -3
+spin K3 -1
+spin K1 3
+spin K3 -1
+tap LFO
+wait 30
+expect page 3
+spin K2 -3
+spin K3 3
+spin K4 50
+tap LFO
+wait 30
+expect page 4
+spin K4 2
+tap LFO
+wait 30
+tap GLO
+wait 30
+expect page 2
+spin K2 10
+spin K4 -1
+tap GLO
+wait 30
+expect page 0
+spin K1 -1
+spin K2 2
+tap EDIT
+wait 30
+tap HOME
+wait 30
+expect period_ms 150
+expect rnd_pitch 3
+expect rnd_tim 50
+expect rnd_trig 3
+expect seq_pulse2 0
+expect seq_pulse5 0
+expect seq_tim 40
+expect seq_pitch 12
+expect mix2 50
+expect src2 2
+expect ratio1000 1500
+expect pm100 25
+wav demo_seq_generative.wav
+wait 10000
+wavstop
+spin K1 -9
+tap LFO
+wait 30
+spin K1 -2
+wait 300
+expect seq_adv 0
+expect pulser 0
+expect ev_dropped 0
+expect kdrop 0

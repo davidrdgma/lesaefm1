@@ -44,4 +44,26 @@ static inline uint32_t easel_ev_next(const easel_events_t *e, uint32_t after, ui
             return e->pos[i];
     return end;
 }
+
+/* d gets the events of s at the positions it lacks, kept in time order (one event per position: two sources striking
+ * the same sample give one). d and s must differ. */
+static inline void easel_ev_merge(easel_events_t *d, const easel_events_t *s)
+{
+    uint32_t i, j;
+    if (d == s)
+        return;
+    for (i = 0; i < s->n; i++) {
+        uint16_t p = s->pos[i];
+        if (easel_ev_at(d, p))
+            continue;
+        if (d->n >= EASEL_EV_MAX) {
+            d->dropped++;
+            continue;
+        }
+        for (j = d->n; j > 0u && d->pos[j - 1u] > p; j--)
+            d->pos[j] = d->pos[j - 1u];
+        d->pos[j] = p;
+        d->n++;
+    }
+}
 #endif
