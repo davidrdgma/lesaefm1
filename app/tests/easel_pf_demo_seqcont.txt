@@ -50,7 +50,9 @@ tap FX
 wait 30
 spin K1 20
 wait 30
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 expect page 11
 spin K4 1

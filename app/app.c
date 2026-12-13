@@ -19,6 +19,7 @@
 #include "easel_glide.h"               /* portamento */
 #include "easel_arp.h"                 /* the arpeggiator */
 #include "easel_clock.h"               /* MIDI clock in */
+#include "easel_font.h"                /* EASEL Sans: the Complex Oscillator's faces (TeX Gyre Heros, fonts/NOTICE.md) */
 
 /* The spring reverb (core/easel_spring) after the mixer, before MASTER; off at boot (the output bit for bit). The
  * REVERB page (FX) sets K1 the amount, K2 the decay, K3 the damping, K4 the spring's character (not saved). The
@@ -437,6 +438,59 @@ static void midi_in(void)                    /* audio interrupt: the packets tha
     }
 }
 
+/* ------------------------------------------------------------------ scope --- */
+/* The OSC screen's picture of the oscillator: the complex oscillator's own output (osc_buf: after fold and AM, before
+ * the LPGs and MASTER), taken by the audio interrupt in a bounded capture and drawn by the main loop. One buffer and a
+ * hand-off, no lock: the main loop asks (SC_REQ) with the samples it wants per point, the interrupt starts at its next
+ * block (noting the main oscillator's phase there, for the trigger), keeps the min and the max of each group of sc_dec
+ * samples (a peak-detect capture: a decimated picture shows no alias) until SCOPE_N points are in, then says SC_READY
+ * and leaves the buffer alone until the main loop, done drawing, sets SC_IDLE. The interrupt's share is a copy of at
+ * most APP_BLOCK samples a block, only while a capture runs (on the OSC screen); it draws nothing. */
+#define SCOPE_N 512u                          /* points per capture: 2 KB of min / max */
+enum { SC_IDLE, SC_REQ, SC_RUN, SC_READY };
+static volatile uint8_t sc_state;
+static volatile uint32_t sc_dec_req = 1u;     /* main loop -> interrupt (written only in SC_IDLE): samples per point */
+static int16_t sc_min[SCOPE_N], sc_max[SCOPE_N];
+static uint32_t sc_ph0, sc_inc0, sc_dec;      /* the capture's start: the main phase (Q32) and increment, the grouping */
+static uint32_t sc_n, sc_k;                   /* interrupt only: points filled, samples in the point being filled */
+static volatile uint32_t sc_caps;             /* captures completed */
+#define SC_FENCE() __asm__ volatile("" ::: "memory")   /* a compiler barrier (as unity.c's RING_PUBLISH): the buffer's
+                                                         * accesses stay on their side of the state; one core */
+
+static void scope_start(void)                 /* audio interrupt, before the block's oscillator is rendered */
+{
+    if (sc_state != SC_REQ)
+        return;
+    sc_ph0 = easel_cx_main_phase(&osc, &sc_inc0);
+    sc_dec = sc_dec_req;
+    sc_n = sc_k = 0;
+    sc_state = SC_RUN;
+}
+
+static void scope_take(const float *x, uint32_t n)   /* audio interrupt: the block's oscillator output */
+{
+    uint32_t i;
+    if (sc_state != SC_RUN)
+        return;
+    for (i = 0; i < n && sc_n < SCOPE_N; i++) {
+        float f = x[i] * 32767.0f;
+        int16_t v = (int16_t)(f > 32767.0f ? 32767 : f < -32767.0f ? -32767 : (int32_t)f);
+        if (!sc_k || v < sc_min[sc_n])
+            sc_min[sc_n] = v;
+        if (!sc_k || v > sc_max[sc_n])
+            sc_max[sc_n] = v;
+        if (++sc_k >= sc_dec) {
+            sc_k = 0;
+            sc_n++;
+        }
+    }
+    if (sc_n >= SCOPE_N) {
+        sc_caps++;
+        SC_FENCE();
+        sc_state = SC_READY;
+    }
+}
+
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     uint32_t i, a, b;
@@ -551,6 +605,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     easel_ev_merge(&cut_ev, &adv_ev);       /* (the sequencer's value steps at each advance, pulse or not) */
     easel_env_set(&env, env_param_s(EP_ATTACK), env_param_s(EP_SUSTAIN), env_param_s(EP_DECAY));
     easel_env_set_mode(&env, (easel_env_mode_t)env_mode_i);
+    scope_start();                           /* the OSC screen asked for a picture: it starts with this block */
     for (a = 0; a < n; a = b) {
         uint8_t src = (uint8_t)((a == 0 && kstrike ? EVB_KEYS : 0) | (easel_ev_at(&pev, a) ? EVB_PULSE : 0)
                                 | (easel_ev_at(&sev, a) ? EVB_SEQ : 0));   /* what happens at this sample */
@@ -639,6 +694,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     if (!mx_live)                            /* idle: the grid keeps time all the same */
         easel_mx_advance(&mx, n);
+    scope_take(osc_buf, n);                  /* (a copy only, while a capture runs: osc_buf is not changed) */
     blk_t += n;                              /* (the MIDI clock's time base) */
     /* each drive -> its vactrol -> its LPG, always running (a switch finds them warm) */
     easel_vactrol_run(&vac, ctl_buf, n);
@@ -788,7 +844,7 @@ enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAG
                                                        * PERF, CLOCK: ALGO */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE", "SEQ", "STAGES", "REVERB", "MODOSC",
                                              "MODDST", "PATCH", "PERF", "CLOCK"};
-static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "FOLD", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG"},
+static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG"},
                                                {"LEVEL1", "LEVEL2", "LPG2", "SRC2"},
                                                {"PULSER", "PERIOD", "RND PIT", "RND TIM"},
                                                {"SRC1", "ENV TRIG", "EXT", "RND TRIG"},
@@ -796,12 +852,41 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "FOLD", "AM"}, {"
                                                {"STAGE", "VALUE", "PULSE", "NOW"},
                                                {"REVERB", "DECAY", "DAMPING", "SPRING"},
                                                {"MOD WAVE", "MODE", "FREQ", "FINE"},
-                                               {"PITCH", "TIMBRE", "PW", "MAIN"},
+                                               {"PITCH", "TIMBRE MOD", "PW", "WAVE"},
                                                {"SOURCE", "DEST", "DEPTH", "STATE"},
                                                {"PORTA", "GLIDE", "PRESSURE", "SEQ PITCH"},
                                                {"ARP", "SYNC", "DIV", "CLOCK"}};
-/* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST shows the main wave) */
+/* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
+/* The pages in modules. SELECT picks the module (round, at its first page), ALGO the page within it (round), or the
+ * module's mode where it has one page: ENV the envelope's mode, PATCH the slot. HOME: the main screen (OSC). The panel's
+ * buttons go straight to theirs (as before: ENV, GLO, LFO, SEL, FX, EDIT; again, the next page, then back to OSC). */
+enum { M_OSC, M_ENV, M_MIX, M_PULSE, M_SEQ, M_RVB, M_PERF, M_PATCH, MODULES };
+static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE / LPG", "MIXER / LPG 2", "PULSER / RANDOM",
+                                                 "SEQUENCER", "SPRING REVERB", "PERFORMANCE", "MODULATION PATCH"};
+static const uint8_t MODULE_PAGES[MODULES][3] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
+                                                 {PAGE_PULSE, PAGE_ROUTE}, {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB},
+                                                 {PAGE_PERF, PAGE_CLOCK}, {PAGE_PATCH}};
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1};
+static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "ROUTING", "STEPS", "STAGES",
+                                            "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "PLAY", "CLOCK"};
+static uint32_t module_of(uint32_t pg)
+{
+    uint32_t m, i;
+    for (m = 0; m < MODULES; m++)
+        for (i = 0; i < MODULE_NPAGES[m]; i++)
+            if (MODULE_PAGES[m][i] == pg)
+                return m;
+    return M_OSC;
+}
+static uint32_t page_index(uint32_t pg)       /* its place in its module */
+{
+    uint32_t m = module_of(pg), i;
+    for (i = 0; i < MODULE_NPAGES[m]; i++)
+        if (MODULE_PAGES[m][i] == pg)
+            return i;
+    return 0;
+}
 static void hz_text(float hz, char *b)   /* 0.02HZ .. 9.99HZ, 10.0HZ .. 99.9HZ, 100HZ.. */
 {
     int32_t h = (int32_t)(hz * 100.0f + 0.5f);
@@ -830,12 +915,12 @@ static void param_text(int id, char *b)
     case U_WAVE: text_cat(b, WAVE_NAME[v]); break;
     case U_MODE: text_cat(b, MODE_NAME[v]); break;
     case U_HZ:   hz_text(mod_free_hz(), b); break;          /* the frequency with its fine */
-    case U_CENT: if (v > 0) text_cat(b, "+"); int_text(v, t); text_cat(b, t); text_cat(b, "CT"); break;
+    case U_CENT: if (v > 0) text_cat(b, "+"); int_text(v, t); text_cat(b, t); text_cat(b, " CT"); break;
     case U_PCT:  int_text(v, t); text_cat(b, t); text_cat(b, "%"); break;
     default:                                                 /* octaves x 100 */
         int_text(v / 100, t); text_cat(b, t); text_cat(b, ".");
         t[0] = (char)('0' + v % 100 / 10); t[1] = (char)('0' + v % 10); t[2] = 0;
-        text_cat(b, t); text_cat(b, "OCT");
+        text_cat(b, t); text_cat(b, " OCT");
         break;
     }
 }
@@ -1002,6 +1087,76 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         p--;
     *p = 0;
 }
+/* K1..K4 on the page shown as a slider: the value's step and its range (lo .. hi, as the knob moves it); 0 for a
+ * value only shown (STAGES' NOW, CLOCK's CLOCK), *v < lo when it has no place on a scale */
+static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
+{
+    uint32_t kk = k - (uint32_t)EN_K1;
+    int32_t s = pat_sel;
+    *lo = 0;
+    switch (page) {
+    case PAGE_ENV:
+        *v = kk == 0 ? env_a_i : kk == 1 ? env_s_i : kk == 2 ? env_d_i : lpg_mode_i;
+        *hi = kk == 1 ? TIME_N : kk == 3 ? LPG_MODES - 1 : TIME_N - 1;
+        return 1;
+    case PAGE_MIX:
+        *v = kk == 0 ? mix1_pct : kk == 1 ? mix2_pct : kk == 2 ? lpg2_mode_i : lpg2_src;
+        *hi = kk < 2 ? PCT_MAX : kk == 2 ? EASEL_LPG_COUNT - 1 : SRC_COUNT - 1;
+        return 1;
+    case PAGE_PULSE:
+        *v = kk == 0 ? pulse_mode_i : kk == 1 ? pulse_per_i : kk == 2 ? rnd_pitch_st : rnd_tim_pct;
+        *hi = kk == 0 ? EASEL_PULSER_COUNT - 1 : kk == 1 ? PERIOD_N - 1 : kk == 2 ? 24 : PCT_MAX;
+        return 1;
+    case PAGE_ROUTE:
+        *v = kk == 0 ? lpg1_src : kk == 1 ? env_trig_src : kk == 2 ? pulse_ext : rnd_trig_src;
+        *hi = kk == 0 ? SRC_COUNT - 1 : kk == 2 ? EXT_COUNT - 1 : TRIG_COUNT - 1;
+        return 1;
+    case PAGE_SEQ:
+        *v = kk == 0 ? seq_adv_i : kk == 1 ? seq_len : kk == 2 ? seq_pitch_st : seq_tim_pct;
+        *lo = kk == 1 ? 3 : 0;
+        *hi = kk == 0 ? ADV_COUNT - 1 : kk == 1 ? (int32_t)EASEL_SEQ_STAGES : kk == 2 ? 24 : PCT_MAX;
+        return 1;
+    case PAGE_STAGES:
+        *v = kk == 0 ? seq_sel : kk == 1 ? seq_val[seq_sel] : kk == 2 ? seq_pulse_on[seq_sel] : (int32_t)seq.stage;
+        *hi = kk == 1 ? PCT_MAX : kk == 2 ? 1 : (int32_t)EASEL_SEQ_STAGES - 1;
+        return kk != 3;
+    case PAGE_RVB:
+        *v = kk == 0 ? rvb_amt : kk == 1 ? rvb_dec_i : kk == 2 ? rvb_damp : rvb_char;
+        *hi = kk == 1 ? RVB_N - 1 : PCT_MAX;
+        return 1;
+    case PAGE_MODOSC:
+    case PAGE_MODDST: {
+        int id = PAGE_PARAM[page - PAGE_MODOSC][kk];
+        if (id < 0) {
+            *v = set.wave;
+            *hi = (int32_t)WAVES - 1;
+        } else {
+            *v = osc_pv[id];
+            *lo = OSC_PARAM[id].lo;
+            *hi = OSC_PARAM[id].hi;
+        }
+        return 1;
+    }
+    case PAGE_PATCH:
+        *v = kk == 0 ? pat_src[s] : kk == 1 ? pat_dst[s] : kk == 2 ? pat_depth[s] : pat_state[s];
+        *lo = kk == 2 ? -100 : 0;
+        *hi = kk == 0 ? EASEL_MX_SRC_COUNT - 1 : kk == 1 ? EASEL_MX_DST_COUNT - 1 : kk == 2 ? 100 : PAT_STATES - 1;
+        return 1;
+    case PAGE_PERF:
+        *v = kk == 0 ? porta_i : kk == 1 ? glide_i : kk == 2 ? press_bi : seq_cont;
+        *hi = kk == 0 ? PORTA_MODES - 1 : kk == 1 ? GLIDE_N - 1 : 1;
+        return 1;
+    case PAGE_CLOCK:
+        *v = kk == 0 ? arp_i : kk == 1 ? sync_i : kk == 2 ? div_i : -1;
+        *hi = kk == 0 ? EASEL_ARP_MODES - 1 : kk == 1 ? SYNC_COUNT - 1 : kk == 2 ? CLK_DIV_N - 1 : 0;
+        return kk != 3;
+    default:
+        *v = kk == 0 ? mod_ratio_i : kk == 1 ? pm_idx_q : kk == 2 ? fold_pct : am_pct;
+        *hi = kk == 0 ? MOD_RATIO_N - 1 : kk == 1 ? PM_IDX_MAX : PCT_MAX;
+        return 1;
+    }
+}
+
 static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e detents */
 {
     char t[12];
@@ -1068,7 +1223,14 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
     } else if (page == PAGE_MODOSC || page == PAGE_MODDST) {
         int id = PAGE_PARAM[page - PAGE_MODOSC][k - (uint32_t)EN_K1];
         if (id >= 0)
-            param_turn(id, e);               /* (K4 of MODDST: the main wave is PRESET's) */
+            param_turn(id, e);
+        else {                               /* K4 of MODDST: the main wave, as PRESET (here at its ends, not round) */
+            int32_t w = clamp((int32_t)set.wave + e, 0, (int32_t)WAVES - 1);
+            if (w != (int32_t)set.wave) {
+                set.wave = (uint8_t)w;
+                set_dirty = 1;
+            }
+        }
     } else if (page == PAGE_RVB) {
         switch (k - (uint32_t)EN_K1) {
         case 0:  rvb_amt = clamp(rvb_amt + e, 0, PCT_MAX); break;
@@ -1144,6 +1306,8 @@ static void speak(void)
         text_cat(t, o);
         text_cat(t, ". WAVE ");
         text_cat(t, WAVE_NAME[set.wave]);
+        text_cat(t, ". ");
+        text_cat(t, MODULE_NAME[module_of(page)]);
         text_cat(t, ". PAGE ");
         text_cat(t, PAGE_NAME[page]);
         for (k = (uint32_t)EN_K1; k <= (uint32_t)EN_K4; k++) {   /* K1..K4: their values on the page shown */
@@ -1299,12 +1463,17 @@ static void input(void)
         } else if (k == B_EDIT) {                /* SEQ, then STAGES, then back to OSC */
             page = page == PAGE_SEQ ? PAGE_STAGES : (page == PAGE_STAGES ? PAGE_OSC : PAGE_SEQ);
             app_say("PAGE", PAGE_NAME[page]);
-        } else if (k == B_SEQ) {                 /* the sequencer's manual advance */
-            seq_step_req = 1;
-            app_say("SEQ", seq_adv_i == ADV_OFF ? "OFF" : "STEP");
-        } else if (k == B_HOME) {                /* the sequencer back to stage 1 */
-            seq_reset_req = 1;
-            app_say("SEQ", "RESET");
+        } else if (k == B_SEQ) {                 /* the sequencer's manual advance; with HOME held, back to stage 1 */
+            if (btn >> B_HOME & 1u) {
+                seq_reset_req = 1;
+                app_say("SEQ", "RESET");
+            } else {
+                seq_step_req = 1;
+                app_say("SEQ", seq_adv_i == ADV_OFF ? "OFF" : "STEP");
+            }
+        } else if (k == B_HOME) {                /* the main screen: the complex oscillator */
+            page = PAGE_OSC;
+            app_say("HOME", MODULE_NAME[M_OSC]);
         } else if (k == B_ARP) {                 /* the pulser's manual trigger (TRIG: one cycle; CYCLE: restart) */
             pulse_manual_req = 1;
             app_say("PULSER", pulse_mode_i == EASEL_PULSER_OFF ? "OFF" : "TRIGGER");
@@ -1346,11 +1515,16 @@ static void input(void)
         if (k == EN_ALGO && FM1B_BLE_CENTRAL && ui.looking) {
             btdev_choose(btdev_pick() + e);
             ble_device_say();
-        } else if (k == EN_SELECT) {             /* the PATCH page: a turn opens it, the next ones pick the slot */
+        } else if (k == EN_SELECT) {             /* the module: round, at its first page */
+            uint32_t m = (uint32_t)(((int32_t)module_of(page) + e % MODULES + MODULES) % MODULES);
+            page = MODULE_PAGES[m][0];
+            app_say(MODULE_NAME[m], MODULE_NPAGES[m] > 1 ? TAB_NAME[page] : "");
+        } else if (k == EN_ALGO && page == PAGE_ENV) {   /* ENV: the envelope's mode */
+            env_mode_i = clamp(env_mode_i + e, 0, EASEL_ENV_MODES - 1);
+            app_say("ENV MODE", ENV_MODE_NAME[env_mode_i]);
+        } else if (k == EN_ALGO && page == PAGE_PATCH) {   /* PATCH: the slot */
             char s[24], n[12];
-            if (page == PAGE_PATCH)
-                pat_sel = clamp(pat_sel + e, 0, (int32_t)EASEL_MX_SLOTS - 1);
-            page = PAGE_PATCH;
+            pat_sel = clamp(pat_sel + e, 0, (int32_t)EASEL_MX_SLOTS - 1);
             s[0] = 0;
             text_cat(s, "SLOT ");
             int_text(pat_sel + 1, n);
@@ -1358,12 +1532,13 @@ static void input(void)
             text_cat(s, " ");
             text_cat(s, PAT_STATE_NAME[pat_state[pat_sel]]);
             app_say("PATCH", s);
-        } else if (k == EN_ALGO && page == PAGE_ENV) {   /* the envelope's mode (provisional) */
-            env_mode_i = clamp(env_mode_i + e, 0, EASEL_ENV_MODES - 1);
-            app_say("ENV MODE", ENV_MODE_NAME[env_mode_i]);
-        } else if (k == EN_ALGO) {               /* the PERF page, then CLOCK, then PERF again (provisional) */
-            page = page == PAGE_PERF ? PAGE_CLOCK : PAGE_PERF;
-            app_say("PAGE", PAGE_NAME[page]);
+        } else if (k == EN_ALGO) {               /* the module's next page, round (one page: nothing to pick) */
+            uint32_t m = module_of(page), np = MODULE_NPAGES[m];
+            if (np > 1) {
+                page = MODULE_PAGES[m][((int32_t)page_index(page) + e % (int32_t)np + (int32_t)np) % (int32_t)np];
+                app_say(MODULE_NAME[m], TAB_NAME[page]);
+            } else
+                app_say(MODULE_NAME[m], "ONE PAGE");
         } else if (is_mod_enc(k)) {
             mod_turn(k, e);
         } else if (k == EN_PRESET) {             /* the main wave: on in turn, both ways, round */
@@ -1385,146 +1560,775 @@ static void input(void)
 
 void app_input_only(void) { input(); }
 
-static void cell(int32_t x, int32_t y, int32_t w, const char *s, int on)   /* a labelled box, lit when on */
+/* ------------------------------------------------------------- the screen --- */
+/* EASEL's panel, after the Buchla Music Easel 208: aluminium, the silkscreen's dark blue, the slider caps' red, green,
+ * yellow and black; Barlow Semi Condensed (the build's faces); no gradients. Four regions, each drawn only when what it
+ * shows has changed, from the one canvas strip (APP_CANVAS_PX: 240 x 120 at most, no framebuffer):
+ *   0..23    the header: EASEL, the module (or a message for a moment), the note
+ *   24..103  the module's area: on OSC the oscillator's labels (24..38) and its picture (40..101, 25 a second at most,
+ *            from the audio interrupt's capture, above); elsewhere a provisional status (the keys, MIDI in, the volume)
+ *   104..119 the tabs: the module's pages, or its mode (ENV), or the slot (PATCH): what ALGO picks
+ *   120..239 K1..K4 as sliders, a 60-pixel column each: name, graduated scale, cap, value
+ * The header, the labels and the status at most 20 times a second; a slider as soon as its value moves. */
+#define C_ALU RGB(0xC5, 0xC9, 0xCA)          /* the panel */
+#define C_BLUE RGB(0x17, 0x47, 0x7E)         /* the silkscreen: names, scales, rules */
+#define C_RED RGB(0xBD, 0x24, 0x2B)
+#define C_GREEN RGB(0x28, 0x7B, 0x49)
+#define C_YEL RGB(0xE5, 0xC5, 0x2C)
+#define C_BLK RGB(0x17, 0x19, 0x1B)          /* values, the slots, the scope's window */
+#define C_KEY RGB(0xE6, 0xE8, 0xE8)          /* the provisional status's white keys */
+#define Y_AREA 24
+#define H_AREA 80
+#define Y_TABS 104
+#define H_TABS 16
+#define Y_SLD 120
+#define H_SLD 120
+#define W_SLD 60
+#define SC_X 10                              /* the oscillator's picture (the OSC design, below) */
+#define SC_Y 59
+#define SC_W 220
+#define SC_H 59
+#define AREA_MS 50u                          /* header, labels, status: 20 a second at most */
+#define SCOPE_MS 40u                         /* the picture: 25 a second at most */
+#define SLD_YT 24                            /* a slider's travel, top and bottom row in its column */
+#define SLD_YB 86
+
+static struct {
+    uint8_t page;                            /* the page drawn (0xFF: none yet: everything again) */
+    char hdr[80], lab[80], tabs[48];         /* what the header, the labels and the tabs show */
+    uint32_t area;                           /* the provisional status's signature */
+    struct { const char *name; char val[24]; int32_t y, ro; } sld[4];
+    uint32_t hdr_at, lab_at, area_at, sc_at;
+    uint32_t px;                             /* pixels sent to the panel since boot */
+    uint32_t n_hdr, n_lab, n_area, n_tabs, n_sld, n_scope, n_full;   /* each region drawn */
+    uint32_t sc_last_dec;                    /* the last picture's samples per point, its period (x 100) and trigger */
+    int32_t sc_last_per100, sc_last_k0_100;
+} scr;
+
+static int text_same(const char *a, const char *b)   /* (the FM-1's libc has no strcmp) */
 {
-    cv_rect(x, y, w, 18, on ? C_HI : C_LINE);
-    cv_text(x + (w - text_w(&FONT_XS, s)) / 2, y + 2, &FONT_XS, s, on ? C_BLACK : C_GRAY);
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
 }
 
-static void key_cell(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t k, uint16_t off)
+static void text_set(char *d, const char *s)
 {
-    int32_t v, p;
-    cv_rect(x, y, w, h, off);
-    if (!(ui.keys >> k & 1u))
-        return;
-    v = (ui.vel[k] * h + 126) / 127;
-    p = (ui.prs[k] * h + 126) / 127;
-    cv_rect(x, y + h - v, w, v, C_HI);
-    if (p)
-        cv_rect(x + 2, y + h - p, w - 4, p, C_WHITE);
+    d[0] = 0;
+    text_cat(d, s);
 }
 
-static void draw(void)
+static void ui_blit(uint32_t x, uint32_t y)   /* the canvas to the panel, counted */
 {
-    char t[24];
+    scr.px += cv_w * cv_h;
+    cv_blit(x, y);
+}
+
+static void text_mid(int32_t x, int32_t y, int32_t w, const felucca_font_t *f, const char *s, uint16_t c)
+{
+    cv_text(x + (w - text_w(f, s)) / 2, y, f, s, c);
+}
+
+static void text_right(int32_t xr, int32_t y, const felucca_font_t *f, const char *s, uint16_t c)
+{
+    cv_text(xr - text_w(f, s), y, f, s, c);
+}
+
+static void fixed_text(int32_t v, int32_t w, char *b)   /* v / w with w's decimals (1000: 1.500 -> 1.50) */
+{
+    char *p;
+    int_text(v / w, b);
+    for (p = b; *p; p++)
+        ;
+    *p++ = '.';
+    for (v %= w, w /= 10; w; w /= 10)
+        *p++ = (char)('0' + v / w % 10);
+    if (p[-1] == '0' && p[-4] == '.')
+        p--;
+    *p = 0;
+}
+
+/* the header */
+static void header_text(char *t)
+{
     int32_t note = voice_note;
-    uint32_t i, now = plat_ms(), pct = plat_master() * 100u / 4096u;
-    static const uint8_t WK[16] = PLAT_WHITE_KEYS, BK[11] = PLAT_BLACK_KEYS;
-    /* the header: the name and the note, or a message for a moment */
-    cv_begin(240, 32, C_BLACK);
-    if (now < ui.msg_until) {
-        int32_t x = cv_text(10, 6, &FONT_B, ui.msg[0], C_WHITE);
-        cv_text(x + 8, 6, &FONT_B, ui.msg[1], C_HI);
+    char n[12];
+    t[0] = 0;
+    if (ui.msg_until) {
+        text_cat(t, ui.msg[0]);
+        text_cat(t, "|");
+        text_cat(t, ui.msg[1]);
     } else {
-        int32_t x = cv_text(10, 6, &FONT_B, APP_NAME, C_WHITE);
-        if (FM1B_BLE)                        /* Bluetooth: grey while it waits, lit while a computer is connected */
-            x = cv_text(x + 8, 10, &FONT_XS, "BLE", plat_ble_connected() ? C_HI : C_DIM);
-        if (FM1B_BLE_CENTRAL)                /* a Bluetooth MIDI device: lit while connected */
-            cv_text(x + 6, 10, &FONT_XS, "DEV", plat_ble_device() == BLE_DEV_READY ? C_HI : C_DIM);
-        if (note >= 0) {                     /* the note, and the last key's velocity and pressure */
-            int32_t x;
-            note_name(note, t);
-            x = 230 - text_w(&FONT_B, t);
-            cv_text(x, 6, &FONT_B, t, C_HI);
-            if (ui.keys >> ui.last_key & 1u) {
-                char n[24] = "V ";
-                int_text(ui.vel[ui.last_key], t);
-                text_cat(n, t);
-                text_cat(n, "  P ");
-                int_text(ui.prs[ui.last_key], t);
-                text_cat(n, t);
-                cv_text(x - 12 - text_w(&FONT_XS, n), 10, &FONT_XS, n, C_GRAY);
-            }
+        text_cat(t, MODULE_NAME[module_of(page)]);
+        text_cat(t, "|");
+        if (note >= 0)
+            note_name(note, n);
+        else {
+            n[0] = 0;
+            text_cat(n, "OCT ");
+            octave_text(n + 4);
+        }
+        text_cat(t, n);
+    }
+    if (FM1B_BLE)
+        text_cat(t, plat_ble_connected() ? "|B" : "|b");
+}
+
+static void header_draw(void)
+{
+    int32_t x, xr = 234;
+    cv_begin(240, 24, C_ALU);
+    x = cv_text(6, 3, &FONT_B, "EASEL", C_BLUE);
+    cv_rect(x + 6, 5, 1, 13, C_BLUE);
+    if (ui.msg_until) {                      /* a message: what was done, and its value */
+        x = cv_text(x + 13, 5, &FONT_XS, ui.msg[0], C_BLUE);
+        cv_text(x + 7, 3, &FONT_B, ui.msg[1], C_BLK);
+    } else {
+        int32_t note = voice_note;
+        char n[12];
+        cv_text(x + 13, 5, &FONT_XS, MODULE_NAME[module_of(page)], C_BLUE);
+        if (FM1B_BLE) {                      /* Bluetooth: blue while a computer is connected */
+            xr -= 28;
+            cv_text(xr + 6, 5, &FONT_XS, "BLE", plat_ble_connected() ? C_BLUE : C_ALU);
+        }
+        if (note >= 0) {
+            note_name(note, n);
+            text_right(xr, 3, &FONT_B, n, C_BLK);
+        } else {
+            n[0] = 0;
+            text_cat(n, "OCT ");
+            octave_text(n + 4);
+            text_right(xr, 5, &FONT_XS, n, C_BLUE);
         }
     }
-    cv_blit(0, 0);
-    /* the buttons, 4 to a row, lit while held; the encoders and their counts, lit for a moment after a turn */
-    cv_begin(240, 144, C_BLACK);
-    for (i = 0; i < NB; i++)
-        cell(4 + (int32_t)(i % 4u) * 58, (int32_t)(i / 4u) * 21, 56, BTN_NAME[i],
-             ((ui.btn >> i) & 1u) || (i == (uint32_t)B_ENV && page == PAGE_ENV)    /* ENV / GLO lit on their page */
-             || (i == (uint32_t)B_GLO && page == PAGE_MIX)
-             || (i == (uint32_t)B_LFO && (page == PAGE_PULSE || page == PAGE_ROUTE))
-             || (i == (uint32_t)B_EDIT && (page == PAGE_SEQ || page == PAGE_STAGES))
-             || (i == (uint32_t)B_FX && page == PAGE_RVB)
-             || (i == (uint32_t)B_SEL && (page == PAGE_MODOSC || page == PAGE_MODDST)));
-    for (i = 0; i < NE; i++) {
-        int32_t x = 4 + (int32_t)(i % 4u) * 58, y = 88 + (int32_t)(i / 4u) * 28;
-        int lit = ui.turned_at[i] && now - ui.turned_at[i] < 300u, env_mode_enc = i == EN_ALGO && page == PAGE_ENV;
-        int slot_enc = i == EN_SELECT && page == PAGE_PATCH;
-        cv_text(x, y, &FONT_XS, is_mod_enc(i) ? mod_name(i) : (env_mode_enc ? "ENV MODE" : (slot_enc ? "SLOT" : ENC_NAME[i])),
-                lit ? C_HI : C_GRAY);
-        if (is_mod_enc(i))                   /* K1..K4: the value they set; ALGO on ENV: the mode; SELECT on PATCH:
-                                              * the slot; others: their count */
-            mod_text(i, t);
-        else if (env_mode_enc) {
-            t[0] = 0;
-            text_cat(t, ENV_MODE_NAME[env_mode_i]);
-        } else if (slot_enc)
-            int_text(pat_sel + 1, t);
-        else
-            int_text(ui.turns[i], t);
-        cv_text(x, y + 13, &FONT_XS, t, lit ? C_WHITE : C_DIM);
+    cv_rect(0, 22, 240, 2, C_BLUE);
+    ui_blit(0, 0);
+    scr.n_hdr++;
+}
+
+/* the tabs: what ALGO picks here */
+static void tabs_text(char *t)
+{
+    uint32_t m = module_of(page), i;
+    char n[12];
+    t[0] = 0;
+    if (page == PAGE_ENV) {
+        for (i = 0; i < EASEL_ENV_MODES; i++) {
+            text_cat(t, (int32_t)i == env_mode_i ? "*" : "");
+            text_cat(t, ENV_MODE_NAME[i]);
+            text_cat(t, "|");
+        }
+    } else if (page == PAGE_PATCH) {
+        text_cat(t, "*SLOT ");
+        int_text(pat_sel + 1, n);
+        text_cat(t, n);
+        text_cat(t, " / 16|");
+        text_cat(t, PAT_STATE_NAME[pat_state[pat_sel]]);
+        text_cat(t, "|");
+    } else {
+        for (i = 0; i < MODULE_NPAGES[m]; i++) {
+            text_cat(t, MODULE_PAGES[m][i] == page ? "*" : "");
+            text_cat(t, TAB_NAME[MODULE_PAGES[m][i]]);
+            text_cat(t, "|");
+        }
     }
-    cv_blit(0, 36);
-    /* the keys, black above white: a held key fills to its velocity (amber), its pressure over that (white) */
-    cv_begin(240, 60, C_BLACK);
-    for (i = 0; i < 16u; i++)
-        key_cell(4 + (int32_t)i * 14, 14, 13, 14, WK[i], C_DIM);
-    for (i = 0; i < 11u; i++) {
-        static const uint8_t AT[11] = {0, 1, 2, 4, 5, 7, 8, 9, 11, 12, 14};   /* the white key each one follows */
-        key_cell(4 + (int32_t)AT[i] * 14 + 8, 0, 11, 12, BK[i], C_LINE);
+}
+
+static void tabs_draw(const char *t)          /* "*A|B|": A picked */
+{
+    const char *p;
+    uint32_t n = 0, i = 0;
+    for (p = t; *p; p++)
+        n += *p == '|';
+    cv_begin(240, H_TABS, C_ALU);
+    for (p = t; *p && n; i++) {
+        char s[24];
+        uint32_t j = 0;
+        int on = *p == '*';
+        int32_t x0 = 4 + (int32_t)(i * 232u / n), w = (int32_t)((i + 1u) * 232u / n - i * 232u / n);
+        p += on;
+        while (*p && *p != '|' && j < sizeof s - 1u)
+            s[j++] = *p++;
+        s[j] = 0;
+        p += *p == '|';
+        if (on)
+            cv_rect(x0 + 1, 0, w - 2, H_TABS - 2, C_BLUE);
+        text_mid(x0, 0, w, &FONT_XS, s, on ? C_ALU : C_BLUE);
     }
-    int_text(last_note, t);
-    cv_text(4, 36, &FONT_XS, "NOTE", C_GRAY);
-    cv_text(34, 36, &FONT_XS, t, C_HI);
+    cv_rect(4, H_TABS - 1, 232, 1, C_BLUE);
+    ui_blit(0, Y_TABS);
+    scr.n_tabs++;
+}
+
+/* K1..K4: a slider each */
+static const uint16_t SLD_CAP[4] = {C_RED, C_GREEN, C_YEL, C_BLK};
+
+static int32_t slider_y(int32_t v, int32_t lo, int32_t hi)
+{
+    if (v < lo || hi <= lo)
+        return v < lo ? -1 : SLD_YB;
+    return SLD_YB - (v > hi ? hi - lo : v - lo) * (SLD_YB - SLD_YT) / (hi - lo);
+}
+
+static void slider_draw(uint32_t i, const char *name, const char *val, int32_t lo, int32_t hi, int32_t y, int ro)
+{
+    int32_t n = hi - lo + 1, ticks = n >= 2 && n <= 11 ? n : 11, j;
+    const felucca_font_t *f = text_w(&FONT_B, val) <= W_SLD - 2 ? &FONT_B : &FONT_XS;
+    cv_begin(W_SLD, H_SLD, C_ALU);
+    text_mid(0, 1, W_SLD, &FONT_XS, name, C_BLUE);
+    for (j = 0; j < ticks; j++) {            /* the scale: one tick a step (up to 11), else 0 .. 10 */
+        int32_t ty = SLD_YB - j * (SLD_YB - SLD_YT) / (ticks - 1);
+        int big = ticks == 11 ? j % 5 == 0 : (j == 0 || j == ticks - 1);
+        cv_rect(big ? 13 : 17, ty, big ? 9 : 5, 1, C_BLUE);
+        cv_rect(38, ty, big ? 9 : 5, 1, C_BLUE);
+    }
+    if (ticks == 11 && n > 11) {             /* 0 .. 10, or - 0 + for a bipolar value */
+        int bi = lo < 0 && lo == -hi;        /* (FINE, DEPTH; not FREQ's note numbers) */
+        text_right(12, SLD_YB - 6, &FONT_T, bi ? "-" : "0", C_BLUE);
+        text_right(12, (SLD_YT + SLD_YB) / 2 - 6, &FONT_T, bi ? "0" : "5", C_BLUE);
+        text_right(12, SLD_YT - 6, &FONT_T, bi ? "+" : "10", C_BLUE);
+    }
+    cv_rect(28, SLD_YT - 5, 4, SLD_YB - SLD_YT + 11, C_BLK);   /* the slot */
+    if (y >= 0) {                            /* the cap, its index line across it (blue: a value only shown) */
+        cv_rect(19, y - 5, 22, 11, ro ? C_BLUE : SLD_CAP[i]);
+        cv_rect(19, y, 22, 1, ro || i == 3u ? C_ALU : C_BLK);
+    }
+    text_mid(0, f == &FONT_B ? 97 : 98, W_SLD, f, val, ro ? C_BLUE : C_BLK);
+    ui_blit(i * W_SLD, Y_SLD);
+    scr.n_sld++;
+}
+
+static void sliders(int all)
+{
+    uint32_t i;
+    for (i = 0; i < 4u; i++) {
+        uint32_t k = (uint32_t)EN_K1 + i;
+        int32_t v, lo, hi, y;
+        int ro = !mod_range(k, &v, &lo, &hi);
+        char val[24];
+        const char *name = mod_name(k);
+        mod_text(k, val);
+        y = slider_y(v, lo, hi);
+        if (!all && scr.sld[i].name == name && scr.sld[i].y == y && scr.sld[i].ro == ro && text_same(scr.sld[i].val, val))
+            continue;
+        scr.sld[i].name = name;
+        scr.sld[i].y = y;
+        scr.sld[i].ro = ro;
+        text_set(scr.sld[i].val, val);
+        slider_draw(i, name, val, lo, hi, y, ro);
+    }
+}
+
+/* ---------------------------------------------- the Complex Oscillator's screens --- */
+/* MAIN, MOD OSC and MOD DEST: the approved design (a 240 x 240 reference), to its rows and columns:
+ *   EASEL, caps 7..22 in the header's rows 7..28 (at the right: the octave, the note, or a message for a moment)
+ *   the module's band: 10, 32, 220 x 20
+ *   the oscillator: 10, 59, 220 x 59: dark blue on a discreet grid, on aluminium
+ *   K1..K4 centred at x 36, 92, 148, 204: the name at 126, the slot 143..190 with five ticks, a 26 x 9 cap, the value
+ *   at 198, a banana jack at 220
+ *   the footer 229..239: the page and its number
+ * The faces: EASEL Sans (app/easel_font.h, from TeX Gyre Heros: fonts/NOTICE.md), bold for names, regular for values.
+ * Text is placed by its capitals' top row (cap_row: measured from the faces). Regions: the header (rows 0..31), the
+ * picture, each column (56 x 91 from row 138); the band, the names (rows 120..137, the whole width: a name may be wider
+ * than its column, never touching the next), the footer and the margins only with a new page. */
+#define O_TICK RGB(0x8E, 0xA4, 0xBE)         /* the scales' ticks */
+#define O_GRID RGB(0xAE, 0xB9, 0xC4)         /* the oscillator's grid */
+#define O_LIGHT RGB(0xF4, 0xF6, 0xF7)        /* the band's lettering */
+#define O_COL_X 8
+#define O_COL_W 56
+#define O_LAB_ROW 120                        /* the names' strip, rows 120..137 */
+#define O_COL_Y 138
+#define O_COL_H 91
+#define O_LAB_GAP 8                          /* the least room between two names (less reads as one) */
+#define O_LAB_Y 126
+#define O_TR_T 143
+#define O_TR_B 190
+#define O_VAL_Y 198
+#define O_JACK_Y 220
+#define O_FOOT_Y 229
+static const uint16_t O_CAP[4] = {C_BLUE, C_RED, C_GREEN, C_YEL};   /* K1..K4: caps and jacks */
+static const uint16_t O_TINT[4] = {RGB(0x8F, 0xA9, 0xCC), RGB(0xEA, 0x9C, 0xA0), RGB(0x9F, 0xCB, 0xAE),
+                                   RGB(0xF6, 0xE8, 0xA6)};   /* each cap's index line */
+
+static int32_t cap_row(const felucca_font_t *f, int last)   /* the first (last) lit row of H in f's cell */
+{
+    uint32_t gi = glyph(f, 'H');
+    const uint8_t *gd = f->data + f->off[gi];
+#ifdef FONT_TRIM
+    return last ? (int32_t)gd[1] + (int32_t)gd[2] - 1 : (int32_t)gd[1];
+#else
+    uint32_t bpr = (f->bw[gi] + 1u) / 2u, r, i, first = f->h, end = 0;
+    for (r = 0; r < f->h; r++)
+        for (i = 0; i < bpr; i++)
+            if (gd[r * bpr + i]) {
+                first = r < first ? r : first;
+                end = r;
+            }
+    return (int32_t)(last ? end : first);
+#endif
+}
+
+static int32_t cap_h(const felucca_font_t *f) { return cap_row(f, 1) - cap_row(f, 0) + 1; }
+
+static void text_at(int32_t x, int32_t cap_y, const felucca_font_t *f, const char *s, uint16_t c, int align)
+{                                             /* capitals from row cap_y; align 0 left, 1 centred on x, 2 right */
+    int32_t w = text_w(f, s);
+    cv_text(align == 1 ? x - w / 2 : align == 2 ? x - w : x, cap_y - cap_row(f, 0), f, s, c);
+}
+
+static void cv_disk(int32_t cx, int32_t cy, int32_t q, uint16_t c)   /* the pixels with 4 (dx^2 + dy^2) <= q */
+{
+    int32_t dy, dx;
+    for (dy = -8; dy <= 8; dy++) {
+        if (4 * dy * dy > q)
+            continue;
+        for (dx = 0; 4 * ((dx + 1) * (dx + 1) + dy * dy) <= q; dx++)
+            ;
+        cv_rect(cx - dx, cy + dy, 2 * dx + 1, 1, c);
+    }
+}
+
+static void osc_header_draw(void)            /* rows 0..31 */
+{
+    cv_begin(240, 32, C_ALU);
+    int32_t room = 230 - (10 + text_w(&ES_B21, "EASEL")) - 10;   /* right of EASEL, 10 pixels clear of it */
+    text_at(10, 7, &ES_B21, "EASEL", C_BLUE, 0);
+    if (ui.msg_until) {                       /* a message: what was done (if it fits), and its value */
+        const felucca_font_t *f1 = text_w(&ES_B14, ui.msg[1]) <= room ? &ES_B14 : &ES_B12;
+        int32_t w0 = text_w(&ES_B12, ui.msg[0]), w1 = text_w(f1, ui.msg[1]);
+        text_at(230, 12 + cap_h(&ES_B14) - cap_h(f1), f1, ui.msg[1], C_BLK, 2);
+        if (w0 + 6 + w1 <= room)
+            text_at(230 - w1 - (w1 ? 6 : 0), 12 + cap_h(&ES_B14) - cap_h(&ES_B12), &ES_B12, ui.msg[0], C_BLUE, 2);
+    } else {
+        int32_t note = voice_note;
+        char n[12];
+        if (note >= 0)
+            note_name(note, n);
+        else {
+            n[0] = 0;
+            text_cat(n, "OCT ");
+            octave_text(n + 4);
+        }
+        text_at(230, 12, &ES_B14, n, C_BLUE, 2);
+    }
+    ui_blit(0, 0);
+    scr.n_hdr++;
+}
+
+static void osc_labels_draw(void)             /* a new page: K1..K4's names, centred on their sliders, none touching */
+{
+    const felucca_font_t *f[4];
+    const char *s[4];
+    int32_t w[4], i, pass;
+    for (i = 0; i < 4; i++) {
+        s[i] = mod_name((uint32_t)EN_K1 + (uint32_t)i);
+        f[i] = &ES_B12;
+        w[i] = text_w(f[i], s[i]);
+    }
+    for (pass = 0; pass < 4; pass++)          /* a clash: the wider of the two abbreviated, else a size down */
+        for (i = 0; i < 4; i++) {
+            int32_t l = 36 + 56 * i - w[i] / 2, r = l + w[i], j = -1;
+            if (l < 2 || r > 238)
+                j = i;
+            else if (i < 3 && 36 + 56 * (i + 1) - w[i + 1] / 2 - r < O_LAB_GAP)
+                j = w[i + 1] > w[i] ? i + 1 : i;
+            if (j < 0)
+                continue;
+            if (text_same(s[j], "TIMBRE MOD"))
+                s[j] = "TIMB MOD";
+            else
+                f[j] = &ES_B10;
+            w[j] = text_w(f[j], s[j]);
+        }
+    cv_begin(240, O_COL_Y - O_LAB_ROW, C_ALU);
+    for (i = 0; i < 4; i++)
+        text_at(36 + 56 * i, O_LAB_Y - O_LAB_ROW + cap_h(&ES_B12) - cap_h(f[i]), f[i], s[i], C_BLUE, 1);
+    ui_blit(0, O_LAB_ROW);
+}
+
+static void osc_static(void)                  /* a new page: the band, the names, the footer, the margins */
+{
+    char t[24], n[12];
+    cv_begin(240, 27, C_ALU);                 /* rows 32..58 */
+    cv_rect(10, 0, 220, 20, C_BLUE);
+    text_at(120, (20 - cap_h(&ES_B14)) / 2, &ES_B14, "COMPLEX OSCILLATOR", O_LIGHT, 1);
+    ui_blit(0, 32);
+    osc_labels_draw();
+    cv_begin(240, 11, C_ALU);                 /* the footer, rows 229..239: the page, its number */
+    cv_rect(10, 0, 220, 1, C_BLUE);
+    text_at(10, 10 - cap_h(&ES_B10), &ES_B10, TAB_NAME[page], C_BLUE, 0);
+    int_text((int32_t)page_index(page) + 1, t);
+    text_cat(t, " / ");
+    int_text(MODULE_NPAGES[M_OSC], n);
+    text_cat(t, n);
+    text_at(230, 10 - cap_h(&ES_B10), &ES_B10, t, C_BLUE, 2);
+    ui_blit(0, O_FOOT_Y);
+    lcd_fill(0, 59, 10, 61, C_ALU);           /* the margins: beside the picture, under it, beside the columns */
+    lcd_fill(230, 59, 10, 61, C_ALU);
+    lcd_fill(10, 118, 220, 2, C_ALU);
+    lcd_fill(0, O_COL_Y, O_COL_X, O_COL_H, C_ALU);
+    lcd_fill(O_COL_X + 4 * O_COL_W, O_COL_Y, 240 - O_COL_X - 4 * O_COL_W, O_COL_H, C_ALU);
+    scr.px += 2u * 10u * 61u + 220u * 2u + 2u * 8u * O_COL_H;
+}
+
+static int32_t osc_cap_y(int32_t v, int32_t lo, int32_t hi)   /* the cap's middle row: 186 (lo) .. 147 (hi) */
+{
+    int32_t b = O_TR_B - 4, t = O_TR_T + 4;
+    if (hi <= lo)
+        return b;
+    v = clamp(v, lo, hi);
+    return b - ((v - lo) * (b - t) * 2 + (hi - lo)) / (2 * (hi - lo));
+}
+
+static void osc_column(uint32_t i, const char *val, int32_t y)
+{
+    int32_t cx = O_COL_W / 2, j, oy = O_COL_Y, top = y - 4 - O_COL_Y;
+    const felucca_font_t *fv = text_w(&ES_R14, val) <= O_COL_W - 2 ? &ES_R14
+                             : text_w(&ES_R12, val) <= O_COL_W - 2 ? &ES_R12 : &ES_R10;   /* the size that fits */
+    cv_begin(O_COL_W, O_COL_H, C_ALU);
+    cv_rect(cx - 1, O_TR_T - oy, 3, O_TR_B - O_TR_T + 1, C_BLK);           /* the slot */
+    for (j = 0; j < 5; j++)                                                  /* its scale: quarters */
+        cv_rect(cx + 10, O_TR_T - oy + j * (O_TR_B - O_TR_T) / 4, 4, 1, O_TICK);
+    cv_rect(cx - 13, top, 26, 9, C_BLK);                                     /* the cap, its index line */
+    cv_rect(cx - 12, top + 1, 24, 7, O_CAP[i]);
+    cv_rect(cx - 10, top + 4, 20, 1, O_TINT[i]);
+    text_at(cx, O_VAL_Y - oy + cap_h(&ES_R14) - cap_h(fv), fv, val, C_BLK, 1);   /* (on one baseline) */
+    cv_disk(cx, O_JACK_Y - oy, 121, C_BLK);                                  /* the banana jack: 11 pixels, */
+    cv_disk(cx, O_JACK_Y - oy, 64, O_CAP[i]);                                /* its colour ring, its hole (5) */
+    cv_disk(cx, O_JACK_Y - oy, 25, C_BLK);
+    ui_blit(O_COL_X + i * O_COL_W, O_COL_Y);
+    scr.n_sld++;
+}
+
+static void osc_sliders(int all)
+{
+    uint32_t i;
+    for (i = 0; i < 4u; i++) {
+        uint32_t k = (uint32_t)EN_K1 + i;
+        int32_t v, lo, hi, y;
+        char val[24];
+        const char *name = mod_name(k);
+        (void)mod_range(k, &v, &lo, &hi);
+        mod_text(k, val);
+        y = osc_cap_y(v, lo, hi);
+        if (!all && scr.sld[i].name == name && scr.sld[i].y == y && text_same(scr.sld[i].val, val))
+            continue;
+        scr.sld[i].name = name;
+        scr.sld[i].y = y;
+        scr.sld[i].ro = 0;
+        text_set(scr.sld[i].val, val);
+        osc_column(i, val, y);
+    }
+}
+
+/* OSC: the picture. The phase trigger: the capture began with the main oscillator at phase sc_ph0 (Q32), stepping
+ * sc_inc0 a sample, so its cycle starts again (phase 0) after (2^32 - sc_ph0) / sc_inc0 samples (one more: the core's
+ * output is a sample late); the picture starts there and shows two cycles (more, short ones: 96 samples at least), the
+ * same part of the wave each time whatever the modulation does to its shape. No phase (never, in practice): the first
+ * rising zero crossing of the points' middles. */
+static float scope_span(float per)            /* samples shown */
+{
+    float c = 2.0f;
+    while (c * per < 96.0f && c < 16.0f)
+        c += 1.0f;
+    return c * per;
+}
+
+static uint32_t scope_dec_for(float hz)       /* samples per point for a capture at hz: a cycle to find, then the span */
+{
+    float per = 44100.0f / (hz > 8.0f ? hz : 8.0f);
+    uint32_t d = (uint32_t)((per + scope_span(per)) / (float)SCOPE_N) + 1u;
+    return d > 64u ? 64u : d;
+}
+
+static float scope_zero(void)                 /* the fallback trigger, in samples */
+{
+    uint32_t i;
+    int armed = 0;
+    for (i = 0; i < SCOPE_N; i++) {
+        int32_t mid = ((int32_t)sc_min[i] + (int32_t)sc_max[i]) / 2;
+        if (mid < -1000)
+            armed = 1;
+        else if (armed && mid >= 0)
+            return (float)(i * sc_dec);
+    }
+    return 0.0f;
+}
+
+static void cv_mix(int32_t x, int32_t y, uint16_t c, int32_t a)   /* c over the canvas's pixel, a / 256 */
+{
+    uint16_t *p;
+    uint32_t bg, r, g, b;
+    y += cv_oy;
+    if ((uint32_t)x >= cv_w || y < cv_y0 || y >= cv_y1 || a <= 0)
+        return;
+    p = &cv_px[(uint32_t)y * cv_w + (uint32_t)x];
+    if (a >= 256) {
+        *p = swap16(c);
+        return;
+    }
+    bg = swap16(*p);
+    r = ((uint32_t)(c >> 11) * (uint32_t)a + (bg >> 11) * (256u - (uint32_t)a)) >> 8;
+    g = ((uint32_t)((c >> 5) & 63u) * (uint32_t)a + ((bg >> 5) & 63u) * (256u - (uint32_t)a)) >> 8;
+    b = ((uint32_t)(c & 31u) * (uint32_t)a + (bg & 31u) * (256u - (uint32_t)a)) >> 8;
+    *p = swap16(r << 11 | g << 5 | b);
+}
+
+static void trace_column(int32_t x, float t, float b, uint16_t c)   /* rows t .. b (centres, t <= b) of a 1-pixel line:
+                                                                      * each row lit by how much of it the line covers */
+{
+    int32_t r, r1 = (int32_t)b + 1;
+    for (r = (int32_t)t; r <= r1; r++) {
+        float cov = 1.0f + (b < (float)r ? b : (float)r) - (t > (float)r ? t : (float)r);
+        cv_mix(x, r, c, cov >= 1.0f ? 256 : (int32_t)(cov * 256.0f));
+    }
+}
+
+static void trace_span(float *t, float *b, float lt, float lb, int left, float rt, float rb, int right)
+{                                             /* a column reaches half way to each neighbour it does not overlap */
+    if (left && lb < *t)
+        *t = 0.5f * (lb + *t);
+    if (left && lt > *b)
+        *b = 0.5f * (lt + *b);
+    if (right && rb < *t)
+        *t = 0.5f * (rb + *t);
+    if (right && rt > *b)
+        *b = 0.5f * (rt + *b);
+}
+
+static void scope_draw(int have)
+{
+    int32_t x, cy = SC_H / 2;
+    float pt = 0.0f, pb = 0.0f, qt = 0.0f, qb = 0.0f;   /* the columns x-1 and x-2 (the trace is drawn a column late) */
+    cv_begin(SC_W, SC_H, C_ALU);
+    for (x = 1; x < 10; x++)                  /* the grid, 10 by 4, discreet */
+        cv_rect(x * SC_W / 10, 1, 1, SC_H - 2, O_GRID);
+    for (x = 1; x < 4; x++)
+        cv_rect(1, x * SC_H / 4, SC_W - 2, 1, O_GRID);
+    if (have) {
+        float per = sc_inc0 ? 4294967296.0f / (float)sc_inc0 : 0.0f, k0, span, step, avail, inv = 1.0f / (float)sc_dec;
+        float amp = (float)(SC_H / 2 - 6) / 32767.0f;
+        if (per >= 2.0f && per <= 6000.0f)
+            k0 = (float)(0u - sc_ph0) / (float)sc_inc0 + 1.0f;
+        else {
+            per = 0.0f;
+            k0 = scope_zero();
+        }
+        avail = (float)(SCOPE_N * sc_dec) - k0 - 1.0f;
+        span = per > 0.0f ? scope_span(per) : avail;
+        if (span > avail) {                   /* the pitch went down since the request: the whole cycles that fit */
+            float c = per > 0.0f ? (float)(int32_t)(avail / per) : 0.0f;
+            span = c >= 1.0f ? c * per : avail;
+        }
+        step = span / (float)(SC_W - 2);
+        for (x = 0; x <= SC_W - 2; x++) {         /* each column: the points it covers, min to max; the line, a column late */
+            float ta = (k0 + (float)x * step) * inv, tb = (k0 + (float)(x + 1) * step) * inv, t0 = 0.0f, b0 = 0.0f;
+            int32_t lo = 0, hi = 0;
+            uint32_t i = (uint32_t)ta, j = (uint32_t)tb;
+            if (x == SC_W - 2)
+                ;                             /* (past the last column: only the last one drawn) */
+            else if (tb - ta < 1.0f) {             /* under a point a column: between two, in a line */
+                float f = ta - (float)i, a, b;
+                if (i + 1u >= SCOPE_N) {
+                    i = SCOPE_N - 2u;
+                    f = 1.0f;
+                }
+                a = 0.5f * ((float)sc_min[i] + (float)sc_max[i]);
+                b = 0.5f * ((float)sc_min[i + 1u] + (float)sc_max[i + 1u]);
+                lo = hi = (int32_t)(a + (b - a) * f);
+            } else {
+                if (j > SCOPE_N)
+                    j = SCOPE_N;
+                if (i >= j)
+                    i = j - 1u;
+                lo = 32767;
+                hi = -32767;
+                for (; i < j; i++) {
+                    lo = sc_min[i] < lo ? sc_min[i] : lo;
+                    hi = sc_max[i] > hi ? sc_max[i] : hi;
+                }
+            }
+            if (x < SC_W - 2) {
+                t0 = (float)cy - (float)hi * amp;
+                b0 = (float)cy - (float)lo * amp;
+            }
+            if (x) {                          /* column x-1, joined half way to x-2 and to x, inside the frame */
+                float t = pt, b = pb;
+                trace_span(&t, &b, qt, qb, x > 1, t0, b0, x < SC_W - 2);
+                trace_column(x, t, b, C_BLUE);
+            }
+            qt = pt;
+            qb = pb;
+            pt = t0;
+            pb = b0;
+        }
+        scr.sc_last_dec = sc_dec;
+        scr.sc_last_per100 = (int32_t)(per * 100.0f + 0.5f);
+        scr.sc_last_k0_100 = (int32_t)(k0 * 100.0f + 0.5f);
+    }
+    cv_rect(0, 0, SC_W, 1, C_BLUE);           /* the frame */
+    cv_rect(0, SC_H - 1, SC_W, 1, C_BLUE);
+    cv_rect(0, 0, 1, SC_H, C_BLUE);
+    cv_rect(SC_W - 1, 0, 1, SC_H, C_BLUE);
+    ui_blit(SC_X, SC_Y);
+    scr.n_scope++;
+}
+
+static void scope(uint32_t now, int all)      /* main loop, on OSC: the capture's hand-off, the picture */
+{
+    if (sc_state == SC_READY && (all || now - scr.sc_at >= SCOPE_MS)) {
+        SC_FENCE();
+        scope_draw(1);
+        SC_FENCE();
+        sc_state = SC_IDLE;                   /* the buffer is the interrupt's again */
+        scr.sc_at = now;
+    } else if (all)
+        scope_draw(0);                        /* the window, until the first capture */
+    if (sc_state == SC_IDLE) {                /* the next one at once: it fills while the picture waits its turn */
+        sc_dec_req = scope_dec_for(cur_hz);
+        SC_FENCE();
+        sc_state = SC_REQ;
+    }
+}
+
+/* elsewhere, for now: the keys, MIDI in, the volume (the pages' own pictures come later) */
+static uint32_t area_sig(void)
+{
+    uint32_t s = ui.keys * 2654435761u, k;
+    for (k = 0; k < NKEYS; k++)
+        if (ui.keys >> k & 1u)
+            s = s * 31u + ui.vel[k] * 131u + ui.prs[k];
+    return s ^ (uint32_t)voice_note * 977u ^ (uint32_t)(cur_hz * 10.0f) * 7919u ^ midi_count * 104729u ^
+           plat_master() * 100u / 4096u * 15485863u ^ drone_on;
+}
+
+static void area_draw(void)
+{
+    static const uint8_t WK[16] = PLAT_WHITE_KEYS, BK[11] = PLAT_BLACK_KEYS;
+    static const uint8_t AT[11] = {0, 1, 2, 4, 5, 7, 8, 9, 11, 12, 14};   /* the white key each black one follows */
+    char t[24];
+    int32_t note = voice_note, x;
+    uint32_t i;
+    cv_begin(240, H_AREA, C_ALU);
+    x = cv_text(6, 2, &FONT_XS, "NOTE", C_BLUE);
+    if (note >= 0)
+        note_name(note, t);
+    else
+        int_text(last_note, t);
+    x = cv_text(x + 8, 2, &FONT_XS, t, C_BLK);
     int_text((int32_t)(cur_hz + 0.5f), t);
     text_cat(t, " HZ");
-    cv_text(62, 36, &FONT_XS, t, C_HI);
-    if (drone_on)
-        cv_text(120, 36, &FONT_XS, "DRONE", C_HI);
-    if (midi_count) {                        /* the last MIDI message in, and where from */
+    cv_text(x + 8, 2, &FONT_XS, t, C_BLK);
+    text_right(234, 2, &FONT_XS, "PROVISIONAL", C_BLUE);
+    x = cv_text(6, 18, &FONT_XS, "MIDI IN", C_BLUE);
+    if (midi_count) {                        /* the last message in, and where from */
         static const char *const PORT[NPORTS] = {"USB", "BLE", "TRS"};
         static const char HEX[] = "0123456789ABCDEF";
         uint32_t m = midi_last, b;
-        char h[12];
         for (b = 0; b < 3u; b++) {
             uint32_t v = (m >> (8u + 8u * b)) & 0xFFu;
-            h[3 * b] = HEX[v >> 4];
-            h[3 * b + 1] = HEX[v & 15u];
-            h[3 * b + 2] = b < 2u ? ' ' : 0;
+            t[3 * b] = HEX[v >> 4];
+            t[3 * b + 1] = HEX[v & 15u];
+            t[3 * b + 2] = b < 2u ? ' ' : 0;
         }
-        cv_text(4, 48, &FONT_XS, "MIDI IN", C_GRAY);
-        cv_text(52, 48, &FONT_XS, midi_last_port < NPORTS ? PORT[midi_last_port] : "", C_HI);
-        cv_text(82, 48, &FONT_XS, h, C_WHITE);
+        x = cv_text(x + 8, 18, &FONT_XS, midi_last_port < NPORTS ? PORT[midi_last_port] : "", C_BLK);
+        cv_text(x + 6, 18, &FONT_XS, t, C_BLK);
     }
-    cv_text(178, 36, &FONT_XS, "VOL", C_GRAY);
-    int_text((int32_t)pct, t);
+    int_text((int32_t)(plat_master() * 100u / 4096u), t);
     text_cat(t, "%");
-    cv_text(204, 36, &FONT_XS, t, C_HI);
-    cv_blit(0, 180);
+    text_right(234, 18, &FONT_XS, t, C_BLK);
+    text_right(234 - text_w(&FONT_XS, t) - 6, 18, &FONT_XS, "VOL", C_BLUE);
+    if (drone_on)
+        cv_text(150, 18, &FONT_XS, "DRONE", C_RED);
+    for (i = 0; i < 16u; i++)                /* the keys: a held one fills to its velocity (yellow), pressure red */
+        cv_rect(8 + (int32_t)i * 14, 40, 13, 36, C_KEY);
+    for (i = 0; i < 11u; i++)
+        cv_rect(8 + (int32_t)AT[i] * 14 + 9, 40, 9, 21, C_BLK);
+    for (i = 0; i < 27u; i++) {
+        uint32_t k, w;
+        int32_t kx, ky, kw, kh, v, p;
+        if (!(ui.keys >> i & 1u))
+            continue;
+        for (k = 0, w = 99; k < 16u; k++)
+            if (WK[k] == i)
+                w = k;
+        if (w < 16u) {
+            kx = 8 + (int32_t)w * 14;
+            ky = 40;
+            kw = 13;
+            kh = 36;
+        } else {
+            for (k = 0; k < 11u && BK[k] != i; k++)
+                ;
+            kx = 8 + (int32_t)AT[k < 11u ? k : 0] * 14 + 9;
+            ky = 40;
+            kw = 9;
+            kh = 21;
+        }
+        v = (ui.vel[i] * kh + 126) / 127;
+        p = (ui.prs[i] * kh + 126) / 127;
+        cv_rect(kx, ky + kh - v, kw, v, C_YEL);
+        if (p)
+            cv_rect(kx + 2, ky + kh - p, kw - 4, p, C_RED);
+    }
+    ui_blit(0, Y_AREA);
+    scr.n_area++;
+}
+
+static void screen(uint32_t now)
+{
+    int all = scr.page != page, osc_page = module_of(page) == M_OSC;
+    char t[80];
+    if (all) {                                /* a new page: every region */
+        scr.page = page;
+        scr.n_full++;
+        if (osc_page)
+            osc_static();
+    }
+    header_text(t);
+    if (all || (!text_same(t, scr.hdr) && now - scr.hdr_at >= AREA_MS)) {
+        text_set(scr.hdr, t);
+        scr.hdr_at = now;
+        if (osc_page)
+            osc_header_draw();
+        else
+            header_draw();
+    }
+    if (osc_page) {                           /* the Complex Oscillator's design */
+        osc_sliders(all);
+        scope(now, all);
+        return;
+    }
+    tabs_text(t);                             /* the other modules: provisional */
+    if (all || !text_same(t, scr.tabs)) {
+        text_set(scr.tabs, t);
+        tabs_draw(t);
+    }
+    sliders(all);
+    {
+        uint32_t s = area_sig();
+        if (all || (s != scr.area && now - scr.area_at >= AREA_MS)) {
+            scr.area = s;
+            scr.area_at = now;
+            area_draw();
+        }
+    }
 }
 
 void app_ui_init(void)
 {
     touch_on(1);                             /* velocity and pressure: the keys' readings on */
-    lcd_fill(0, 0, 240, 240, C_BLACK);
-    ui.redraw = 1;
+    lcd_fill(0, 0, 240, 240, C_ALU);
+    scr.page = 0xFFu;                        /* everything at the first frame */
 }
 
 void app_frame(void)
 {
-    static uint32_t last_pct, lit_until, last_ble, last_midi;
-    uint32_t i, now = plat_ms(), pct = plat_master() * 100u / 4096u;
+    uint32_t now = plat_ms();
     input();
     speak();
-    for (i = 0; i < NE; i++)                 /* an encoder's light goes out */
-        if (ui.turned_at[i] && now - ui.turned_at[i] < 400u && now > lit_until)
-            lit_until = ui.turned_at[i] + 300u;
-    if (lit_until && now >= lit_until) {
-        lit_until = 0;
-        ui.redraw = 1;
-    }
     if (FM1B_BLE_CENTRAL) {                  /* looking: a device found is named at once (REC connects to it) */
         static int found;
         int n = ui.looking ? btdev_count() : 0, ev;
@@ -1536,22 +2340,9 @@ void app_frame(void)
             if (ev == BTDEV_CONNECTED || ev == BTDEV_NO_ANSWER || ev == BTDEV_LOST)
                 app_say("DEVICE", btdev_word(ev));
     }
-    if (midi_count != last_midi) {
-        last_midi = midi_count;
-        ui.redraw = 1;
-    }
-    if (pct != last_pct || (uint32_t)(plat_ble_connected() | plat_ble_device() << 1) != last_ble ||
-        (ui.msg_until && now >= ui.msg_until)) {
-        last_pct = pct;
-        last_ble = (uint32_t)(plat_ble_connected() | plat_ble_device() << 1);
-        if (now >= ui.msg_until)
-            ui.msg_until = 0;
-        ui.redraw = 1;
-    }
-    if (ui.redraw) {
-        ui.redraw = 0;
-        draw();
-    }
+    if (ui.msg_until && now >= ui.msg_until)
+        ui.msg_until = 0;
+    screen(now);
 }
 
 /* ------------------------------------------------------------ companion --- */
@@ -1757,6 +2548,34 @@ int app_expect(const char *what, int *got)
         *got = spring.active;
     else if (!strncmp(what, "seq_pulse", 9) && what[9] >= '1' && what[9] <= '5' && !what[10])   /* seq_pulse1..5 */
         *got = seq_pulse_on[what[9] - '1'];
+    else if (!strcmp(what, "module"))        /* M_*: 0 OSC 1 ENV 2 MIX 3 PULSE 4 SEQ 5 RVB 6 PERF 7 PATCH */
+        *got = (int)module_of(page);
+    else if (!strcmp(what, "scope_caps"))    /* captures the audio interrupt completed */
+        *got = (int)sc_caps;
+    else if (!strcmp(what, "scope_frames"))  /* pictures drawn (the empty window included) */
+        *got = (int)scr.n_scope;
+    else if (!strcmp(what, "scope_state"))   /* SC_IDLE, SC_REQ, SC_RUN, SC_READY */
+        *got = sc_state;
+    else if (!strcmp(what, "scope_dec"))     /* the last picture: samples per point, its period and trigger (x 100) */
+        *got = (int)scr.sc_last_dec;
+    else if (!strcmp(what, "scope_per100"))
+        *got = scr.sc_last_per100;
+    else if (!strcmp(what, "scope_k0_100"))
+        *got = scr.sc_last_k0_100;
+    else if (!strcmp(what, "ui_px"))         /* pixels sent to the panel since boot, / 1000 */
+        *got = (int)(scr.px / 1000u);
+    else if (!strcmp(what, "ui_full"))       /* whole-screen redraws (a page change) */
+        *got = (int)scr.n_full;
+    else if (!strcmp(what, "ui_hdr"))        /* each region drawn */
+        *got = (int)scr.n_hdr;
+    else if (!strcmp(what, "ui_lab"))
+        *got = (int)scr.n_lab;
+    else if (!strcmp(what, "ui_area"))
+        *got = (int)scr.n_area;
+    else if (!strcmp(what, "ui_tabs"))
+        *got = (int)scr.n_tabs;
+    else if (!strcmp(what, "ui_sld"))
+        *got = (int)scr.n_sld;
     else if (!strcmp(what, "drone"))
         *got = drone_on;
     else if (!strcmp(what, "dirty"))

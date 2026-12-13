@@ -1,0 +1,294 @@
+# EASEL UI, phase 1: the navigation (SELECT: the module, round; ALGO: its page, round / ENV's mode / PATCH's slot; HOME:
+# the main screen; the direct buttons as before; HOME held + SEQ: the sequencer back to stage 1) and the OSC screen (the
+# oscillator's picture from the audio interrupt's capture, phase-triggered; the regions drawn only when they change).
+# Modules: 0 OSC (pages 0 MAIN, 8 MOD OSC, 9 MOD DEST), 1 ENV (1), 2 MIX (2), 3 PULSE (3, 4 ROUTING), 4 SEQ (5, 6 STAGES),
+# 5 RVB (7), 6 PERF (11 PLAY, 12 CLOCK), 7 PATCH (10). Screenshots: tools/run_proto.sh keeps the ui_*.png.
+wait 600
+expect page 0
+expect module 0
+expect ui_full 1
+expect scope_caps >5
+expect scope_frames >5
+expect scope_dec 2
+expect scope_per100 >20040
+expect scope_per100 <20050
+shot ui_osc_sine.png
+
+# 1. the picture's pace: 25 a second at most (every third UI frame: ~21), the capture keeping up
+wait 2000
+expect scope_frames >45
+expect scope_frames <60
+expect scope_caps >45
+
+# 2. a knob redraws its slider, not the screen
+spin K2 8
+wait 100
+expect pm100 40
+expect ui_full 1
+shot ui_osc_pm.png
+spin K3 30
+wait 100
+expect fold 30
+shot ui_osc_pm_fold.png
+spin K2 -8
+spin K3 30
+wait 100
+expect fold 60
+shot ui_osc_fold60.png
+spin K3 40
+spin K4 50
+wait 100
+expect am 50
+shot ui_osc_fold_am.png
+spin K3 -100
+spin K4 -50
+wait 100
+
+# 3. the modulator: ratio 2 with PM, then FREE at a slow rate (the picture moves with it: a real capture)
+spin K1 3
+spin K2 10
+wait 100
+expect ratio1000 2000
+expect pm100 50
+shot ui_osc_pm_r2.png
+spin ALGO 1
+wait 30
+expect page 8
+expect module 0
+spin K2 1
+wait 30
+expect mod_mode 1
+shot ui_modosc.png
+wait 300
+shot ui_osc_free_a.png
+wait 170
+shot ui_osc_free_b.png
+spin K2 -1
+spin ALGO 1
+wait 30
+expect page 9
+spin K4 2
+wait 30
+expect wave 2
+expect dirty 1
+spin K2 40
+wait 100
+expect tim_mod 40
+shot ui_moddst.png
+spin K2 -40
+spin K4 5
+wait 30
+expect wave 3
+spin K3 -25
+wait 100
+expect pw 25
+shot ui_osc_pulse25.png
+spin K3 25
+spin K4 -2
+spin ALGO 1
+wait 30
+expect page 0
+expect wave 1
+spin K2 -10
+spin K3 45
+wait 100
+shot ui_osc_tri_fold.png
+spin K3 -45
+spin K1 -3
+spin ALGO -1
+wait 30
+expect page 9
+spin K4 -1
+spin ALGO 1
+wait 30
+expect wave 0
+expect page 0
+
+# 4. the trigger at other pitches: a high note (several short cycles), a low one (fewer samples a point)
+key 26 down 100
+wait 300
+expect note 79
+expect scope_dec 1
+shot ui_osc_g5.png
+key 26 up
+tap OCT-
+tap OCT-
+key 0 down 100
+wait 600
+expect note 29
+expect scope_dec 6
+shot ui_osc_f1.png
+key 0 up
+tap OCT+
+tap OCT+
+wait 300
+
+# 5. SELECT: the modules, round, each at its first page; ALGO: the pages, round
+spin SELECT 1
+wait 30
+expect module 1
+expect page 1
+shot ui_env.png
+spin ALGO 1
+wait 30
+expect env_mode 1
+expect page 1
+spin ALGO -1
+wait 30
+expect env_mode 0
+spin SELECT 1
+wait 30
+expect page 2
+spin ALGO 1
+wait 30
+expect page 2
+spin SELECT 1
+wait 30
+expect page 3
+spin ALGO 1
+wait 30
+expect page 4
+spin ALGO 1
+wait 30
+expect page 3
+spin ALGO -1
+wait 30
+expect page 4
+spin SELECT 1
+wait 30
+expect page 5
+expect module 4
+spin ALGO 1
+wait 30
+expect page 6
+shot ui_stages.png
+spin SELECT 1
+wait 30
+expect page 7
+spin SELECT 1
+wait 30
+expect page 11
+expect module 6
+spin ALGO 1
+wait 30
+expect page 12
+shot ui_clock.png
+spin SELECT 1
+wait 30
+expect page 10
+expect module 7
+spin ALGO 3
+wait 30
+expect pat_sel 4
+spin ALGO 30
+wait 30
+expect pat_sel 16
+spin ALGO -40
+wait 30
+expect pat_sel 1
+spin K1 1
+spin K3 50
+wait 30
+expect pat_state 2
+shot ui_patch.png
+spin K4 -2
+wait 30
+expect pat_state 0
+spin SELECT 1
+wait 30
+expect page 0
+expect module 0
+spin SELECT -1
+wait 30
+expect page 10
+spin SELECT -2
+wait 30
+expect page 7
+spin SELECT 5
+wait 30
+expect page 2
+spin SELECT -11
+wait 30
+expect page 10
+
+# 6. HOME: the main screen, from anywhere
+press HOME
+release HOME
+wait 30
+expect page 0
+tap EDIT
+tap EDIT
+expect page 6
+tap HOME
+wait 30
+expect page 0
+
+# 7. the direct buttons: as before (again: the module's next page, then the main screen)
+tap ENV
+expect page 1
+tap ENV
+expect page 0
+tap GLO
+expect page 2
+tap GLO
+expect page 0
+tap LFO
+expect page 3
+tap LFO
+expect page 4
+tap LFO
+expect page 0
+tap SEL
+expect page 8
+tap SEL
+expect page 9
+tap SEL
+expect page 0
+tap FX
+expect page 7
+tap FX
+expect page 0
+tap EDIT
+expect page 5
+tap EDIT
+expect page 6
+tap EDIT
+expect page 0
+
+# 8. HOME held + SEQ: the sequencer back to stage 1, no step; SEQ alone steps
+tap EDIT
+spin K1 1
+wait 30
+expect seq_adv 1
+tap SEQ
+tap SEQ
+wait 30
+expect seq_stage 2
+expect seq_steps 2
+shot ui_seq.png
+press HOME
+tap SEQ
+release HOME
+wait 30
+expect seq_stage 1
+expect seq_steps 2
+expect page 0
+spin SELECT 4
+spin K1 -1
+wait 30
+expect seq_adv 0
+expect page 5
+
+# 9. the provisional pages still show the keys: a held key, velocity and pressure
+spin SELECT -1
+wait 30
+expect page 3
+key 7 down 90 60
+wait 200
+shot ui_pulse_key.png
+key 7 up
+press HOME
+release HOME
+wait 200
+shot ui_osc_back.png
+expect page 0

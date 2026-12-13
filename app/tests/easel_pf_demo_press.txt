@@ -12,17 +12,19 @@ wait 30
 spin K4 3
 wait 30
 expect lpg 3
-spin SELECT 1
+press HOME
+release HOME
+spin SELECT -1
 wait 30
 expect page 10
 spin K1 8
 spin K2 2
 spin K3 60
-spin SELECT 1
+spin ALGO 1
 spin K1 8
 spin K2 1
 spin K3 40
-spin SELECT 1
+spin ALGO 1
 spin K1 8
 spin K3 2
 wait 100

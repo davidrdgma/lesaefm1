@@ -1,7 +1,7 @@
 # EASEL prototype: the five-stage sequencer. EDIT (the button) turns K1..K4 to the SEQ page (K1 advance OFF / MANUAL /
 # PULSE / KEYS / P+K, K2 length 3..5, K3 value -> pitch 0..24 semitones, K4 value -> timbre %), EDIT again to STAGES
 # (K1 the stage edited, K2 its value %, K3 its pulse, K4 the stage playing), EDIT again to OSC. SEQ: a manual advance,
-# HOME: back to stage 1. Stage values at boot 0 25 50 75 100 %. Value -> pitch: round(value * depth) semitones.
+# HOME held + SEQ: back to stage 1 (no step; HOME also goes to the main screen). Stage values at boot 0 25 50 75 100 %. Value -> pitch: round(value * depth) semitones.
 # WAVs checked by tools/analyse_rnd.py (steps, levels, pitch, timbre), analyse_lpg.py, analyse_mod.py. Sine A3 = 220 Hz.
 wait 600
 expect seq_adv 0
@@ -145,7 +145,13 @@ tap SEQ
 wait 300
 tap SEQ
 wait 300
-tap HOME
+press HOME
+tap SEQ
+release HOME
+press EDIT
+release EDIT
+press EDIT
+release EDIT
 wait 300
 tap SEQ
 wait 300
@@ -190,7 +196,11 @@ wavstop
 
 # 3. note-ons advance it (the pulser still running does not): reset, then four presses play stages 1 2 3 4
 spin K1 1
-tap HOME
+press HOME
+tap SEQ
+release HOME
+press EDIT
+release EDIT
 wait 300
 expect seq_adv 3
 expect seq_stage 1
@@ -426,7 +436,11 @@ spin K2 3
 spin K3 20
 tap EDIT
 wait 30
-tap HOME
+press HOME
+tap SEQ
+release HOME
+press EDIT
+release EDIT
 wait 30
 expect seq_val1 0
 expect seq_val2 25
@@ -477,7 +491,11 @@ wait 30
 spin K1 3
 tap EDIT
 wait 30
-tap HOME
+press HOME
+tap SEQ
+release HOME
+press EDIT
+release EDIT
 wait 30
 expect seq_val2 60
 expect seq_val3 20
@@ -530,7 +548,11 @@ spin K1 -1
 spin K2 2
 tap EDIT
 wait 30
-tap HOME
+press HOME
+tap SEQ
+release HOME
+press EDIT
+release EDIT
 wait 30
 expect period_ms 150
 expect rnd_pitch 3

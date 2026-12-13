@@ -16,7 +16,9 @@ expect decay_ms 700
 expect lpg 3
 tap ENV
 wait 30
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 expect page 11
 spin K1 1

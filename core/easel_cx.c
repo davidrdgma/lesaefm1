@@ -237,6 +237,13 @@ void easel_cx_render(easel_cx_t *c, float *out, uint32_t n) { easel_cx_render_mo
 
 float easel_cx_mod_last(const easel_cx_t *c) { return c->m_last; }
 
+uint32_t easel_cx_main_phase(const easel_cx_t *c, uint32_t *inc)
+{
+    if (inc)
+        *inc = c->main.inc;
+    return c->main.ph;
+}
+
 float easel_cx_mod_hz(const easel_cx_t *c)
 {
     return easel_clampf(c->p.mod_track ? c->p.pitch_hz * c->p.mod_ratio : c->p.mod_hz, 0.02f, 0.45f * c->sample_rate);

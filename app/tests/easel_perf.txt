@@ -1,6 +1,6 @@
-# EASEL prototype: the performance functions (all off at boot: the previous sound, bit for bit). ALGO opens PERF
+# EASEL prototype: the performance functions (all off at boot: the previous sound, bit for bit). SELECT opens PERF
 # (K1 portamento OFF / ON / LEGATO, K2 glide time, K3 the PRESSURE source UNI / BI, K4 the sequencer's pitch QUANT /
-# CONT), turned again CLOCK (K1 arpeggiator OFF / UP / DOWN / UPDOWN / RANDOM, K2 the pulser's clock INT / MIDI,
+# CONT; HOME, then SELECT -2), ALGO its CLOCK page (K1 arpeggiator OFF / UP / DOWN / UPDOWN / RANDOM, K2 the pulser's clock INT / MIDI,
 # K3 DIV, K4 the MIDI clock's state); on the ENV page ALGO stays the envelope's mode. The pressure: "key K down VEL
 # PRESS" (PRESS 0..100 % -> touch_pressure 0..127). The MIDI clock: "midi F8" at 120 BPM (24 a quarter, 20.83 ms),
 # FA Start, FB Continue, FC Stop. Keys: 4 A3 (57, 220 Hz), 7 C4, 11 E4, 16 A4. WAVs checked by tools/run_proto.sh.
@@ -15,14 +15,16 @@ expect clk_div 6
 expect clk_run 0
 expect arp_note -1
 
-# 1. the pages: ALGO opens PERF, then CLOCK, then PERF; on ENV it is the envelope's mode as before
-spin ALGO 1
+# 1. the pages: SELECT opens PERF, ALGO then CLOCK, then PERF (round); on ENV it is the envelope's mode as before
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 expect page 11
 spin ALGO 1
 wait 30
 expect page 12
-spin ALGO -1
+spin ALGO 1
 wait 30
 expect page 11
 shot perf_page.png
@@ -42,7 +44,9 @@ expect page 0
 
 # 2. pressure -> the matrix (slot 1: PRESSURE -> PITCH +50 %: +12 st at full pressure). UNI: none 0 st, full +12 st;
 #    BI: none -12 st. Then PRESSURE -> LPG1 -100 % (VCA): pressing closes the gate smoothly, no click
-spin SELECT 1
+press HOME
+release HOME
+spin SELECT -1
 wait 30
 expect page 10
 spin K1 8
@@ -66,7 +70,9 @@ key 4 down 100 50
 wait 400
 expect press_raw 64
 expect press1000 504
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 expect page 11
 spin K3 1
@@ -79,7 +85,9 @@ spin K3 -1
 wait 400
 expect press_bi 0
 expect pitch100 22000
-spin SELECT 1
+press HOME
+release HOME
+spin SELECT -1
 wait 30
 expect page 10
 spin K2 5
@@ -110,7 +118,9 @@ wavstop
 key 4 up
 wait 30
 expect press_raw 0
-spin SELECT 1
+press HOME
+release HOME
+spin SELECT -1
 wait 30
 spin K4 -2
 wait 300
@@ -127,7 +137,9 @@ expect page 0
 
 # 3. portamento (200 ms: 95 % of the way). ON: A3 then A4, not overlapping: it glides. LEGATO: not overlapping, a jump;
 #    A4 over a held A3, a glide; A4 let go, back to A3 gliding (the note priority as before). OFF: a jump
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 expect page 11
 spin K1 1
@@ -197,7 +209,9 @@ expect seq_val1 30
 tap PLAY
 wait 300
 expect pitch100 55437
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 expect page 11
 spin K4 1
@@ -225,7 +239,9 @@ expect seq_val1 0
 
 # 5. MIDI clock: SYNC MIDI, the pulser on (CYCLE: under the clock it fires at each DIV of it), LPG 1 (VCA) on the
 #    pulser, the sequencer advanced by it. Ticks without Start: the tempo is measured, nothing fires
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 spin ALGO 1
 wait 30
@@ -719,7 +735,9 @@ wait 19
 expect pulses 21
 expect seq_stage 1
 # DIV 1/8 (12 ticks): 4 firings in 48 ticks
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 spin ALGO 1
 wait 30
@@ -834,7 +852,9 @@ expect page 3
 spin K1 -2
 wait 30
 expect pulser 0
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 spin ALGO 1
 wait 30
@@ -869,7 +889,9 @@ expect page 0
 
 # 6. the arpeggiator. First, no loop: the pulser TRIG triggered by the keys (EXT KEYS), the arpeggio stepping at its
 #    firings: three keys, three firings (the arpeggio's notes do not trigger the pulser)
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 spin ALGO 1
 wait 30
@@ -925,7 +947,9 @@ expect held 3
 wav arp_up.wav
 wait 2700
 wavstop
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 spin ALGO 1
 wait 30
@@ -975,7 +999,9 @@ wait 30
 spin K1 -2
 wait 30
 expect pulser 0
-spin ALGO 1
+press HOME
+release HOME
+spin SELECT -2
 wait 30
 expect page 11
 expect kdrop 0

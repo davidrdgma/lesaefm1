@@ -9,6 +9,7 @@
 #define APP_NAME "EASELPROTO"
 #define APP_SPLASH_RGB RGB(242, 120, 72)
 #define APP_BLOCK 256u                   /* frames per audio block: 5.8 ms at 44.1 kHz */
+#define APP_CANVAS_PX (240u * 120u)      /* the UI's largest strip, K1..K4's sliders: 57,600 B of the pool (default 69,120) */
 #define APP_TOUCH                        /* velocity and pressure from the keys (lib/touch.h) */
 #define APP_BTDEV                        /* Bluetooth MIDI devices (lib/btdev.h) */
 #define APP_BLE_AT_BOOT (!template_ble_off())   /* Bluetooth at power-on: as the player left it (REC held) */

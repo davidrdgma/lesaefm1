@@ -94,4 +94,7 @@ void easel_cx_render_mod(easel_cx_t *c, float *out, float *mod_out, uint32_t n);
  * and its frequency as last set (ratio x pitch, or its own Hz), Hz. Neither changes anything. */
 float easel_cx_mod_last(const easel_cx_t *c);
 float easel_cx_mod_hz(const easel_cx_t *c);
+/* The main oscillator's own phase (Q32 turns, before the PM offset) and its increment per sample (inc, may be NULL), as
+ * the last render left them: for a display that starts its picture where the wave's cycle starts. Changes nothing. */
+uint32_t easel_cx_main_phase(const easel_cx_t *c, uint32_t *inc);
 #endif

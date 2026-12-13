@@ -15,6 +15,7 @@ spin ALGO 1
 wait 30
 expect env_mode 0
 expect turns1 1
+expect page 8
 tap ENV
 wait 30
 expect page 1

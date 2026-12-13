@@ -31,24 +31,26 @@ wait 30
 spin K1 2
 wait 30
 expect seq_adv 2
-spin SELECT 1
+press HOME
+release HOME
+spin SELECT -1
 wait 30
 expect page 10
 spin K1 2
 spin K2 1
 spin K3 60
-spin SELECT 1
+spin ALGO 1
 spin K1 5
 spin K2 1
 spin K3 -30
-spin SELECT 1
+spin ALGO 1
 spin K1 3
 spin K3 21
-spin SELECT 1
+spin ALGO 1
 spin K1 4
 spin K2 2
 spin K3 30
-spin SELECT 1
+spin ALGO 1
 spin K1 7
 spin K2 4
 spin K3 25

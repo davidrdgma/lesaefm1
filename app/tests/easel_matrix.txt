@@ -1,5 +1,5 @@
-# EASEL prototype: the modulation matrix (core/easel_matrix), through the PATCH page: the SELECT encoder opens it and
-# picks the slot (1..16); K1 the source (0 MODOSC 1 ENV 2 PULSER 3..6 RND1..4 7 SEQ), K2 the destination (0 PITCH 1 PM
+# EASEL prototype: the modulation matrix (core/easel_matrix), through the PATCH page: SELECT opens it (the last module:
+# HOME, then SELECT -1), ALGO picks the slot (1..16); K1 the source (0 MODOSC 1 ENV 2 PULSER 3..6 RND1..4 7 SEQ), K2 the destination (0 PITCH 1 PM
 # 2 TIMBRE 3 AM 4 MODFREQ 5 LPG1 6 LPG2 7 PERIOD), K3 the depth (-100..+100 %), K4 EMPTY / OFF / ON. mxvN: destination
 # N's offset in its unit x 1000 (PITCH: semitones). The drone holds the envelope at 1 (SUSTAINED): ENV is a steady 1.
 # WAVs checked by tools/analyse_wav.py, analyse_lpg.py, analyse_mix.py (tools/run_proto.sh). Sine A3 = 220 Hz.
@@ -9,19 +9,21 @@ expect mx_busy 0
 expect mx_used 0
 expect pat_sel 1
 
-# 1. the PATCH page: SELECT opens it (the first turn), then picks the slot; K4 on an empty slot makes nothing
-spin SELECT 1
+# 1. the PATCH page: SELECT opens it (slot kept), then ALGO picks the slot; K4 on an empty slot makes nothing
+press HOME
+release HOME
+spin SELECT -1
 wait 30
 expect page 10
 expect pat_sel 1
 expect pat_state 0
-spin SELECT 3
+spin ALGO 3
 wait 30
 expect pat_sel 4
-spin SELECT 30
+spin ALGO 30
 wait 30
 expect pat_sel 16
-spin SELECT -40
+spin ALGO -40
 wait 30
 expect pat_sel 1
 spin K4 -1
@@ -75,11 +77,13 @@ expect page 6
 spin K2 100
 wait 30
 expect seq_val1 100
-spin SELECT 1
+press HOME
+release HOME
+spin SELECT -1
 wait 30
 expect page 10
 expect pat_sel 1
-spin SELECT 1
+spin ALGO 1
 wait 30
 expect pat_sel 2
 spin K1 7
@@ -93,7 +97,7 @@ expect pitch100 31113
 wav mx_sum.wav
 wait 600
 wavstop
-spin SELECT 1
+spin ALGO 1
 wait 30
 expect pat_sel 3
 spin K1 1
@@ -103,7 +107,7 @@ expect pat_state 2
 expect mx_dup 1
 expect mx_used 3
 expect mxv0 6000
-spin SELECT -2
+spin ALGO -2
 wait 30
 expect pat_sel 1
 spin K4 -2
@@ -111,7 +115,7 @@ wait 100
 expect pat_state 0
 expect mx_used 2
 expect mxv0 18000
-spin SELECT 1
+spin ALGO 1
 wait 30
 expect pat_sel 2
 spin K3 125
@@ -123,7 +127,7 @@ wav mx_sat.wav
 wait 600
 wavstop
 spin K4 -2
-spin SELECT 1
+spin ALGO 1
 wait 30
 expect pat_sel 3
 spin K4 -2
@@ -140,9 +144,11 @@ wait 30
 spin K4 1
 wait 300
 expect lpg 1
-spin SELECT 1
+press HOME
+release HOME
+spin SELECT -1
 wait 30
-spin SELECT -2
+spin ALGO -2
 wait 30
 expect page 10
 expect pat_sel 1
@@ -189,12 +195,14 @@ expect page 8
 spin K2 1
 wait 30
 expect mod_mode 1
-spin SELECT 1
+press HOME
+release HOME
+spin SELECT -1
 wait 30
 expect page 10
 spin K2 4
 spin K3 100
-spin SELECT 1
+spin ALGO 1
 spin K2 1
 spin K3 40
 wait 100
@@ -207,7 +215,7 @@ wait 3000
 wavstop
 expect mx_busy 1
 spin K4 -2
-spin SELECT -1
+spin ALGO -1
 spin K4 -2
 wait 300
 expect mx_used 0
@@ -231,7 +239,9 @@ wait 30
 spin K1 2
 wait 30
 expect lpg1_src 2
-spin SELECT 1
+press HOME
+release HOME
+spin SELECT -1
 wait 30
 expect pat_sel 1
 spin K1 7
