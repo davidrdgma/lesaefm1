@@ -188,6 +188,7 @@ static float pulse_cv[APP_BLOCK];
 #define RND_SEED 0x2081EA5Eu             /* the same values at every boot: reproducible (tests) */
 static volatile uint32_t rnd_seed_val;   /* main loop -> audio: a preset's seed for the generator (its values held) */
 static volatile uint8_t rnd_seed_req;
+static volatile uint8_t rnd_freeze;      /* EXPERIMENT's FREEZE (main loop -> audio): no new random values drawn */
 #define RND_TAU 0.04f                    /* the timbre's smoothing, s */
 static const uint16_t PERIOD_MS[] = {10, 20, 30, 50, 70, 100, 150, 200, 250, 300, 400, 500, 700, 1000, 1500, 2000,
                                      3000, 5000, 10000};
@@ -905,7 +906,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         b = easel_ev_next(&cut_ev, a, n);
         if (mx_live && b - a > easel_mx_until_tick(&mx))   /* busy: also cut at the matrix's ticks (absolute grid) */
             b = a + easel_mx_until_tick(&mx);
-        if (src & TRIG_MASK[rnd_trig_src])  /* one draw per sample, whatever the sources */
+        if ((src & TRIG_MASK[rnd_trig_src]) && !rnd_freeze)   /* one draw per sample, whatever the sources (FREEZE:
+                                                            * none; the generator waits where it is) */
             easel_random_trigger(&rnd);
         if (mx_live && easel_mx_until_tick(&mx) == EASEL_MX_TICK) {   /* a tick: the sources as they stand now (the
                                                                        * state the samples before left), then the sums */
@@ -1054,6 +1056,7 @@ static void settings_load(void)          /* the saved settings, or the defaults 
  * macro back gives the base back, and nothing leaves its range. A module's knob moves the variable; prm_sync sees the
  * step and moves the base by it (the same feel with or without a macro on it). */
 #include "easel_preset.h"
+#include "easel_mutate.h"                /* EXPERIMENT's MUTATE (core/easel_mutate) */
 enum { PU_IDX, PU_PCT, PU_TIME, PU_PERIOD, PU_GLIDE, PU_RVB, PU_ST, PU_RATIO, PU_PM, PU_OSC };
 typedef struct {
     volatile int32_t *v;
@@ -1121,8 +1124,9 @@ static int32_t mac_offset(int32_t i)          /* the macros' offset on parameter
 }
 
 /* main loop, every frame: a knob's step into the base, then every parameter base + the macros, written if it moved */
-/* LOADING WITHOUT A STEP: a preset's continuous values (%, the PM index, the pitch modulations, the pulse width, the
- * fine tune) reach their new values in PR_RAMP frames (about 130 ms) after a load, as a knob turned fast would, not in
+/* LOADING WITHOUT A STEP: a preset's continuous values (%, the PM index with the modulator's ratio and free frequency,
+ * the pitch modulations, the pulse width, the fine tune) reach their new values in PR_RAMP frames (about 130 ms) after
+ * a load (a recall, a mutation), together: as a knob turned fast would, not in
  * one block: the engine applies a knob's value per block, and a jump of the fold or the PM index is a click. Modes,
  * routes, times and the matrix (its own 10 ms ramps) change at once */
 #define PR_RAMP 8
@@ -1130,8 +1134,9 @@ static uint8_t prm_ramp;                      /* frames of the load's glide left
 static int prm_glides(int32_t i)
 {
     uint8_t u = PRM_T[i].unit, a = PRM_T[i].arg;
-    return u == PU_PCT || u == PU_PM || u == PU_ST ||
-           (u == PU_OSC && (a == P_PITCH_MOD || a == P_TIM_MOD || a == P_PW || a == P_MOD_FINE));
+    /* (the ratio with the PM index: one jumping while the other glides is, for 130 ms, brighter than either end) */
+    return u == PU_PCT || u == PU_PM || u == PU_ST || u == PU_RATIO ||
+           (u == PU_OSC && (a == P_PITCH_MOD || a == P_TIM_MOD || a == P_PW || a == P_MOD_FINE || a == P_MOD_NOTE));
 }
 
 static void prm_sync(void)
@@ -1278,7 +1283,9 @@ static uint32_t pr_crc(const easel_preset_t *p)
  * preset, the next the new, never half of each). Through the knobs' own paths: the engine's smoothing, the matrix's
  * ramps and the LPG's crossfades as for a knob; nothing reset (the voice, the springs, the pulser run on); the random
  * generator reseeded (its held values kept) */
-static void pr_apply(const easel_preset_t *p, int glide)   /* glide: the continuous values over PR_RAMP frames */
+enum { PA_GLIDE = 1, PA_KEEP = 2 };   /* pr_apply: the continuous values over PR_RAMP frames; the name and the random
+                                       * generator kept (SNAPSHOT's RECALL, MUTATE: not a preset loaded) */
+static void pr_apply(const easel_preset_t *p, int flags)
 {
     int32_t i, j, v[EASEL_PR_PARAMS];
     uint32_t f;
@@ -1295,12 +1302,12 @@ static void pr_apply(const easel_preset_t *p, int glide)   /* glide: the continu
     }
     for (i = 0; i < PRM_N; i++) {             /* the base, and the engine's values from it (as prm_sync) */
         prm_base[i] = (int16_t)v[i];
-        if (glide && prm_glides(i))
+        if ((flags & PA_GLIDE) && prm_glides(i))
             continue;                         /* (prm_sync takes it there) */
         prm_eff[i] = (int16_t)prm_clamp(i, v[i] + mac_offset(i));
         *PRM_T[i].v = prm_eff[i];
     }
-    prm_ramp = glide ? PR_RAMP : 0;
+    prm_ramp = (flags & PA_GLIDE) ? PR_RAMP : 0;
     for (i = 0; i < (int32_t)EASEL_PR_CORDS; i++) {
         uint8_t st = p->cord[i].state < PAT_STATES ? p->cord[i].state : PAT_EMPTY;
         pat_src[i] = (int8_t)(st != PAT_EMPTY && p->cord[i].src < EASEL_MX_SRC_COUNT ? p->cord[i].src : 0);
@@ -1312,10 +1319,13 @@ static void pr_apply(const easel_preset_t *p, int glide)   /* glide: the continu
         seq_pulse_on[i] = (uint8_t)(p->seq_pulses >> i & 1u);
     set.wave = (uint8_t)(p->wave < WAVES ? p->wave : 0);   /* (the settings' copy too: a SAVE keeps them in step) */
     pr_seed = p->seed;
-    rnd_seed_val = p->seed;
-    rnd_seed_req = 1;
+    if (!(flags & PA_KEEP)) {                 /* a preset: its draws from its loading */
+        rnd_seed_val = p->seed;
+        rnd_seed_req = 1;
+    }
     plat_unlock(f);
-    pr_name_set(pr_name, p->name);
+    if (!(flags & PA_KEEP))
+        pr_name_set(pr_name, p->name);
 }
 
 /* the store */
@@ -1367,7 +1377,7 @@ static int pr_load(int32_t kind, int32_t num) /* a preset in use: 1 done */
 {
     if (!pr_get(kind, num, &pr_a))
         return 0;
-    pr_apply(&pr_a, 1);
+    pr_apply(&pr_a, PA_GLIDE);
     pr_kind = (uint8_t)kind;
     pr_num = kind == PK_INIT ? 0 : num;
     pr_capture(&pr_b, pr_name);               /* clean: the buffer as it now is (each value as it went in) */
@@ -1560,11 +1570,12 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 /* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
  * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
-       PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO,
+       PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_EXPER,
        PAGES };   /* RVB: FX; MODOSC, MODDST: SEL; PATCH: the SELECT
                                                        * encoder; PERF, CLOCK: ALGO; HOME: the HOME button, and at boot */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSER", "UNCERTAINTY", "SEQ", "STAGES", "REVERB", "MODOSC",
-                                             "MODDST", "PATCH", "PERF", "CLOCK", "HOME", "PRESETS", "SAVE AS", "MACROS"};
+                                             "MODDST", "PATCH", "PERF", "CLOCK", "HOME", "PRESETS", "SAVE AS", "MACROS",
+                                             "EXPERIMENT"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG 1"},
                                                {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
                                                {"MODE", "PERIOD", "EXT", "ENV TRIG"},
@@ -1580,7 +1591,8 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"TIMBRE", "MOTION", "RANDOM", "SPACE"},
                                                {"BANK", "NUMBER", "REVERT", "STATE"},
                                                {"TO", "CURSOR", "LETTER", "WRITE"},
-                                               {"MACRO", "SLOT", "TARGET", "DEPTH"}};
+                                               {"MACRO", "SLOT", "TARGET", "DEPTH"},
+                                               {"SNAPSHOT", "AMOUNT", "MUTATE", "FREEZE"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
 /* The pages in modules. SELECT picks the module (round, at its first page), ALGO the page within it (round), or the
@@ -1592,14 +1604,14 @@ enum { M_OSC, M_ENV, M_MIX, M_PULSE, M_SEQ, M_RVB, M_PERF, M_PATCH, M_HOME, MODU
 #define MODULE_ROUND M_HOME                  /* the modules SELECT goes round: all but HOME */
 static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", "DUAL LPG", "PULSER / RANDOM",
                                                  "SEQUENCER", "SPRING REVERB", "PERFORMANCE", "MODULATION PATCH", "HOME"};
-static const uint8_t MODULE_PAGES[MODULES][4] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
+static const uint8_t MODULE_PAGES[MODULES][5] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
                                                  {PAGE_PULSE, PAGE_ROUTE}, {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB},
                                                  {PAGE_PERF, PAGE_CLOCK}, {PAGE_PATCH},
-                                                 {PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1, 4};
+                                                 {PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_EXPER}};
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1, 5};
 static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "UNCERTAINTY", "STEPS", "STAGES",
                                             "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "PLAY", "CLOCK", "PERFORMANCE",
-                                            "PRESETS", "SAVE AS", "MACROS"};
+                                            "PRESETS", "SAVE AS", "MACROS", "EXPERIMENT"};
 static uint32_t module_of(uint32_t pg)
 {
     uint32_t m, i;
@@ -1834,6 +1846,140 @@ static int32_t pm_targets(void)               /* the list's length, NONE include
     return n;
 }
 
+/* EXPERIMENT (HOME's fifth page): try things and come back.
+ *   SNAPSHOT  the sound as it is, in RAM: the edit buffer as a preset (easel_preset_t, as a preset would store it: the
+ *             parameters' bases, the matrix, the sequencer's stages and pulses, the macros and their positions, the
+ *             wave), never the flash, never a preset. K1 up takes it; a snapshot there that differs from the sound now
+ *             is replaced only by a second turn within 2.5 s.
+ *   RECALL    K1 down: the snapshot back, as a preset loads (the continuous values gliding PR_RAMP frames), the preset
+ *             in use and its stored form untouched (EDITED if it differs); as often as wanted. It replaces the sound
+ *             now: a second turn within 2.5 s (none needed when they are the same: nothing to do).
+ *   MUTATE    K3 up: a variation of the sound now (core/easel_mutate, its own generator), AMOUNT (K2) 0..100 % from a
+ *             touch to a transformation; through the same glide. Never the snapshot, never the flash. With no snapshot
+ *             to come back to, the first turn only warns.
+ *   FREEZE    K4: ON, the Source of Uncertainty draws no new values (the four held as they are, the matrix's RND
+ *             sources with them; the generator waits where it is); everything else runs (the voice, the envelope,
+ *             the pulser, the sequencer, the arpeggiator, the keys). OFF: the next trigger draws the next value of the
+ *             same sequence: no catch-up, no jump at the switch. Not saved (a performance switch).
+ * What MUTATE may change (EX_MUT, a row a parameter of PRM_T): KEEP the tuning (the pitch modulation, random and
+ * sequencer pitch depths, and every cord to PITCH), the MIDI and performance set-up (portamento, glide, pressure,
+ * the sequencer's quantising, the arpeggiator, the clock), the channels' levels; CHOICE the modes and routes (only past
+ * 50 %); CONT the rest, some within a safer range: the PM index up to 3 turns, the attack up to 2 s and the decay up to
+ * 10 s, the sustain up to 3 s, the reverb's amount up to 70 % (a higher one set by hand is not raised). */
+#define EX_F (-32768)
+#define EX_T 32767
+static const struct { uint8_t kind; int16_t cap_lo, cap_hi; } EX_MUT[] = {
+    {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, 0, 60}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
+    {EASEL_MUT_CHOICE, EX_F, EX_T}, {EASEL_MUT_CHOICE, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
+    {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
+    {EASEL_MUT_CONT, 0, 19}, {EASEL_MUT_CONT, 0, 20}, {EASEL_MUT_CONT, 0, 23}, {EASEL_MUT_CHOICE, EX_F, EX_T},
+    {EASEL_MUT_CHOICE, EX_F, EX_T}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_CHOICE, EX_F, EX_T},
+    {EASEL_MUT_CHOICE, EX_F, EX_T}, {EASEL_MUT_CHOICE, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
+    {EASEL_MUT_CHOICE, EX_F, EX_T}, {EASEL_MUT_CHOICE, EX_F, EX_T}, {EASEL_MUT_CHOICE, EX_F, EX_T},
+    {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CHOICE, EX_F, EX_T},
+    {EASEL_MUT_CHOICE, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_CONT, EX_F, EX_T},
+    {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
+    {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
+    {EASEL_MUT_CONT, 0, 70}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
+    {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
+    {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
+};
+typedef char ex_mut_rows[(int32_t)(sizeof EX_MUT / sizeof EX_MUT[0]) == PRM_N ? 1 : -1];   /* (a row a parameter) */
+#define EX_ARM_MS 2500u
+enum { EX_ARM_NONE, EX_ARM_TAKE, EX_ARM_RECALL, EX_ARM_MUTATE };
+static easel_preset_t ex_snap;                /* the snapshot (RAM only) */
+static uint8_t ex_have, ex_arm, ex_from_kind;
+static int32_t ex_from_num, ex_amount = 30, ex_count, ex_last;   /* where it was taken; MUTATE's amount; mutations
+                                                                  * since it was taken or recalled; the last's changes */
+static uint32_t ex_arm_until, ex_takes, ex_recalls;
+static easel_mut_rng_t ex_rng = {0x6D757461u};   /* MUTATE's own generator ("muta"): not the sound's */
+
+static int ex_same(void)                      /* the sound now is the snapshot (the name aside) */
+{
+    if (!ex_have)
+        return 0;
+    pr_capture(&pr_b, ex_snap.name);
+    return pr_crc(&pr_b) == pr_crc(&ex_snap);
+}
+
+static int ex_armed(int what)                 /* a second turn within EX_ARM_MS of the first: do it */
+{
+    uint32_t now = plat_ms();
+    if (ex_arm == what && (int32_t)(ex_arm_until - now) > 0) {
+        ex_arm = EX_ARM_NONE;
+        return 1;
+    }
+    ex_arm = (uint8_t)what;
+    ex_arm_until = now + EX_ARM_MS;
+    return 0;
+}
+
+static void ex_take(void)
+{
+    if (ex_have && !ex_same() && !ex_armed(EX_ARM_TAKE)) {
+        app_say("REPLACE SNAPSHOT?", "TURN AGAIN");
+        return;
+    }
+    pr_capture(&ex_snap, pr_name);
+    ex_have = 1;
+    ex_from_kind = pr_kind;
+    ex_from_num = pr_num;
+    ex_count = 0;
+    ex_arm = EX_ARM_NONE;
+    ex_takes++;
+    app_say("SNAPSHOT", "TAKEN");
+}
+
+static void ex_recall(void)
+{
+    if (!ex_have) {
+        app_say("SNAPSHOT", "EMPTY");
+        return;
+    }
+    if (ex_same()) {
+        app_say("SNAPSHOT", "SAME AS NOW");
+        return;
+    }
+    if (!ex_armed(EX_ARM_RECALL)) {
+        app_say("RECALL?", "TURN AGAIN");
+        return;
+    }
+    pr_apply(&ex_snap, PA_GLIDE | PA_KEEP);  /* (the preset in use stays the one in use: EDITED if it differs) */
+    ex_count = 0;
+    ex_recalls++;
+    app_say("RECALLED", "SNAPSHOT");
+}
+
+static void ex_mutate(void)
+{
+    static easel_mut_param_t d[PRM_N];
+    int32_t i;
+    char t[24], n[12];
+    if (!ex_have && !ex_armed(EX_ARM_MUTATE)) {   /* nothing to come back to: say so first */
+        app_say("NO SNAPSHOT", "TURN AGAIN");
+        return;
+    }
+    ex_arm = EX_ARM_NONE;
+    for (i = 0; i < PRM_N; i++) {
+        d[i].lo = (int16_t)prm_lo(i);
+        d[i].hi = (int16_t)prm_hi(i);
+        d[i].cap_lo = EX_MUT[i].cap_lo;
+        d[i].cap_hi = EX_MUT[i].cap_hi;
+        d[i].kind = EX_MUT[i].kind;
+    }
+    pr_capture(&pr_a, pr_name);               /* the sound now, as a preset; its variation; applied as a recall */
+    ex_last = (int32_t)easel_mutate_params(pr_a.p, d, (uint32_t)PRM_N, (uint32_t)ex_amount, &ex_rng);
+    ex_last += (int32_t)easel_mutate_cords(pr_a.cord, 1u << EASEL_MX_DST_PITCH, (uint32_t)ex_amount, &ex_rng);
+    pr_apply(&pr_a, PA_GLIDE | PA_KEEP);
+    ex_count++;
+    int_text(ex_last, n);
+    text_set(t, n);
+    text_cat(t, ex_last == 1 ? " CHANGE" : " CHANGES");
+    app_say("MUTATED", t);
+}
+
+static const char *ex_depth_name(int32_t a) { return a == 0 ? "NONE" : a < 34 ? "SUBTLE" : a < 67 ? "MEDIUM" : "DEEP"; }
+
 static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values */
 {
     char t[12];
@@ -1874,6 +2020,13 @@ static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values *
         }
         default: text_cat(b, "TURN UP"); break;
         }
+    } else if (page == PAGE_EXPER) {
+        switch (kk) {
+        case 0:  text_cat(b, !ex_have ? "EMPTY" : ex_same() ? "= NOW" : "STORED"); break;
+        case 1:  int_text(ex_amount, b); text_cat(b, "%"); break;
+        case 2:  text_cat(b, "TURN UP"); break;
+        default: text_cat(b, rnd_freeze ? "ON" : "OFF"); break;
+        }
     } else {                                  /* MACROS */
         easel_pr_assign_t *a = &mac_as[pm_mac][pm_slot];
         switch (kk) {
@@ -1911,6 +2064,11 @@ static int home_range(uint32_t kk, int32_t *v, int32_t *lo, int32_t *hi)
             i++;
         *v = kk == 0 ? ps_to : kk == 1 ? ps_cur : kk == 2 ? i : 0;
         *hi = kk == 0 ? USER_N - 1 : kk == 1 ? (int32_t)EASEL_PR_NAME_MAX - 1 : kk == 2 ? PS_NCHARS - 1 : 1;
+        return 1;
+    }
+    if (page == PAGE_EXPER) {                 /* K1: snapshot there (up: take, down: recall); K3: a lever */
+        *v = kk == 0 ? ex_have : kk == 1 ? ex_amount : kk == 2 ? 0 : rnd_freeze;
+        *hi = kk == 1 ? 100 : 1;
         return 1;
     }
     *v = kk == 0 ? pm_mac : kk == 1 ? pm_slot : kk == 2 ? pm_target_index(mac_as[pm_mac][pm_slot].target)
@@ -1971,6 +2129,30 @@ static void home_turn(uint32_t kk, int32_t e) /* HOME's pages: K1..K4 turned e *
             for (v = (int32_t)EASEL_PR_NAME_MAX - 1; v >= 0 && (ps_name[v] == ' ' || !ps_name[v]); v--)
                 ps_name[v] = 0;               /* (trailing spaces dropped) */
         }
+    } else if (page == PAGE_EXPER) {
+        if (kk == 0) {                        /* up: take; down: recall (each says what it did, or asks) */
+            if (e > 0)
+                ex_take();
+            else
+                ex_recall();
+            return;
+        }
+        if (kk == 2) {
+            if (e > 0)
+                ex_mutate();
+            return;
+        }
+        if (kk == 1) {
+            ex_amount = clamp(ex_amount + e, 0, 100);
+            int_text(ex_amount, t);
+            text_cat(t, "% ");
+            text_cat(t, ex_depth_name(ex_amount));
+            app_say("AMOUNT", t);
+            return;
+        }
+        rnd_freeze = e > 0 ? 1u : 0u;
+        app_say("FREEZE", rnd_freeze ? "ON" : "OFF");
+        return;
     } else {                                  /* MACROS */
         easel_pr_assign_t *a = &mac_as[pm_mac][pm_slot];
         switch (kk) {
@@ -2387,6 +2569,8 @@ static void speak(void)
             text_cat(t, pr_name);
         }
         text_cat(t, pr_mod ? ", EDITED. " : ". ");
+        if (rnd_freeze)
+            text_cat(t, "RANDOM FROZEN. ");
         text_cat(t, MODULE_NAME[module_of(page)]);
         text_cat(t, ". PAGE ");
         text_cat(t, PAGE_NAME[page]);
@@ -4197,7 +4381,7 @@ static uint32_t hm_state(int c, const vis_t *v, int32_t *q)
         q[n++] = live && v->r_age < LAMP_BLOCKS;
         for (i = 0; i < EASEL_RND_N; i++)
             q[n++] = live ? hm_fill(v->rv[i]) : 0;
-        q[n++] = rnd_trig_src;
+        q[n++] = rnd_freeze ? TRIG_COUNT : rnd_trig_src;   /* (TRIG_COUNT: FROZEN) */
         break;
     case 2:                                   /* SEQ: where, played, the length, the values, the advance */
         live = (v->valid & VIS_SEQ) != 0;
@@ -4245,7 +4429,7 @@ static void hm_cell(int c, const int32_t *q)  /* cell c, from q (hm_state) */
     case 1:
         for (i = 0; i < (int32_t)EASEL_RND_N; i++)
             hm_bar(8 + 9 * i, 7, q[1 + i], q[0] ? C_RED : C_BLUE, C_BLUE);
-        low = TRIG_NAME[clamp(q[5], 0, TRIG_COUNT - 1)];
+        low = q[5] >= TRIG_COUNT ? "FROZEN" : TRIG_NAME[clamp(q[5], 0, TRIG_COUNT - 1)];
         break;
     case 2:
         for (i = 0; i < (int32_t)EASEL_SEQ_STAGES; i++) {
@@ -4498,6 +4682,89 @@ static void pm_box(uint32_t now, int all)
     scr.n_box++;
 }
 
+/* EXPERIMENT: three panels. SNAPSHOT: a lamp (lit: one taken), EMPTY / STORED / = NOW (the sound is it), where it was
+ * taken; MUTATE: the amount as a bar and a word (SUBTLE, MEDIUM, DEEP), the mutations since the snapshot; FREEZE: a
+ * lamp (lit: on), ON / OFF, the four random values as they are (held still while on). A panel asking for its second
+ * turn: framed red, TURN AGAIN */
+static void ex_box(uint32_t now, int all)
+{
+    vis_t v;
+    uint32_t h = 2166136261u, i;
+    int32_t same = ex_same(), armed = ex_arm && (int32_t)(ex_arm_until - now) > 0, live, f[EASEL_RND_N];
+    char t[24], n[12];
+    vis_take(&v);
+    live = (v.valid & VIS_RND) != 0;
+    for (i = 0; i < EASEL_RND_N; i++) {
+        f[i] = live ? (int32_t)(fm_clampf(v.rv[i], 0.0f, 1.0f) * 22.0f + 0.5f) : 0;
+        h = sig_mix(h, f[i]);
+    }
+    h = sig_mix(h, ex_have * 4 + same * 2 + rnd_freeze);
+    h = sig_mix(h, ex_amount * 1000 + ex_count);
+    h = sig_mix(h, armed ? ex_arm : 0);
+    h = sig_mix(h, ex_from_kind * 100 + ex_from_num);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    cv_rect(72, 4, 1, SC_H - 8, O_GRID);
+    cv_rect(148, 4, 1, SC_H - 8, O_GRID);
+    if (armed) {                              /* the panel waiting for its second turn */
+        int32_t x0 = ex_arm == EX_ARM_MUTATE ? 74 : 2, w = ex_arm == EX_ARM_MUTATE ? 72 : 69;
+        cv_rect(x0, 2, w, SC_H - 4, C_RED);
+        cv_rect(x0 + 1, 3, w - 2, SC_H - 6, C_ALU);
+    }
+    /* SNAPSHOT */
+    text_at(36, 4, &ES_B10, "SNAPSHOT", C_BLUE, 1);
+    cv_disk(13, 26, 64, C_BLK);
+    cv_disk(13, 26, 36, ex_have ? C_BLUE : C_ALU);
+    text_at(24, 20, &ES_B10, !ex_have ? "EMPTY" : same ? "= NOW" : "STORED", ex_have ? C_BLK : O_TICK, 0);
+    if (ex_have) {
+        text_set(t, "FROM ");
+        if (ex_from_kind == PK_INIT)
+            text_cat(t, "INIT");
+        else {
+            text_cat(t, ex_from_kind == PK_FACT ? "F" : "U");
+            int_text(ex_from_num + 1, n);
+            text_cat(t, n);
+        }
+        text_at(24, 32, &ES_R10, t, C_BLUE, 0);
+    }
+    text_at(36, 46, &ES_R10, armed && ex_arm != EX_ARM_MUTATE ? "TURN AGAIN" : ex_have && !same ? "DN RECALLS"
+            : "UP TAKES", armed && ex_arm != EX_ARM_MUTATE ? C_RED : O_TICK, 1);   /* (what K1 does now) */
+    /* MUTATE */
+    text_at(110, 4, &ES_B10, "MUTATE", C_BLUE, 1);
+    cv_rect(80, 17, 60, 8, C_BLUE);
+    cv_rect(81, 18, 58, 6, C_ALU);
+    cv_rect(81, 18, ex_amount * 58 / 100, 6, C_BLUE);
+    int_text(ex_amount, t);
+    text_cat(t, "% ");
+    text_cat(t, ex_depth_name(ex_amount));
+    text_at(110, 30, &ES_B10, t, C_BLK, 1);
+    if (armed && ex_arm == EX_ARM_MUTATE)
+        text_at(110, 46, &ES_R10, "NO SNAPSHOT", C_RED, 1);
+    else {
+        int_text(ex_count, n);
+        text_set(t, "COUNT ");                /* (mutations since the snapshot) */
+        text_cat(t, n);
+        text_at(110, 46, &ES_R10, t, O_TICK, 1);
+    }
+    /* FREEZE */
+    text_at(184, 4, &ES_B10, "FREEZE", C_BLUE, 1);
+    cv_disk(161, 26, 64, C_BLK);
+    cv_disk(161, 26, 36, rnd_freeze ? C_BLUE : C_ALU);
+    text_at(172, 21, &ES_B12, rnd_freeze ? "ON" : "OFF", rnd_freeze ? C_BLK : O_TICK, 0);
+    for (i = 0; i < EASEL_RND_N; i++) {       /* the held values (the UNCERTAINTY screen's bars, small) */
+        int32_t x = 182 + 8 * (int32_t)i;
+        cv_rect(x, 33, 6, 24, rnd_freeze ? C_BLUE : O_GRID);
+        cv_rect(x + 1, 34, 4, 22, C_ALU);
+        cv_rect(x + 1, 56 - f[i], 4, f[i], rnd_freeze ? C_BLUE : O_TICK);
+    }
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
 static void screen(uint32_t now)
 {
     int all = scr.page != page;
@@ -4507,7 +4774,7 @@ static void screen(uint32_t now)
     char t[80];                               /* (panel: the definitive screens) */
     vis_on = m == M_ENV ? VIS_ENV : m == M_MIX ? VIS_LPG : m == M_PULSE ? (page == PAGE_PULSE ? VIS_PULSE : VIS_RND)
            : m == M_SEQ ? VIS_SEQ : m == M_RVB ? VIS_RVB : m == M_PATCH ? VIS_MX
-           : page == PAGE_HOME ? VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG : 0u;   /* the engine's snapshot: only what is shown */
+           : page == PAGE_HOME ? VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG : page == PAGE_EXPER ? VIS_RND : 0u;   /* the engine's snapshot: only what is shown */
     if (all) {                                /* a new page: every region */
         scr.page = page;
         scr.n_full++;
@@ -4544,8 +4811,10 @@ static void screen(uint32_t now)
                 pp_box(now, all);
             else if (page == PAGE_STORE)
                 ps_box(now, all);
-            else
+            else if (page == PAGE_MACRO)
                 pm_box(now, all);
+            else
+                ex_box(now, all);
         }
         else if (m == M_OSC)
             scope(now, all);
@@ -4636,6 +4905,7 @@ void app_file_changed(uint32_t obj)      /* the computer replaced the settings: 
  * A/B copies are fm1-base's: these reach past them, to the app's own checks). pr_damage_rec U BYTE: user preset U's
  * record (1..64), one byte flipped, its CRC left; pr_newer_rec U: its version made newer (its CRC made right);
  * pr_damage_bank B: bank B's header (0..4); pr_damage_state: the state's last byte; pr_rescan: the flash read again */
+static uint32_t hx_mark[3];
 int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
 {
     int n;
@@ -4676,6 +4946,17 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         pr_scan();
         return 1;
     }
+    if (!strcmp(cmd, "mark")) {               /* mark: the draws, the pulser's firings, the sequencer's steps now
+                                               * (expect rnd_since, pulses_since, steps_since: how many after) */
+        hx_mark[0] = rnd.count;
+        hx_mark[1] = pulser.count;
+        hx_mark[2] = seq.steps;
+        return 1;
+    }
+    if (!strcmp(cmd, "mut_seed")) {           /* mut_seed N: MUTATE's generator from N (reproducible variations) */
+        easel_mut_seed(&ex_rng, (uint32_t)strtoul(a, 0, 0));
+        return 1;
+    }
     return 0;
 }
 
@@ -4707,6 +4988,12 @@ void app_host_reboot(void)
     pp_kind = pp_num = ps_to = ps_cur = pm_mac = pm_slot = 0;
     pp_guard = ps_confirm = 0;
     pr_writes = pr_last_rc = 0;
+    ex_have = ex_arm = 0;                     /* EXPERIMENT: RAM only, gone at power-off */
+    ex_amount = 30;
+    ex_count = ex_last = 0;
+    ex_takes = ex_recalls = 0;
+    easel_mut_seed(&ex_rng, 0x6D757461u);
+    rnd_freeze = 0;
 }
 
 int app_expect(const char *what, int *got)
@@ -4926,6 +5213,33 @@ int app_expect(const char *what, int *got)
         *got = (int)scr.n_tabs;
     else if (!strcmp(what, "ui_box"))        /* ENV / LPG displays drawn */
         *got = (int)scr.n_box;
+    else if (!strcmp(what, "ex_have"))       /* EXPERIMENT: a snapshot there; the sound now is it; MUTATE's amount, */
+        *got = ex_have;                      /* its mutations since, the last one's changes; FREEZE; takes, recalls */
+    else if (!strcmp(what, "ex_same"))
+        *got = ex_same();
+    else if (!strcmp(what, "ex_amount"))
+        *got = ex_amount;
+    else if (!strcmp(what, "ex_count"))
+        *got = ex_count;
+    else if (!strcmp(what, "ex_last"))
+        *got = ex_last;
+    else if (!strcmp(what, "ex_takes"))
+        *got = (int)ex_takes;
+    else if (!strcmp(what, "ex_recalls"))
+        *got = (int)ex_recalls;
+    else if (!strcmp(what, "frozen"))
+        *got = rnd_freeze;
+    else if (!strcmp(what, "rnd_since"))     /* since "mark" */
+        *got = (int)(rnd.count - hx_mark[0]);
+    else if (!strcmp(what, "pulses_since"))
+        *got = (int)(pulser.count - hx_mark[1]);
+    else if (!strcmp(what, "steps_since"))
+        *got = (int)(seq.steps - hx_mark[2]);
+    else if (!strcmp(what, "ex_crc16"))      /* the sound now as a preset: its CRC's low 16 bits (the name aside) */
+    {
+        pr_capture(&pr_b, "");
+        *got = (int)(pr_crc(&pr_b) & 0xFFFFu);
+    }
     else if (!strcmp(what, "pr_kind"))       /* the preset in use: 0 INIT 1 FACTORY 2 USER; its number (1..); edited */
         *got = pr_kind;
     else if (!strcmp(what, "pr_num"))

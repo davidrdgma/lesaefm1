@@ -1,0 +1,137 @@
+# EASEL EXPERIMENT, heard (tools/run_proto.sh checks the WAVs):
+#   ex_freeze.wav        the drone (A3) with the random values on its pitch (+-12 st, the pulser cycling at 300 ms) and
+#                        the sequencer advancing on the pulses: 1.8 s free, 2 s frozen, 1.8 s free. analyse_rnd.py: the
+#                        pitch's plateaus are CONSECUTIVE values of the generator's sequence (frozen: one held, longer;
+#                        then the next value: nothing skipped, nothing caught up)
+#   ex_freeze_held.wav   frozen again: one plateau, a value of the sequence; the pulser and the sequencer still running
+#   ex_mutate.wav        TEST DRONE: snapshot, mutations at 30, 30, 70, 100 %, RECALL: no click (analyse_step.py), no
+#                        clipping, the level within -6 dBFS (analyse_mix.py)
+#   ex_recall.wav        INIT (a sine): a mutation at 80 %, then RECALL; ex_recall_after.wav: a sine again (analyse_mod,
+#                        analyse_wav), the transitions without a click (analyse_step)
+wait 600
+tap LFO
+spin K1 2
+spin K2 1
+tap LFO
+spin K2 12
+tap EDIT
+spin K1 2
+tap PLAY
+press HOME
+release HOME
+spin ALGO -1
+wait 400
+expect page 17
+expect pulser 2
+expect period_ms 300
+expect rnd_pitch 12
+expect seq_adv 2
+wav ex_freeze.wav
+wait 1800
+spin K4 1
+mark
+wait 2000
+expect frozen 1
+expect rnd_since 0
+expect pulses_since >5
+expect steps_since >5
+expect drone 1
+spin K4 -1
+wait 1800
+wavstop
+expect frozen 0
+expect rnd_since >5
+spin K4 1
+wait 300
+mark
+wav ex_freeze_held.wav
+wait 1500
+wavstop
+expect rnd_since 0
+expect pulses_since >3
+expect steps_since >3
+spin K4 -1
+tap PLAY
+tap LFO
+spin K1 -2
+spin K2 -1
+tap LFO
+spin K2 -12
+tap EDIT
+spin K1 -2
+wait 100
+expect pulser 0
+expect rnd_pitch 0
+expect seq_adv 0
+
+# MUTATE and RECALL on TEST DRONE
+press HOME
+release HOME
+spin ALGO 1
+spin K1 1
+spin K2 1
+wait 300
+expect pr_name_is_TEST_DRONE 1
+spin ALGO 3
+tap PLAY
+wait 1500
+expect page 17
+spin K1 1
+wait 100
+expect ex_same 1
+mut_seed 2024
+wav ex_mutate.wav
+wait 800
+spin K3 1
+wait 800
+spin K3 1
+wait 800
+spin K2 40
+spin K3 1
+wait 800
+spin K2 30
+spin K3 1
+wait 800
+spin K1 -1
+spin K1 -1
+wait 1200
+wavstop
+expect ex_same 1
+expect ex_recalls 1
+tap PLAY
+wait 1500
+
+# RECALL to a sine
+spin ALGO -3
+spin K1 -1
+wait 300
+expect pr_kind 0
+spin ALGO 3
+tap PLAY
+wait 600
+spin K1 1
+spin K1 1
+wait 100
+expect ex_same 1
+mut_seed 5
+spin K2 -20
+wait 30
+expect ex_amount 80
+wav ex_recall.wav
+wait 600
+spin K3 1
+wait 1200
+expect ex_same 0
+spin K1 -1
+spin K1 -1
+wait 1500
+wavstop
+expect ex_same 1
+wav ex_recall_after.wav
+wait 600
+wavstop
+tap PLAY
+expect store_writes 0
+expect pr_writes 0
+expect kdrop 0
+expect ev_dropped 0

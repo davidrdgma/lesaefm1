@@ -51,8 +51,11 @@ tail -1 build/test_perf.log
 $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_preset core/tests/test_preset.c core/easel_preset.c -lm
 build/test_preset > build/test_preset.log || { cat build/test_preset.log; echo "FAIL: test_preset"; exit 1; }
 tail -1 build/test_preset.log
+$CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_mutate core/tests/test_mutate.c core/easel_mutate.c -lm
+build/test_mutate > build/test_mutate.log || { cat build/test_mutate.log; echo "FAIL: test_mutate"; exit 1; }
+tail -1 build/test_mutate.log
 echo "== 2/17 core has no undefined symbols (no libm, no libc calls)"
-for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring easel_matrix easel_glide easel_arp easel_clock easel_preset; do
+for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring easel_matrix easel_glide easel_arp easel_clock easel_preset easel_mutate; do
   $CC -std=c99 -O2 -c core/$f.c -o build/$f.o
   if nm build/$f.o | grep -q " U "; then echo "FAIL: $f.o needs: $(nm build/$f.o | grep ' U ')"; exit 1; fi
 done
@@ -66,7 +69,7 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_rvb_gen easel_osc2 easel_osc2_demo easel_env easel_env_demo easel_matrix easel_mx_demo_multi
          easel_mx_demo_organic easel_mx_demo_seqgen easel_mx_demo_drone easel_perf easel_pf_demo_press easel_pf_demo_porta
          easel_pf_demo_seqcont easel_pf_demo_arp easel_ui easel_ui_env easel_ui_pulse easel_ui_seq easel_ui_patch easel_ui_home
-         easel_presets easel_presets_audio"
+         easel_presets easel_presets_audio easel_experiment easel_experiment_audio"
 for t in $SCRIPTS; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log
@@ -245,7 +248,7 @@ python3 tools/analyse_lpg.py $H/arp_silent.wav peak=0:0             # everything
 for w in demo_pf_press demo_pf_porta demo_pf_seqcont demo_pf_arp; do
   python3 tools/analyse_mix.py $H/$w.wav peak=:-6 full=0:0 lr=1:1
 done
-echo "== 16/17 presets: loads while the drone sounds (analyse_lpg click on a sine, analyse_step across new timbres)"
+echo "== 16/17 presets and EXPERIMENT: loads, mutations, recalls while sounding; FREEZE (analyse_lpg, _step, _rnd, _mod)"
 python3 tools/analyse_lpg.py $H/pr_load_rvb.wav f0=220 click=0:1.1          # INIT -> TEST REVERB: glided, as a knob
 python3 tools/analyse_step.py $H/pr_load_drone.wav at=400,801,1202,1603,2004 ratio=:1.15   # 5 loads: no step of their own
 python3 tools/analyse_mix.py $H/pr_load_drone.wav full=0:0 lr=1:1
@@ -260,6 +263,14 @@ torn() {   # torn SIM: a SAVE cut by a power loss half way (the store's copy B t
   echo "a save cut half way (no header / a torn payload): the save before, whole: checks ok: $(cat build/torn1.log build/torn2.log | grep -c '  ok')"
 }
 torn app/build/host/easelproto_host app/build/host
+python3 tools/analyse_rnd.py $H/ex_freeze.wav pitch 220 12 plateaus=10: match=1:1        # free, frozen, free: the values
+python3 tools/analyse_rnd.py $H/ex_freeze_held.wav pitch 220 12 plateaus=1:1 match=1:1   # consecutive; frozen: one held
+python3 tools/analyse_step.py $H/ex_mutate.wav at=800,1601,2402,3203 ratio=:1.15        # mutations at 30 30 70 100 %
+python3 tools/analyse_step.py $H/ex_mutate.wav at=4004 ratio=:1.5 span_ms=20:           # RECALL from 100 %: a 130 ms
+python3 tools/analyse_mix.py $H/ex_mutate.wav peak=:-6 full=0:0 lr=1:1                  # morph through brighter sounds,
+python3 tools/analyse_step.py $H/ex_recall.wav at=600,1801 ratio=:1.15                  # spread (not a click's sample)
+python3 tools/analyse_mod.py $H/ex_recall_after.wav 220                                  # recalled: the sine, exactly
+python3 tools/analyse_wav.py $H/ex_recall_after.wav 220
 echo "== 17/17 AddressSanitizer + UndefinedBehaviorSanitizer: the core tests and every scripted run (tools/cc_san.sh)"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
 san() {   # san TEST SOURCES...: the core test under the sanitizers
@@ -280,6 +291,7 @@ san test_env core/easel_env.c core/easel_vactrol.c core/easel_lpg.c core/easel_p
 san test_matrix core/easel_matrix.c core/easel_cx.c core/easel_wave.c core/easel_pulser.c
 san test_perf core/easel_glide.c core/easel_arp.c core/easel_clock.c core/easel_matrix.c
 san test_preset core/easel_preset.c
+san test_mutate core/easel_mutate.c
 echo "core tests: ok"
 chmod +x tools/cc_san.sh                                            # (an editor may drop the bit)
 cp app/build/host/easelproto_host build/easelproto_host.plain      # the plain simulator stays where it was

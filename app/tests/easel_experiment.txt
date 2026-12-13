@@ -1,0 +1,234 @@
+# EASEL EXPERIMENT (HOME's fifth page, 17: ALGO -1 from PERFORMANCE): K1 SNAPSHOT (up: take, down: recall), K2 AMOUNT
+# 0..100 %, K3 MUTATE (up), K4 FREEZE (up ON, down OFF). ex_have: a snapshot there; ex_same: the sound now is it
+# (every parameter's base, the matrix, the stages, the macros, the wave); ex_count: mutations since it; ex_last: the
+# last one's changes; ex_takes / ex_recalls; frozen. pvalN: parameter N as the engine has it (1 PM, 2 FOLD, 8 PITCH
+# MOD, 11 ATTACK, 13 DECAY, 16 / 17 LEVEL 1 / 2, 25 RND PITCH, 30 SEQ PITCH, 37 REVERB, 41..47 PORTA .. DIV).
+# store_writes / pr_writes: no flash written (no SAVE here). mut_seed N: MUTATE's generator from N. Screenshots ui_ex_*.
+wait 600
+expect page 13
+spin ALGO -1
+wait 100
+expect page 17
+expect ex_have 0
+expect ex_amount 30
+expect frozen 0
+expect store_writes 0
+shot ui_ex_empty.png
+
+# 1. nothing to come back to: MUTATE's first turn only warns (nothing changed)
+spin K3 1
+wait 100
+expect ex_count 0
+expect pr_mod 0
+shot ui_ex_warn.png
+wait 2600
+
+# 2. a preset with cords (FACTORY 6, TEST MATRIX), its snapshot: = NOW
+spin ALGO -3
+wait 30
+expect page 14
+spin K1 1
+spin K2 5
+wait 300
+expect pr_kind 1
+expect pr_num 6
+expect mx_used 2
+spin ALGO 3
+wait 30
+expect page 17
+spin K1 1
+wait 100
+expect ex_have 1
+expect ex_same 1
+expect ex_takes 1
+shot ui_ex_snap.png
+
+# 3. three mutations at 30 %: the sound changes (EDITED), the preset in use the same one; the tuning, the MIDI and
+#    performance set-up and the levels untouched; no cord to PITCH
+mut_seed 7
+spin K3 1
+wait 300
+spin K3 1
+wait 300
+spin K3 1
+wait 300
+expect ex_count 3
+expect ex_same 0
+expect pr_mod 1
+expect pr_kind 1
+expect pr_num 6
+expect pval8 0
+expect pval25 0
+expect pval30 0
+expect pval16 100
+expect pval17 0
+expect pval41 0
+expect pval42 7
+expect pval43 0
+expect pval44 0
+expect pval45 0
+expect pval46 0
+expect pval47 3
+shot ui_ex_mutated.png
+
+# 4. RECALL: the first turn asks, the second brings the snapshot back, exactly (the preset not edited any more)
+spin K1 -1
+wait 100
+expect ex_recalls 0
+expect ex_same 0
+shot ui_ex_recall_ask.png
+spin K1 -1
+wait 300
+expect ex_recalls 1
+expect ex_same 1
+expect pr_mod 0
+expect ex_count 0
+expect mx_used 2
+
+# 5. again and again: a deep mutation, recalled; a recall when the sound is the snapshot does nothing
+spin K2 70
+wait 30
+expect ex_amount 100
+spin K3 1
+wait 300
+expect ex_same 0
+spin K1 -1
+spin K1 -1
+wait 300
+expect ex_same 1
+expect ex_recalls 2
+spin K1 -1
+wait 100
+expect ex_recalls 2
+expect pr_mod 0
+
+# 6. the snapshot replaced only by a second turn
+spin K2 -50
+spin K3 1
+wait 300
+spin K1 1
+wait 100
+expect ex_takes 1
+expect ex_same 0
+spin K1 1
+wait 100
+expect ex_takes 2
+expect ex_same 1
+
+# 7. reproducible: the same sound, the same seed, the same amount: the same variation (M1 as the snapshot; the preset
+#    loaded again (EDITED: the first turn warns, then 5, then 6); the same mutation: equal to it)
+spin ALGO -3
+wait 30
+spin K2 -1
+wait 100
+spin K2 -1
+wait 300
+spin K2 1
+wait 300
+expect pr_num 6
+expect pr_mod 0
+spin ALGO 3
+wait 30
+mut_seed 42
+spin K3 1
+wait 300
+spin K1 1
+spin K1 1
+wait 100
+expect ex_takes 3
+spin ALGO -3
+wait 30
+spin K2 -1
+wait 100
+spin K2 -1
+wait 300
+spin K2 1
+wait 300
+expect pr_mod 0
+spin ALGO 3
+wait 30
+expect ex_same 0
+mut_seed 42
+spin K3 1
+wait 300
+expect ex_same 1
+expect ex_last >0
+
+# 8. limits: AMOUNT stops at 0 and 100; at 0 nothing changes; twenty at 100: every value in its range and its safe
+#    range (PM <= 60, ATTACK <= 19, DECAY <= 23, REVERB <= 70), the tuning and the levels kept, the matrix in range
+spin K2 -300
+wait 30
+expect ex_amount 0
+spin K1 1
+spin K1 1
+wait 100
+spin K3 1
+wait 300
+expect ex_last 0
+expect ex_same 1
+spin K2 300
+wait 30
+expect ex_amount 100
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+spin K3 1
+wait 400
+expect ex_count 21
+expect pval1 <61
+expect pval11 <20
+expect pval13 <24
+expect pval37 <71
+expect pval8 0
+expect pval25 0
+expect pval30 0
+expect pval16 100
+expect pval17 0
+expect pval42 7
+expect pval47 3
+shot ui_ex_deep.png
+spin K1 -1
+spin K1 -1
+wait 300
+expect ex_same 1
+
+# 9. FREEZE: on (its lamp; HOME's RANDOM cell: FROZEN), off
+spin K4 1
+wait 100
+expect frozen 1
+shot ui_ex_freeze.png
+spin ALGO 1
+wait 200
+expect page 13
+shot ui_home_frozen.png
+spin ALGO -1
+spin K4 -1
+wait 100
+expect frozen 0
+
+# 10. none of it wrote the flash; a power-off forgets it (RAM only)
+expect store_writes 0
+expect pr_writes 0
+reboot
+wait 600
+expect ex_have 0
+expect frozen 0
+expect store_writes 0
+expect kdrop 0
+expect ev_dropped 0
