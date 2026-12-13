@@ -249,7 +249,8 @@ static void src_fill(int32_t src, float *drive, uint32_t a, uint32_t b)   /* an 
  * as they were: the matrix never writes a knob. The PATCH page (the SELECT encoder: turned, it opens the page, then
  * picks the slot) edits one cord: K1 its source, K2 its destination, K3 its depth (-100..+100 %), K4 EMPTY / OFF / ON
  * (EMPTY deletes it; turning K1..K3 on an empty slot creates it, ON, depth 0). Not saved. The main loop writes the
- * pat_* table, the audio interrupt brings the matrix in line with it at each block (each field a single store). */
+ * pat_* table, the audio interrupt brings the matrix in line with it at each block (each field a single store). The
+ * screen draws the table as a patch field (pf_*, with the screens). */
 static easel_mx_t mx;
 enum { PAT_EMPTY, PAT_OFF, PAT_ON, PAT_STATES };
 static const char *const PAT_STATE_NAME[PAT_STATES] = {"EMPTY", "OFF", "ON"};
@@ -272,6 +273,18 @@ static void mx_sync(void)                /* audio interrupt: the matrix follows 
             easel_mx_set(&mx, k, (easel_mx_src_t)s, (easel_mx_dst_t)d, (float)p * 0.01f, st == PAT_ON);
         pat_had_src[k] = s; pat_had_dst[k] = d; pat_had_depth[k] = p; pat_had_state[k] = st;
     }
+}
+/* main loop: slot s's pair is held by a lower slot (it adds nothing): the matrix's rule (easel_matrix.c mx_dups) on
+ * the table, so what is shown follows the table at once, not the interrupt's copy of it a block later */
+static int pat_is_dup(const volatile int8_t *src, const volatile int8_t *dst, const volatile uint8_t *st, int32_t s)
+{
+    int32_t j;
+    if (st[s] == PAT_EMPTY)
+        return 0;
+    for (j = 0; j < s; j++)
+        if (st[j] != PAT_EMPTY && src[j] == src[s] && dst[j] == dst[s])
+            return 1;
+    return 0;
 }
 static int32_t env_ms(int32_t i) { return TIME_MS[clamp(i, 0, TIME_N - 1)]; }
 static int32_t sus_ms(int32_t i) { return i > 0 ? TIME_MS[clamp(i - 1, 0, TIME_N - 1)] : 0; }
@@ -511,12 +524,13 @@ typedef struct {
     uint32_t ssteps, spulses, s_adv_age, s_pls_age;   /* advances, pulses ever; blocks since the last of each */
     float rdry, rwet;                         /* the spring reverb: its input and what it adds (peak meters, full = 1) */
     uint8_t ractive;                          /* the springs running (amount or its ramp above 0) */
+    float mxo[EASEL_MX_DST_COUNT];            /* the matrix: each destination's sum now, -1..1 of its full scale */
     uint8_t valid;                            /* VIS_*: the parts published since the screen came (the rest is old) */
 } vis_t;
 /* what the screen shown needs (main loop -> interrupt): each part of the work only for its own screen, and started
  * afresh when its screen comes back (the meters from silence, the pulser's past empty, the ages unknown): nothing seen
  * on the screen happened while it was not looked at */
-enum { VIS_ENV = 1u, VIS_LPG = 2u, VIS_PULSE = 4u, VIS_RND = 8u, VIS_SEQ = 16u, VIS_RVB = 32u };
+enum { VIS_ENV = 1u, VIS_LPG = 2u, VIS_PULSE = 4u, VIS_RND = 8u, VIS_SEQ = 16u, VIS_RVB = 32u, VIS_MX = 64u };
 static volatile uint8_t vis_on;               /* VIS_*: the screen shown (0: none of these) */
 static uint8_t vis_was;                       /* interrupt only: vis_on at the last block */
 static volatile uint32_t vis_work, ph_work;   /* blocks that did snapshot work / ring work since the screen changed */
@@ -699,6 +713,9 @@ static void vis_commit(uint32_t n)
         vis_pub.rwet = vis_rwet;
         vis_pub.ractive = spring.active;
     }
+    if (on & VIS_MX)                          /* MODULATION PATCH: what each destination gets now (8 floats) */
+        for (i = 0; i < EASEL_MX_DST_COUNT; i++)
+            vis_pub.mxo[i] = mx.out[i];
     SC_FENCE();
     vis_seq++;
 }
@@ -1226,6 +1243,10 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
     if (page == PAGE_PATCH) {                /* the cord in the slot picked: SOURCE, DEST, DEPTH, STATE */
         int32_t s = pat_sel;
         b[0] = 0;
+        if (k != (uint32_t)EN_K4 && pat_state[s] == PAT_EMPTY) {   /* no cord: nothing to name (K1..K3 make one) */
+            text_cat(b, "--");
+            return;
+        }
         switch (k - (uint32_t)EN_K1) {
         case 0:  text_cat(b, easel_mx_src_info((uint32_t)pat_src[s])->name); break;
         case 1:  text_cat(b, easel_mx_dst_info((uint32_t)pat_dst[s])->name); break;
@@ -1237,7 +1258,7 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
             break;
         default:
             text_cat(b, PAT_STATE_NAME[pat_state[s]]);
-            if (pat_state[s] != PAT_EMPTY && mx.dup[s])   /* the pair is an earlier slot's: this one adds nothing */
+            if (pat_is_dup(pat_src, pat_dst, pat_state, s))   /* the pair is an earlier slot's: this one adds nothing */
                 text_cat(b, " DUP");
             break;
         }
@@ -1859,6 +1880,8 @@ static struct {
     char foot[40];                           /* what the panels' footer shows */
     uint32_t sc_last_dec;                    /* the last picture's samples per point, its period (x 100) and trigger */
     int32_t sc_last_per100, sc_last_k0_100;
+    int8_t pf_lamp[EASEL_MX_DST_COUNT];      /* PATCH: each destination's lamp as drawn, when the field was last drawn */
+    uint32_t pf_at, lamp_at, n_pf, n_lamp, pf_px;   /* whole, lamps; how often each; their pixels */
 } scr;
 
 static int text_same(const char *a, const char *b)   /* (the FM-1's libc has no strcmp) */
@@ -3033,18 +3056,299 @@ static void rvb_box(uint32_t now, int all)
     scr.n_box++;
 }
 
+/* MODULATION PATCH: the virtual patch field. The matrix's sixteen cords as the PATCH page holds them (pat_*: the table
+ * the audio interrupt brings the matrix in line with at each block), from the nine sources' jacks (left) to the eight
+ * destinations' (right). Nine names need nine rows that can be read: here the band and the display are one field,
+ * 220 x 86 (rows 32..117); the module's name goes to the footer. Every cord a straight 1-pixel line, quiet: its
+ * polarity's colour (red +, blue -) as strong as its depth (0 % faint, 100 % full); switched off, or a duplicate (its
+ * pair held by a lower slot: it adds nothing), dashed grey. The cord in the slot ALGO picks over them all as a cable: a
+ * black sheath, its polarity's core (dashed, a light core, when it is off or a duplicate), its jacks ringed in its
+ * colour, its two names in black, a tag at its middle: its depth, OFF or DUP. An empty slot: EMPTY in the middle. A
+ * jack with a cord in it shows the plug; a destination's face is a lamp: what the matrix sends it now (the engine's
+ * snapshot, VIS_MX), red +, blue -, in 8 steps a side. The footer: the slot picked and the sixteen in a row (filled: on,
+ * its polarity's colour; outlined: off or duplicate; faint: empty; the one picked framed). Read only: K1 SOURCE, K2
+ * DEST, K3 DEPTH, K4 EMPTY / OFF / ON edit the cord below, as before.
+ * Cost: the table copied once a frame (pf_take; the field, the footer and the knobs drawn from what the main loop holds
+ * in that frame); the field whole only when the table or the slot changes (25 a second at most); otherwise only a
+ * lamp that moved a step, its 11 x 11 pixels (the same drawing, clipped to them: the same pixels as a whole redraw). */
+#define PF_X 10                               /* the field on the screen, and its size */
+#define PF_Y 32
+#define PF_W 220
+#define PF_H 86
+#define PF_SJ 67                              /* the sources' jacks (column of their centres), names right-aligned to */
+#define PF_SN 57
+#define PF_DJ 153                             /* the destinations' jacks, names from */
+#define PF_DN 162
+#define PF_LAMP 8                             /* a lamp's steps a side */
+#define PF_LB 5                               /* a lamp's box: its jack's centre +- 5 */
+#define C_NEG RGB(0x2F, 0x6E, 0xBA)           /* a negative cord (the silkscreen's blue is lost in a black sheath) */
+typedef struct {
+    int8_t src[EASEL_MX_SLOTS], dst[EASEL_MX_SLOTS], depth[EASEL_MX_SLOTS];
+    uint8_t state[EASEL_MX_SLOTS], dup[EASEL_MX_SLOTS];
+    int32_t sel;
+} pf_t;
+static int32_t pf_ox;                         /* the field's column at the canvas's left (0, or a lamp's box) */
+
+static int32_t pf_sy(int32_t s) { return 6 + 9 * s; }       /* a source's row (its jack's centre), in the field */
+static int32_t pf_dy(int32_t d) { return 7 + 10 * d; }      /* a destination's */
+static int pf_live(const pf_t *p, int32_t i) { return p->state[i] == PAT_ON && !p->dup[i]; }   /* it adds */
+static uint16_t pf_pol(int32_t depth) { return depth > 0 ? C_RED : depth < 0 ? C_NEG : C_BLK; }
+
+static void pf_take(pf_t *p)                  /* the table, once, for the frame */
+{
+    int32_t i;
+    p->sel = clamp(pat_sel, 0, (int32_t)EASEL_MX_SLOTS - 1);
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
+        p->src[i] = (int8_t)clamp(pat_src[i], 0, EASEL_MX_SRC_COUNT - 1);
+        p->dst[i] = (int8_t)clamp(pat_dst[i], 0, EASEL_MX_DST_COUNT - 1);
+        p->depth[i] = pat_depth[i];
+        p->state[i] = pat_state[i] < PAT_STATES ? pat_state[i] : PAT_EMPTY;
+    }
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++)
+        p->dup[i] = (uint8_t)pat_is_dup(p->src, p->dst, p->state, i);
+}
+
+static void pf_depth_text(int32_t d, char *b)   /* +50%, -25%, 0% */
+{
+    b[0] = 0;
+    if (d > 0)
+        text_cat(b, "+");
+    int_text(d, b + (d > 0));
+    text_cat(b, "%");
+}
+
+static uint16_t rgb_mix(uint16_t a, uint16_t b, int32_t t)   /* a .. b, t / 256 */
+{
+    uint32_t u = (uint32_t)clamp(t, 0, 256), r, g, bl;
+    r = ((uint32_t)(a >> 11) * (256u - u) + (uint32_t)(b >> 11) * u) >> 8;
+    g = ((uint32_t)((a >> 5) & 63u) * (256u - u) + (uint32_t)((b >> 5) & 63u) * u) >> 8;
+    bl = ((uint32_t)(a & 31u) * (256u - u) + (uint32_t)(b & 31u) * u) >> 8;
+    return (uint16_t)(r << 11 | g << 5 | bl);
+}
+
+static void pf_col(int32_t x, float t, float b, uint16_t c, int32_t a)   /* trace_column's span, at a / 256 */
+{
+    int32_t r, r1 = (int32_t)b + 1;
+    for (r = (int32_t)t; r <= r1; r++) {
+        float cov = 1.0f + (b < (float)r ? b : (float)r) - (t > (float)r ? t : (float)r);
+        if (cov > 0.0f)
+            cv_mix(x - pf_ox, r, c, cov >= 1.0f ? a : (int32_t)(cov * (float)a));
+    }
+}
+
+static void pf_cord(int32_t s, int32_t d, float wpx, uint16_t c, int32_t a, int dashed)
+{                                             /* a straight cord wpx wide (x-major: 86 across, 72 down at most) */
+    int32_t x, xa = pf_ox > PF_SJ ? pf_ox : PF_SJ, xb = pf_ox + (int32_t)cv_w - 1;
+    float y0 = (float)pf_sy(s), m = ((float)pf_dy(d) - y0) / (float)(PF_DJ - PF_SJ);
+    float h = 0.5f * (wpx * fm_sqrtf(1.0f + m * m) - 1.0f);   /* a column's span beyond its one pixel, each side */
+    if (xb > PF_DJ)
+        xb = PF_DJ;
+    for (x = xa; x <= xb; x++) {              /* (only the columns on the canvas: a lamp's box draws 11 of them) */
+        float y = y0 + m * (float)(x - PF_SJ);
+        if (!dashed || !(((x - PF_SJ) / 4) & 1))
+            pf_col(x, y - h, y + h, c, a);
+    }
+}
+
+static void pf_jack(int32_t cx, int32_t cy, int halo, uint16_t hc, uint16_t face, int plug)
+{
+    cx -= pf_ox;
+    if (halo)                                 /* the picked cord's ends: a ring in its colour */
+        cv_disk(cx, cy, 100, hc);
+    cv_disk(cx, cy, 49, C_BLK);               /* the jack's nut, its face, the hole or the plug in it */
+    cv_disk(cx, cy, 25, face);
+    cv_disk(cx, cy, plug ? 9 : 2, C_BLK);       /* (a plug: 3 x 3; the hole: a pixel) */
+}
+
+static void pf_render(int32_t ox, int32_t oy, int32_t w, int32_t h, const pf_t *p, const int8_t *lamp)
+{                                             /* the field's pixels ox..ox+w-1, oy..oy+h-1 onto the canvas */
+    int32_t i, pass, sel = p->sel, has = p->state[sel] != PAT_EMPTY;
+    int32_t ss = p->src[sel], sd = p->dst[sel];
+    uint8_t s_in[EASEL_MX_SRC_COUNT], d_in[EASEL_MX_DST_COUNT];
+    uint16_t core = pf_live(p, sel) ? (p->depth[sel] ? pf_pol(p->depth[sel]) : O_TICK) : O_LIGHT;
+    uint16_t ring = pf_live(p, sel) ? (p->depth[sel] ? pf_pol(p->depth[sel]) : C_BLK) : O_TICK;
+    cv_begin((uint32_t)w, (uint32_t)h, C_ALU);
+    cv_oy = -oy;
+    pf_ox = ox;
+    for (i = 0; i < (int32_t)EASEL_MX_SRC_COUNT; i++)
+        s_in[i] = 0;
+    for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++)
+        d_in[i] = 0;
+    for (pass = 0; pass < 2; pass++)          /* the other cords: the silent ones under the sounding ones */
+        for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
+            int32_t dp = p->depth[i];
+            if (p->state[i] == PAT_EMPTY)
+                continue;
+            s_in[p->src[i]] = d_in[p->dst[i]] = 1;
+            if (i == sel || pf_live(p, i) != pass)
+                continue;
+            if (pass)
+                pf_cord(p->src[i], p->dst[i], 1.0f, pf_pol(dp), 72 + (dp < 0 ? -dp : dp) * 184 / 100, 0);
+            else
+                pf_cord(p->src[i], p->dst[i], 1.0f, C_BLK, 96, 1);
+        }
+    if (has) {                                /* the one picked: a cable over them */
+        pf_cord(ss, sd, 4.0f, C_BLK, 256, !pf_live(p, sel));
+        pf_cord(ss, sd, 2.0f, core, 256, !pf_live(p, sel));
+    }
+    for (i = 0; i < (int32_t)EASEL_MX_SRC_COUNT; i++)   /* the jacks over the cords' ends */
+        pf_jack(PF_SJ, pf_sy(i), has && i == ss, ring, C_KEY, s_in[i]);
+    for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++) {
+        int32_t l = lamp[i] < 0 ? -lamp[i] : lamp[i];
+        uint16_t face = l ? rgb_mix(C_KEY, lamp[i] > 0 ? C_RED : C_NEG, 64 + l * 192 / PF_LAMP) : C_KEY;
+        pf_jack(PF_DJ, pf_dy(i), has && i == sd, ring, face, d_in[i]);
+    }
+    if (ox < PF_SN + 1)                       /* the names (not in a lamp's box) */
+        for (i = 0; i < (int32_t)EASEL_MX_SRC_COUNT; i++) {
+            const felucca_font_t *f = has && i == ss ? &ES_B10 : &ES_R10;
+            text_at(PF_SN - pf_ox, pf_sy(i) - cap_h(f) / 2, f, easel_mx_src_info((uint32_t)i)->name,
+                    has && i == ss ? C_BLK : C_BLUE, 2);
+        }
+    if (ox + w > PF_DN)
+        for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++) {
+            const felucca_font_t *f = has && i == sd ? &ES_B10 : &ES_R10;
+            text_at(PF_DN - pf_ox, pf_dy(i) - cap_h(f) / 2, f, easel_mx_dst_info((uint32_t)i)->name,
+                    has && i == sd ? C_BLK : C_BLUE, 0);
+        }
+    {                                         /* the tag: the picked cord's depth (OFF, DUP), or EMPTY */
+        char t[24], n[12];
+        int32_t cx = (PF_SJ + PF_DJ) / 2, cy = has ? (pf_sy(ss) + pf_dy(sd)) / 2 : PF_H / 2, tw, th = cap_h(&ES_B10) + 6;
+        if (!has) {
+            text_set(t, "SLOT ");
+            int_text(sel + 1, n);
+            text_cat(t, n);
+            text_cat(t, " EMPTY");
+        } else if (p->dup[sel])
+            text_set(t, "DUP");
+        else if (p->state[sel] == PAT_OFF)
+            text_set(t, "OFF");
+        else
+            pf_depth_text(p->depth[sel], t);
+        tw = text_w(&ES_B10, t) + 8;
+        cv_rect(cx - tw / 2 - pf_ox, cy - th / 2, tw, th, has ? C_BLK : C_BLUE);
+        cv_rect(cx - tw / 2 + 1 - pf_ox, cy - th / 2 + 1, tw - 2, th - 2, has ? O_LIGHT : C_ALU);
+        text_at(cx - pf_ox, cy - th / 2 + 3, &ES_B10, t, has ? C_BLK : C_BLUE, 1);
+    }
+    cv_rect(-pf_ox, 0, PF_W, 1, C_BLUE);      /* the frame */
+    cv_rect(-pf_ox, PF_H - 1, PF_W, 1, C_BLUE);
+    cv_rect(-pf_ox, 0, 1, PF_H, C_BLUE);
+    cv_rect(PF_W - 1 - pf_ox, 0, 1, PF_H, C_BLUE);
+    cv_oy = 0;
+    pf_ox = 0;
+}
+
+static void pf_static(void)                   /* a new page: the names over the knobs, the margins */
+{
+    pnl_labels_draw();
+    lcd_fill(0, PF_Y, PF_X, 120 - PF_Y, C_ALU);
+    lcd_fill(PF_X + PF_W, PF_Y, 240 - PF_X - PF_W, 120 - PF_Y, C_ALU);
+    lcd_fill(PF_X, PF_Y + PF_H, PF_W, 120 - PF_Y - PF_H, C_ALU);
+    lcd_fill(0, O_COL_Y, O_COL_X, O_COL_H, C_ALU);
+    lcd_fill(O_COL_X + 4 * O_COL_W, O_COL_Y, 240 - O_COL_X - 4 * O_COL_W, O_COL_H, C_ALU);
+    scr.px += 2u * 10u * 88u + 220u * 2u + 2u * 8u * O_COL_H;
+}
+
+static void pf_footer(const pf_t *p, int all) /* rows 229..239: the module, the slot; the sixteen slots */
+{
+    char t[24], n[12], sig[40];
+    int32_t i;
+    text_set(t, "PATCH SLOT ");
+    int_text(p->sel + 1, n);
+    text_cat(t, n);
+    text_set(sig, "PF");                      /* its signature: each slot's look, the one picked */
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
+        char c[2] = {'e', 0};
+        if (p->state[i] != PAT_EMPTY)
+            c[0] = (char)(!pf_live(p, i) ? 'o' : p->depth[i] > 0 ? '+' : p->depth[i] < 0 ? '-' : '0');
+        text_cat(sig, c);
+    }
+    text_cat(sig, n);
+    if (!all && text_same(sig, scr.foot))
+        return;
+    text_set(scr.foot, sig);
+    cv_begin(240, 11, C_ALU);
+    cv_rect(10, 0, 220, 1, C_BLUE);
+    text_at(10, 10 - cap_h(&ES_B10), &ES_B10, t, C_BLUE, 0);
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
+        int32_t x = 230 - 8 * (int32_t)EASEL_MX_SLOTS + 2 + 8 * i;
+        if (i == p->sel) {                    /* the slot picked: framed */
+            cv_rect(x - 2, 1, 10, 10, C_BLK);
+            cv_rect(x - 1, 2, 8, 8, C_ALU);
+        }
+        if (p->state[i] == PAT_EMPTY) {       /* empty: faint; off / duplicate: outlined; on: filled */
+            cv_rect(x, 3, 6, 6, O_TICK);
+            cv_rect(x + 1, 4, 4, 4, C_ALU);
+        } else if (!pf_live(p, i)) {
+            cv_rect(x, 3, 6, 6, C_BLK);
+            cv_rect(x + 1, 4, 4, 4, O_LIGHT);
+        } else
+            cv_rect(x, 3, 6, 6, pf_pol(p->depth[i]));
+    }
+    ui_blit(0, O_FOOT_Y);
+}
+
+static void pf_box(uint32_t now, int all)
+{
+    pf_t p;
+    vis_t v;
+    int8_t lamp[EASEL_MX_DST_COUNT];
+    uint32_t h = 2166136261u;
+    int32_t i, moved = 0;
+    pf_take(&p);
+    vis_take(&v);
+    for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++) {   /* the lamps: the snapshot's sums, in steps (none yet: dark) */
+        float x = (v.valid & VIS_MX) ? fm_clampf(v.mxo[i], -1.0f, 1.0f) * (float)PF_LAMP : 0.0f;
+        lamp[i] = (int8_t)(x < 0.0f ? x - 0.5f : x + 0.5f);
+    }
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++)
+        h = sig_mix(h, p.state[i] == PAT_EMPTY ? -1 : p.src[i] | p.dst[i] << 4 | (p.depth[i] + 128) << 8 | p.state[i] << 16);
+    h = sig_mix(h, p.sel);
+    if (all || h != scr.box) {                /* the table or the slot changed: the field whole */
+        if (!all && now - scr.pf_at < SCOPE_MS)
+            return;                           /* (soon: no lamp meanwhile, it would show the table ahead of the rest) */
+        scr.box = h;
+        scr.pf_at = scr.lamp_at = now;
+        pf_footer(&p, all);                   /* (the footer with the field: they show one table) */
+        pf_render(0, 0, PF_W, PF_H, &p, lamp);
+        ui_blit(PF_X, PF_Y);
+        for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++)
+            scr.pf_lamp[i] = lamp[i];
+        scr.pf_px += PF_W * PF_H;
+        scr.n_pf++;
+        scr.n_box++;
+        return;
+    }
+    if (now - scr.lamp_at < SCOPE_MS)
+        return;
+    for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++) {   /* a lamp that moved: its box alone */
+        if (lamp[i] == scr.pf_lamp[i])
+            continue;
+        pf_render(PF_DJ - PF_LB, pf_dy(i) - PF_LB, 2 * PF_LB + 1, 2 * PF_LB + 1, &p, lamp);
+        ui_blit(PF_X + PF_DJ - PF_LB, PF_Y + (uint32_t)pf_dy(i) - PF_LB);
+        scr.pf_lamp[i] = lamp[i];
+        scr.pf_px += (2 * PF_LB + 1) * (2 * PF_LB + 1);
+        scr.n_lamp++;
+        moved = 1;
+    }
+    if (moved)
+        scr.lamp_at = now;
+}
+
 static void screen(uint32_t now)
 {
     int all = scr.page != page;
     uint32_t m = module_of(page);
-    int panel = m == M_OSC || m == M_ENV || m == M_MIX || m == M_PULSE || m == M_SEQ || m == M_RVB;   /* definitive */
-    char t[80];
+    int panel = m == M_OSC || m == M_ENV || m == M_MIX || m == M_PULSE || m == M_SEQ || m == M_RVB || m == M_PATCH;
+    char t[80];                               /* (panel: the definitive screens) */
     vis_on = m == M_ENV ? VIS_ENV : m == M_MIX ? VIS_LPG : m == M_PULSE ? (page == PAGE_PULSE ? VIS_PULSE : VIS_RND)
-           : m == M_SEQ ? VIS_SEQ : m == M_RVB ? VIS_RVB : 0u;   /* the engine's snapshot: only what is shown */
+           : m == M_SEQ ? VIS_SEQ : m == M_RVB ? VIS_RVB : m == M_PATCH ? VIS_MX : 0u;   /* the engine's snapshot: only
+                                                                                          * what is shown */
     if (all) {                                /* a new page: every region */
         scr.page = page;
         scr.n_full++;
-        if (panel)
+        if (m == M_PATCH)
+            pf_static();
+        else if (panel)
             pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : m == M_MIX ?
                        "DUAL LOW PASS GATE" : m == M_SEQ ? "FIVE STAGE SEQUENCER" : m == M_RVB ? "SPRING REVERB" :
                        page == PAGE_PULSE ? "PULSER" : "SOURCE OF UNCERTAINTY",
@@ -3060,9 +3364,12 @@ static void screen(uint32_t now)
             header_draw();
     }
     if (panel) {
-        pnl_footer(all);
+        if (m != M_PATCH)
+            pnl_footer(all);
         pnl_sliders(all);
-        if (m == M_OSC)
+        if (m == M_PATCH)
+            pf_box(now, all);
+        else if (m == M_OSC)
             scope(now, all);
         else if (m == M_ENV)
             env_box(now, all);
@@ -3353,6 +3660,18 @@ int app_expect(const char *what, int *got)
         *got = (int)scr.n_tabs;
     else if (!strcmp(what, "ui_box"))        /* ENV / LPG displays drawn */
         *got = (int)scr.n_box;
+    else if (!strcmp(what, "pf_full"))       /* PATCH: the field drawn whole; a lamp's box alone; their pixels / 100 */
+        *got = (int)scr.n_pf;
+    else if (!strcmp(what, "pf_lamps"))
+        *got = (int)scr.n_lamp;
+    else if (!strcmp(what, "pf_px100"))
+        *got = (int)(scr.pf_px / 100u);
+    else if (!strcmp(what, "pf_ago"))        /* ms since the field was last drawn whole */
+        *got = (int)(plat_ms() - scr.pf_at);
+    else if (!strncmp(what, "pf_lamp", 7) && what[7] >= '0' && what[7] <= '7' && !what[8])   /* pf_lamp0..7: as drawn */
+        *got = scr.pf_lamp[what[7] - '0'];
+    else if (!strcmp(what, "pf_dup"))        /* the slot picked is a duplicate (the table's rule, as shown) */
+        *got = pat_is_dup(pat_src, pat_dst, pat_state, pat_sel);
     else if (!strcmp(what, "env_px"))        /* where the ENV display puts the envelope now (-1 idle) */
     {
         vis_t v;

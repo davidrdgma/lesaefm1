@@ -1,0 +1,153 @@
+# EASEL UI: the MODULATION PATCH screen, the virtual patch field (SELECT: the last module; ALGO: the slot 1..16;
+# K1 SOURCE, K2 DEST, K3 DEPTH -100..+100 %, K4 EMPTY / OFF / ON, as before). The field from the PATCH page's table,
+# the destinations' lamps from the engine's snapshot (cap_on 64): pf_lampN, -8..+8 as drawn (8 = the destination's full
+# scale). pf_full: the field drawn whole; pf_lamps: a lamp's 11 x 11 box alone; pf_ago: ms since the field was drawn
+# whole. The drone holds the envelope at 1 (SUSTAINED): ENV is a steady 1. Screenshots: ui_pf_*.
+wait 600
+press HOME
+release HOME
+spin SELECT -1
+wait 100
+expect page 10
+expect module 7
+expect cap_on 64
+expect pat_sel 1
+expect pat_state 0
+expect mx_used 0
+expect pf_full 1
+expect pf_lamp0 0
+shot ui_pf_empty.png
+
+# 1. one positive cord: slot 1 ENV -> PITCH +50 % (+12 st): its cable red, PITCH's lamp half lit, red
+tap PLAY
+wait 300
+spin K1 1
+spin K3 50
+wait 300
+expect pat_src 1
+expect pat_dst 0
+expect pat_depth 50
+expect pat_state 2
+expect mxv0 12000
+expect pitch100 44000
+expect pf_lamp0 4
+shot ui_pf_positive.png
+
+# 2. the same cord negative, -60 % (-14.4 st): the cable blue, the lamp blue
+spin K3 -110
+wait 300
+expect pat_depth -60
+expect mxv0 -14400
+expect pf_lamp0 -5
+shot ui_pf_negative.png
+
+# 3. several at once (ALGO walks the slots): 2 MODOSC -> PM +40, 3 RND1 -> TIMBRE -35, 4 PULSER -> LPG1 +70, 5 SEQ ->
+#    PERIOD +25, 6 PRESSURE -> MODFREQ -50, 7 ENV -> PITCH +20 (slot 1's pair: a duplicate, dashed, adds nothing);
+#    slot 1 back to +25 %; slot 4 picked
+spin K3 85
+spin ALGO 1
+spin K2 1
+spin K3 40
+spin ALGO 1
+spin K1 3
+spin K2 2
+spin K3 -35
+spin ALGO 1
+spin K1 2
+spin K2 5
+spin K3 70
+spin ALGO 1
+spin K1 7
+spin K2 7
+spin K3 25
+spin ALGO 1
+spin K1 8
+spin K2 4
+spin K3 -50
+spin ALGO 1
+spin K1 1
+spin K3 20
+wait 100
+expect pat_sel 7
+expect pf_dup 1
+expect mx_dup 1
+expect mx_used 7
+spin ALGO -3
+wait 300
+expect pat_sel 4
+expect pat_src 2
+expect pat_dst 5
+expect pat_depth 70
+expect pf_dup 0
+expect mxv0 6000
+expect pf_lamp0 2
+shot ui_pf_multi.png
+
+# 4. the field still, the lamps moving: the modulator FREE (5.1 Hz) through slot 2 into PM. Only the PM lamp's box is
+#    drawn, the field never whole
+tap SEL
+wait 30
+expect page 8
+spin K2 1
+wait 30
+expect mod_mode 1
+spin SELECT -1
+wait 300
+expect page 10
+expect pat_sel 4
+wait 2000
+expect pf_ago >1900
+expect pf_lamps >20
+expect cap_work >300
+
+# 5. a cord switched off: slot 1 (ENV -> PITCH) OFF; slot 7 stays the duplicate (an off cord still holds its pair):
+#    PITCH gets nothing, its lamp out; the cable dashed, light, tagged OFF
+spin ALGO -3
+spin K4 -1
+wait 300
+expect pat_sel 1
+expect pat_state 1
+expect mxv0 0
+expect pf_lamp0 0
+expect pitch100 22000
+shot ui_pf_off.png
+spin K4 1
+wait 300
+expect pat_state 2
+expect mxv0 6000
+
+# 6. everything deleted (K4 to EMPTY on each), the modulator back to TRACK, the drone off, back to the main screen
+spin K4 -2
+spin ALGO 1
+spin K4 -2
+spin ALGO 1
+spin K4 -2
+spin ALGO 1
+spin K4 -2
+spin ALGO 1
+spin K4 -2
+spin ALGO 1
+spin K4 -2
+spin ALGO 1
+spin K4 -2
+wait 400
+expect pat_sel 7
+expect mx_used 0
+expect mx_busy 0
+expect pf_lamp2 0
+shot ui_pf_cleared.png
+tap SEL
+wait 30
+spin K2 -1
+wait 30
+expect mod_mode 0
+tap PLAY
+wait 30
+expect drone 0
+press HOME
+release HOME
+wait 100
+expect page 0
+expect cap_on 0
+expect kdrop 0
+expect ev_dropped 0
