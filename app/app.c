@@ -42,9 +42,10 @@ typedef struct {
     int8_t octave;                       /* -2 .. +2 */
     uint8_t wave;                        /* 0 sine, 1 triangle */
     uint8_t ble_off;                     /* Bluetooth switched off (REC held); 0, the default: on */
-    uint8_t rsv[1];
+    uint8_t va;                          /* VOLTAGE ART: VA_SCOPE (0, also what older records hold here) .. VA_OFF */
 } settings_t;
 static settings_t set;
+enum { VA_SCOPE, VA_XY, VA_RANDOM, VA_ART, VA_OFF, VA_MODES };   /* VOLTAGE ART's visualisers, then off */
 static uint8_t set_dirty;                /* changed since the last save: SAVE is lit */
 
 static const char *const WAVE_NAME[] = {"SINE", "TRIANGLE", "SAW", "PULSE"};   /* = easel_wave_t (PRESET) */
@@ -507,6 +508,78 @@ static void scope_take(const float *x, uint32_t n)   /* audio interrupt: the blo
     }
 }
 
+/* VOLTAGE ART's view of the oscillators: the same hand-off as the scope's (VA_REQ from the main loop, VA_RUN, VA_READY,
+ * the buffer the main loop's until it says VA_IDLE), a second one so the OSC screen's is left alone: VA_N points of the
+ * complex oscillator (osc_buf) and of the modulator's own signal (mod_buf, before LPG 2) side by side, one sample every
+ * va_dec (the same instants for both: XY needs pairs), and the main oscillator's phase at the start (the trigger). With
+ * it, while VOLTAGE ART is up (va_live), the Source of Uncertainty's draws as they happen: each new value set (its four
+ * values, 0..255) into a ring of VA_NODES, inside a sequence count (va_take_nodes: a whole copy or none). Copies only;
+ * nothing drawn here; nothing at all while VOLTAGE ART is not up */
+#define VA_N 512u
+#define VA_NODES 16u
+enum { VA_IDLE, VA_REQ, VA_RUN, VA_READY };
+static volatile uint8_t va_state, va_live;
+static volatile uint32_t va_dec_req = 1u;     /* main loop -> interrupt (written only in VA_IDLE): samples per point */
+static int16_t va_a[VA_N], va_b[VA_N];        /* main, modulator */
+static uint32_t va_ph0, va_inc0, va_dec;      /* the capture's start: the main phase (Q32), its increment; the grouping */
+static uint32_t va_n, va_k;                   /* interrupt only */
+static volatile uint32_t va_caps;
+static uint8_t va_node[VA_NODES][4];          /* the draws: ring, va_node_n written so far */
+static volatile uint32_t va_node_n, va_nseq;
+static uint32_t va_rlast;                     /* interrupt only: rnd.count at the last look */
+
+static void va_start(void)                    /* audio interrupt, before the block's oscillator is rendered */
+{
+    if (va_state != VA_REQ)
+        return;
+    va_ph0 = easel_cx_main_phase(&osc, &va_inc0);
+    va_dec = va_dec_req;
+    va_n = va_k = 0;
+    va_state = VA_RUN;
+}
+
+static int16_t va_q15(float f)
+{
+    f *= 32767.0f;
+    return (int16_t)(f > 32767.0f ? 32767 : f < -32767.0f ? -32767 : (int32_t)f);
+}
+
+static void va_take(const float *x, const float *m, uint32_t n)   /* audio interrupt: the block's two signals */
+{
+    uint32_t i;
+    if (va_state == VA_RUN) {
+        for (i = 0; i < n && va_n < VA_N; i++) {
+            if (!va_k) {
+                va_a[va_n] = va_q15(x[i]);
+                va_b[va_n] = va_q15(m[i]);
+                va_n++;
+            }
+            if (++va_k >= va_dec)
+                va_k = 0;
+        }
+        if (va_n >= VA_N) {
+            va_caps++;
+            SC_FENCE();
+            va_state = VA_READY;
+        }
+    }
+    if (!va_live) {
+        va_rlast = rnd.count;                 /* (the draws before VOLTAGE ART came up are not its) */
+        return;
+    }
+    if (rnd.count != va_rlast) {              /* a draw (or several) this block: the values now, as a node */
+        uint8_t *d = va_node[va_node_n % VA_NODES];
+        va_nseq++;
+        SC_FENCE();
+        for (i = 0; i < 4u; i++)
+            d[i] = (uint8_t)(fm_clampf(rnd.v[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+        va_node_n++;
+        SC_FENCE();
+        va_nseq++;
+        va_rlast = rnd.count;
+    }
+}
+
 /* --------------------------------------------------------- the panels' view of the engine --- */
 /* The ENVELOPE GENERATOR, DUAL LOW PASS GATE, PULSER and SOURCE OF UNCERTAINTY screens see the engine only through
  * this snapshot, which the audio interrupt publishes at the end of each block while one of them is shown (vis_on): the
@@ -887,6 +960,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     easel_env_set(&env, env_param_s(EP_ATTACK), env_param_s(EP_SUSTAIN), env_param_s(EP_DECAY));
     easel_env_set_mode(&env, (easel_env_mode_t)env_mode_i);
     scope_start();                           /* the OSC screen asked for a picture: it starts with this block */
+    va_start();                              /* (VOLTAGE ART's, the same way) */
     for (a = 0; a < n; a = b) {
         uint8_t src = (uint8_t)((a == 0 && kstrike ? EVB_KEYS : 0) | (easel_ev_at(&pev, a) ? EVB_PULSE : 0)
                                 | (easel_ev_at(&sev, a) ? EVB_SEQ : 0));   /* what happens at this sample */
@@ -977,6 +1051,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     if (!mx_live)                            /* idle: the grid keeps time all the same */
         easel_mx_advance(&mx, n);
     scope_take(osc_buf, n);                  /* (a copy only, while a capture runs: osc_buf is not changed) */
+    va_take(osc_buf, mod_buf, n);            /* (VOLTAGE ART: copies only, mod_buf before LPG 2) */
     blk_t += n;                              /* (the MIDI clock's time base) */
     /* each drive -> its vactrol -> its LPG, always running (a switch finds them warm) */
     easel_vactrol_run(&vac, ctl_buf, n);
@@ -1035,6 +1110,7 @@ static void settings_defaults(void)
     set.octave = 0;
     set.wave = 0;
     set.ble_off = 0;
+    set.va = VA_SCOPE;
 }
 
 static void settings_load(void)          /* the saved settings, or the defaults when there are none or they are wrong */
@@ -1042,6 +1118,8 @@ static void settings_load(void)          /* the saved settings, or the defaults 
     if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || set.magic != SET_MAGIC
         || set.octave < -2 || set.octave > 2 || set.wave >= WAVES || set.ble_off > 1u)
         settings_defaults();
+    if (set.va >= VA_MODES)                  /* (only this byte, if it alone is wrong: the rest kept) */
+        set.va = VA_SCOPE;
 }
 
 /* ---------------------------------------------------------- presets, macros --- */
@@ -1541,6 +1619,8 @@ static struct {
     int32_t turns[NE];                   /* detents since boot, per encoder */
     uint32_t turned_at[NE];              /* when each was last turned: it shows lit for a moment */
     uint8_t redraw;
+    uint32_t act_at, acts;               /* the player's hands: the last key, pressure, button or encoder, and how many
+                                          * (MIDI in is not the hands: VOLTAGE ART waits for these) */
 } ui;
 
 static void text_cat(char *d, const char *s)
@@ -1570,12 +1650,12 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 /* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
  * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
-       PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_EXPER,
+       PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_EXPER, PAGE_SETUP,
        PAGES };   /* RVB: FX; MODOSC, MODDST: SEL; PATCH: the SELECT
                                                        * encoder; PERF, CLOCK: ALGO; HOME: the HOME button, and at boot */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSER", "UNCERTAINTY", "SEQ", "STAGES", "REVERB", "MODOSC",
                                              "MODDST", "PATCH", "PERF", "CLOCK", "HOME", "PRESETS", "SAVE AS", "MACROS",
-                                             "EXPERIMENT"};
+                                             "EXPERIMENT", "SETUP"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG 1"},
                                                {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
                                                {"MODE", "PERIOD", "EXT", "ENV TRIG"},
@@ -1592,7 +1672,8 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"BANK", "NUMBER", "REVERT", "STATE"},
                                                {"TO", "CURSOR", "LETTER", "WRITE"},
                                                {"MACRO", "SLOT", "TARGET", "DEPTH"},
-                                               {"SNAPSHOT", "AMOUNT", "MUTATE", "FREEZE"}};
+                                               {"SNAPSHOT", "AMOUNT", "MUTATE", "FREEZE"},
+                                               {"VOLT ART", "PREVIEW", "AFTER", "SETTING"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
 /* The pages in modules. SELECT picks the module (round, at its first page), ALGO the page within it (round), or the
@@ -1604,14 +1685,16 @@ enum { M_OSC, M_ENV, M_MIX, M_PULSE, M_SEQ, M_RVB, M_PERF, M_PATCH, M_HOME, MODU
 #define MODULE_ROUND M_HOME                  /* the modules SELECT goes round: all but HOME */
 static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", "DUAL LPG", "PULSER / RANDOM",
                                                  "SEQUENCER", "SPRING REVERB", "PERFORMANCE", "MODULATION PATCH", "HOME"};
-static const uint8_t MODULE_PAGES[MODULES][5] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
+static const uint8_t MODULE_PAGES[MODULES][6] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
                                                  {PAGE_PULSE, PAGE_ROUTE}, {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB},
                                                  {PAGE_PERF, PAGE_CLOCK}, {PAGE_PATCH},
-                                                 {PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_EXPER}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1, 5};
+                                                 {PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_SETUP,
+                                                  PAGE_EXPER}};
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1, 6};
 static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "UNCERTAINTY", "STEPS", "STAGES",
                                             "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "PLAY", "CLOCK", "PERFORMANCE",
-                                            "PRESETS", "SAVE AS", "MACROS", "EXPERIMENT"};
+                                            "PRESETS", "SAVE AS", "MACROS", "EXPERIMENT",
+                                            "SETUP"};
 static uint32_t module_of(uint32_t pg)
 {
     uint32_t m, i;
@@ -1801,6 +1884,10 @@ static void ps_write(void)                    /* SAVE AS: the edit buffer into s
 static void pr_save_button(void)              /* SAVE (the settings already written, as before) */
 {
     int rc;
+    if (page == PAGE_SETUP) {                 /* SETUP: the settings only */
+        app_say("SAVED", "SETTINGS");
+        return;
+    }
     if (page == PAGE_STORE) {
         ps_write();
         return;
@@ -1978,6 +2065,14 @@ static void ex_mutate(void)
     app_say("MUTATED", t);
 }
 
+/* SETUP (HOME's page before EXPERIMENT): the instrument's settings that are not a sound's. K1 VOLT ART: which of
+ * VOLTAGE ART's visualisers comes up after 30 s with the hands off the panel (or OFF); in the settings (set.va), kept
+ * by SAVE as the octave and the wave are (SAVE on this page: the settings only, not the preset). K2 PREVIEW: up, VOLTAGE
+ * ART now (any key or knob takes it away). K3 AFTER, K4 SETTING (saved or not): shown only */
+static const char *const VA_SHORT[VA_MODES] = {"SCOPE", "XY", "RANDOM", "ART", "OFF"};
+static const char *const VA_LONG[VA_MODES] = {"OSCILLOSCOPE", "LISSAJOUS", "UNCERTAINTY", "GENERATIVE EASEL", "OFF"};
+static uint8_t va_preview_req;                /* SETUP's PREVIEW: VOLTAGE ART at this frame's end */
+
 static const char *ex_depth_name(int32_t a) { return a == 0 ? "NONE" : a < 34 ? "SUBTLE" : a < 67 ? "MEDIUM" : "DEEP"; }
 
 static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values */
@@ -2019,6 +2114,13 @@ static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values *
             break;
         }
         default: text_cat(b, "TURN UP"); break;
+        }
+    } else if (page == PAGE_SETUP) {
+        switch (kk) {
+        case 0:  text_cat(b, VA_SHORT[set.va < VA_MODES ? set.va : 0]); break;
+        case 1:  text_cat(b, set.va == VA_OFF ? "--" : "TURN UP"); break;
+        case 2:  text_cat(b, set.va == VA_OFF ? "NEVER" : "30 S"); break;
+        default: text_cat(b, set_dirty ? "UNSAVED" : "SAVED"); break;
         }
     } else if (page == PAGE_EXPER) {
         switch (kk) {
@@ -2065,6 +2167,11 @@ static int home_range(uint32_t kk, int32_t *v, int32_t *lo, int32_t *hi)
         *v = kk == 0 ? ps_to : kk == 1 ? ps_cur : kk == 2 ? i : 0;
         *hi = kk == 0 ? USER_N - 1 : kk == 1 ? (int32_t)EASEL_PR_NAME_MAX - 1 : kk == 2 ? PS_NCHARS - 1 : 1;
         return 1;
+    }
+    if (page == PAGE_SETUP) {                 /* K1 the visualiser; K2 a lever; K3, K4 shown only */
+        *v = kk == 0 ? set.va : 0;
+        *hi = kk == 0 ? VA_MODES - 1 : 1;
+        return kk < 2;
     }
     if (page == PAGE_EXPER) {                 /* K1: snapshot there (up: take, down: recall); K3: a lever */
         *v = kk == 0 ? ex_have : kk == 1 ? ex_amount : kk == 2 ? 0 : rnd_freeze;
@@ -2129,6 +2236,21 @@ static void home_turn(uint32_t kk, int32_t e) /* HOME's pages: K1..K4 turned e *
             for (v = (int32_t)EASEL_PR_NAME_MAX - 1; v >= 0 && (ps_name[v] == ' ' || !ps_name[v]); v--)
                 ps_name[v] = 0;               /* (trailing spaces dropped) */
         }
+    } else if (page == PAGE_SETUP) {
+        if (kk == 0) {
+            int32_t v = clamp((int32_t)set.va + e, 0, VA_MODES - 1);
+            if (v != set.va) {
+                set.va = (uint8_t)v;
+                set_dirty = 1;                /* (SAVE keeps it) */
+            }
+            app_say("VOLTAGE ART", VA_LONG[set.va]);
+        } else if (kk == 1 && e > 0) {
+            if (set.va == VA_OFF)
+                app_say("VOLTAGE ART", "OFF");
+            else
+                va_preview_req = 1;
+        }
+        return;
     } else if (page == PAGE_EXPER) {
         if (kk == 0) {                        /* up: take; down: recall (each says what it did, or asks) */
             if (e > 0)
@@ -2385,6 +2507,8 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
     case PAGE_PRESET:
     case PAGE_STORE:
     case PAGE_MACRO:
+    case PAGE_EXPER:                         /* (EXPERIMENT was missing here: its caps showed OSC's RATIO .. AM) */
+    case PAGE_SETUP:
         return home_range(kk, v, lo, hi);
     case PAGE_PATCH:
         *v = kk == 0 ? pat_src[s] : kk == 1 ? pat_dst[s] : kk == 2 ? pat_depth[s] : pat_state[s];
@@ -2671,6 +2795,7 @@ static void input(void)
 {
     uint32_t keys, btn = plat_buttons(), k;
     int32_t e;
+    int act = 0;                             /* the hands did something this pass */
     touch_poll();                            /* the sensed keys' presses, velocities and pressure */
     keys = touch_keys();
     for (k = 0; k < NKEYS; k++) {            /* key 0 is F3 (MIDI 53) */
@@ -2691,6 +2816,7 @@ static void input(void)
         } else if ((keys & bit) && touch_pressure(k) != ui.prs[k]) {   /* pressure: poly aftertouch */
             ui.prs[k] = touch_pressure(k);
             ui.redraw = 1;
+            act = 1;
             plat_midi_send(0x0Au | 0xA0u << 8 | (uint32_t)key_note[k] << 16 | (uint32_t)ui.prs[k] << 24, TO_USB | TO_BLE);
         }
     }
@@ -2776,6 +2902,7 @@ static void input(void)
         char t[12];
         if ((e = plat_enc((int)k)) == 0)
             continue;
+        act = 1;
         ui.turns[k] += e;
         ui.turned_at[k] = plat_ms();
         ui.redraw = 1;
@@ -2818,8 +2945,14 @@ static void input(void)
             app_say(ENC_NAME[k], t);
         }
     }
-    if (keys != ui.keys || btn != ui.btn)
+    if (keys != ui.keys || btn != ui.btn) {
         ui.redraw = 1;
+        act = 1;                             /* (a key or a button, down or up) */
+    }
+    if (act) {
+        ui.act_at = plat_ms();
+        ui.acts++;
+    }
     ui.keys = keys;
     ui.btn = btn;
     plat_glow(1);                            /* the unlit buttons glow, readable in the dark */
@@ -4765,9 +4898,504 @@ static void ex_box(uint32_t now, int all)
     scr.n_box++;
 }
 
+/* VOLTAGE ART: the instrument as a picture while the hands are off the panel (voltage_art_refs/: the four designs, in
+ * the panel's colours). Over the page, not instead of it: `page` stays what it was, every key, button and knob keeps
+ * doing what it does there (the note plays, the knob moves its value) and, as it does, VOLTAGE ART goes and the page
+ * comes back whole. Up after VA_IDLE_MS with no key, pressure, button or encoder (MIDI in is not the hands) and none
+ * held; or now, by SETUP's PREVIEW. The screen: EASEL and VOLTAGE ART (rows 0..34), the plot (12, 35, 216 x 174: an
+ * 8 x 8 grid), the caption (rows 209..239); the header and the caption drawn once, the plot in two bands of 87 rows
+ * (the canvas: 18,792 px each) when its picture changes, VA_MS apart at least (15..17 a second). What it shows is the
+ * engine's, each from what the audio interrupt hands over (copies only, nothing drawn there):
+ *   OSCILLOSCOPE  the complex oscillator (blue) and the modulator's own signal (red, at 0.6 of its scale: under the
+ *                 main trace), 2.5 of the main's cycles from its phase 0 (va_a / va_b: the VA capture)
+ *   LISSAJOUS     the main (x) against the modulator (y), sample by sample, over two cycles of the slower: blue; the
+ *                 two captures before it red and green (the phase's drift between captures), each axis to its own peak
+ *   UNCERTAINTY   the Source of Uncertainty's last VA_NODES draws, each a node (its values 1 and 2 the place, 3 the size,
+ *                 4 the colour), wired to a hub the matrix's sums move (PITCH across, TIMBRE up); the newest wires
+ *                 darkest. No draw, no change (FREEZE: the picture stands)
+ *   GENERATIVE    five closed curves, outer to inner: the pulser (black: its ramp the lobes' depth, each firing a turn
+ *                 on), the sequencer (yellow: its length the lobes, its stage the turn, the stage's value the depth),
+ *                 the random values (green: their smoothed copies), the envelope and LPG 1 (red: its level and the
+ *                 cell), the oscillator (blue: the ratio the lobes, PM, fold and AM the depth; the matrix's PM sum the
+ *                 turn); all breathing with the two channels' level. Still when the engine is still
+ * No memory taken at run time (static buffers), nothing of it in the audio interrupt but the copies above. */
+#define VA_IDLE_MS 30000u
+#define VA_MS 60u                             /* 16.7 pictures a second at most (15 at 60 frames a second) */
+#define VA_PX 12                              /* the plot on the screen */
+#define VA_PY 35
+#define VA_PW 216
+#define VA_PH 174
+#define VA_BAND 87                            /* rows a band */
+static const char *const VA_CAPTION[VA_OFF] = {"COMPLEX SIGNAL MONITOR", "OSCILLATOR PHASE RELATIONSHIP",
+                                               "SOURCE OF UNCERTAINTY", "GENERATIVE VOLTAGE STRUCTURES"};
+static uint8_t va_on, va_mode_now, va_all;    /* up; the visualiser shown; the plot due whole (just up) */
+static uint32_t va_mark, va_at, va_sig;       /* ui.acts when it came up; the plot's last draw, its signature */
+static uint32_t va_frames, va_starts, va_px, va_evals;   /* (counted: the tests, the report) */
+static int32_t va_by0, va_by1;                /* the band being drawn: plot rows by0 .. by1-1 */
+static uint8_t va_hist[2][VA_N][2];           /* LISSAJOUS: the two captures before, as plot pixels */
+static uint16_t va_hist_n[2];
+static int16_t va_pts[VA_N][2];               /* the points of a trace, plot pixels x 4 */
+static uint32_t va_pts_n;
+static uint8_t va_nd[VA_NODES][4];            /* UNCERTAINTY: the draws, oldest first (a copy of the ring) */
+static uint32_t va_nd_n;
+
+/* the primitives: in plot coordinates (pixels, floats), into the band on the canvas, anti-aliased as the oscillator's
+ * picture is (by how much of a pixel the shape covers) */
+static void va_seg(float x0, float y0, float x1, float y1, float w, uint16_t c, int32_t alpha)
+{
+    float hw = 0.5f * w, dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy, inv = l2 > 1e-6f ? 1.0f / l2 : 0.0f;
+    float rin = hw - 0.5f, rout = hw + 0.5f, rin2 = rin > 0.0f ? rin * rin : 0.0f, rout2 = rout * rout;
+    int32_t x, y, xa = (int32_t)((x0 < x1 ? x0 : x1) - rout), xb = (int32_t)((x0 > x1 ? x0 : x1) + rout) + 1;
+    int32_t ya = (int32_t)((y0 < y1 ? y0 : y1) - rout), yb = (int32_t)((y0 > y1 ? y0 : y1) + rout) + 1;
+    xa = xa < 0 ? 0 : xa;
+    xb = xb > VA_PW - 1 ? VA_PW - 1 : xb;
+    ya = ya < va_by0 ? va_by0 : ya;
+    yb = yb > va_by1 - 1 ? va_by1 - 1 : yb;
+    for (y = ya; y <= yb; y++) {
+        int32_t ra = xa, rb = xb;
+        if (dy > 0.5f || dy < -0.5f) {        /* this row: only where the stroke can be (the line's x here, +- the
+                                               * half width across the slope; the row clamped to the segment's
+                                               * rows, so the round ends are whole), not the whole box */
+            float yc = (float)y < (y0 < y1 ? y0 : y1) ? (y0 < y1 ? y0 : y1)
+                     : (float)y > (y0 > y1 ? y0 : y1) ? (y0 > y1 ? y0 : y1) : (float)y;
+            float xc = x0 + (yc - y0) * dx / dy, hx = rout * fm_sqrtf(l2) / (dy > 0.0f ? dy : -dy) + 1.0f;
+            int32_t a = (int32_t)(xc - hx) - 1, b = (int32_t)(xc + hx) + 1;
+            ra = a > xa ? a : xa;
+            rb = b < xb ? b : xb;
+        }
+        for (x = ra; x <= rb; x++) {
+            float t = ((float)x - x0) * dx + ((float)y - y0) * dy, ex, ey, d2;
+            t = t <= 0.0f ? 0.0f : t * inv >= 1.0f ? 1.0f : t * inv;
+            ex = x0 + t * dx - (float)x;
+            ey = y0 + t * dy - (float)y;
+            d2 = ex * ex + ey * ey;
+            va_evals++;
+            if (d2 >= rout2)
+                continue;
+            if (d2 <= rin2)
+                cv_mix(x, y, c, alpha);
+            else
+                cv_mix(x, y, c, (int32_t)((rout - fm_sqrtf(d2)) * (float)alpha));
+        }
+    }
+}
+
+static void va_dot(float cx, float cy, float r, uint16_t c)   /* a filled disc */
+{
+    float rout = r + 0.5f, rin = r - 0.5f;
+    int32_t x, y, xa = (int32_t)(cx - rout), xb = (int32_t)(cx + rout) + 1, ya = (int32_t)(cy - rout), yb = (int32_t)(cy + rout) + 1;
+    xa = xa < 0 ? 0 : xa;
+    xb = xb > VA_PW - 1 ? VA_PW - 1 : xb;
+    ya = ya < va_by0 ? va_by0 : ya;
+    yb = yb > va_by1 - 1 ? va_by1 - 1 : yb;
+    for (y = ya; y <= yb; y++)
+        for (x = xa; x <= xb; x++) {
+            float ex = (float)x - cx, ey = (float)y - cy, d2 = ex * ex + ey * ey;
+            va_evals++;
+            if (d2 >= rout * rout)
+                continue;
+            cv_mix(x, y, c, d2 <= rin * rin ? 256 : (int32_t)((rout - fm_sqrtf(d2)) * 256.0f));
+        }
+}
+
+static void va_poly(uint32_t n, int closed, float w, uint16_t c, int32_t alpha)   /* va_pts[0..n-1] (x 4) */
+{
+    uint32_t i;
+    for (i = 0; i + 1u < n + (closed ? 1u : 0u); i++) {
+        const int16_t *p = va_pts[i], *q = va_pts[(i + 1u) % n];
+        float ya = (float)p[1] * 0.25f, yb = (float)q[1] * 0.25f;
+        if ((ya < (float)va_by0 - 3.0f && yb < (float)va_by0 - 3.0f) || (ya > (float)va_by1 + 3.0f && yb > (float)va_by1 + 3.0f))
+            continue;                         /* (not in this band) */
+        va_seg((float)p[0] * 0.25f, ya, (float)q[0] * 0.25f, yb, w, c, alpha);
+    }
+}
+
+static void va_grid(void)                     /* the plot's 8 x 8 grid and its frame (in the reference's grey) */
+{
+    int32_t i;
+    for (i = 0; i <= 8; i++) {
+        cv_rect(i * (VA_PW - 1) / 8, va_by0, 1, va_by1 - va_by0, O_GRID);
+        cv_rect(0, i * (VA_PH - 1) / 8, VA_PW, 1, O_GRID);
+    }
+}
+
+static void va_pt(uint32_t i, float x, float y)   /* va_pts[i], clamped into the plot */
+{
+    x = x < 0.0f ? 0.0f : x > (float)(VA_PW - 1) ? (float)(VA_PW - 1) : x;
+    y = y < 0.0f ? 0.0f : y > (float)(VA_PH - 1) ? (float)(VA_PH - 1) : y;
+    va_pts[i][0] = (int16_t)(x * 4.0f + 0.5f);
+    va_pts[i][1] = (int16_t)(y * 4.0f + 0.5f);
+}
+
+static uint32_t va_hash_pts(uint32_t h, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        h = sig_mix(h, va_pts[i][0] * 4096 + va_pts[i][1]);
+    return h;
+}
+
+/* OSCILLOSCOPE: which samples (va_scope_at): from the main's phase 0, 2.5 of its cycles (at least 96 samples) */
+static float va_k0, va_step;
+static void va_scope_window(void)
+{
+    float per = va_inc0 ? 4294967296.0f / (float)va_inc0 : 0.0f, avail;
+    va_k0 = per >= 2.0f && per <= 6000.0f ? (float)(0u - va_ph0) / (float)va_inc0 + 1.0f : 0.0f;
+    avail = (float)(VA_N * va_dec) - va_k0 - 1.0f;
+    va_step = (per >= 2.0f && per <= 6000.0f ? (per * 2.5f < 96.0f ? 96.0f : per * 2.5f) : avail) / (float)(VA_PW - 1);
+    if (va_step * (float)(VA_PW - 1) > avail)
+        va_step = avail / (float)(VA_PW - 1);
+}
+
+static float va_at_sample(const int16_t *s, float t)   /* the capture at sample t (interpolated between its points) */
+{
+    float f = t / (float)va_dec;
+    uint32_t i = (uint32_t)f;
+    if (i + 1u >= VA_N)
+        return (float)s[VA_N - 1u] * (1.0f / 32767.0f);
+    f -= (float)i;
+    return ((float)s[i] + ((float)s[i + 1u] - (float)s[i]) * f) * (1.0f / 32767.0f);
+}
+
+static void va_scope_pts(int mod)             /* the main's (0) or the modulator's (1) trace into va_pts */
+{
+    uint32_t x;
+    float amp = (float)VA_PH * 0.42f * (mod ? 0.6f : 1.0f);
+    for (x = 0; x < (uint32_t)VA_PW; x++)
+        va_pt(x, (float)x, (float)VA_PH * 0.5f - va_at_sample(mod ? va_b : va_a, va_k0 + (float)x * va_step) * amp);
+    va_pts_n = VA_PW;
+}
+
+static void va_xy_pts(void)                   /* LISSAJOUS: each axis to its own peak (a quiet modulator still drawn) */
+{
+    uint32_t i;
+    int32_t pa = 1, pb = 1;
+    for (i = 0; i < VA_N; i++) {
+        pa = va_a[i] > pa ? va_a[i] : -va_a[i] > pa ? -va_a[i] : pa;
+        pb = va_b[i] > pb ? va_b[i] : -va_b[i] > pb ? -va_b[i] : pb;
+    }
+    for (i = 0; i < VA_N; i++)
+        va_pt(i, (float)VA_PW * 0.5f + (float)va_a[i] / (float)pa * (float)VA_PW * 0.45f,
+              (float)VA_PH * 0.5f - (float)va_b[i] / (float)pb * (float)VA_PH * 0.45f);
+    va_pts_n = VA_N;
+}
+
+static const uint16_t VA_INK[5] = {C_BLUE, C_RED, C_GREEN, C_YEL, C_BLK};
+
+/* GENERATIVE: curve k (0 outer .. 4 inner) from the engine's state as the snapshot and the knobs have it */
+typedef struct { float r, a, b, rot; int32_t lobes; } va_layer_t;
+static void va_art_layers(const vis_t *v, va_layer_t *L)
+{
+    float lvl = fm_clampf((v->pk1 + v->pk2) * 2.0f, 0.0f, 1.0f), br = 0.9f + 0.1f * lvl;
+    int32_t st = (int32_t)v->sstage < (int32_t)EASEL_SEQ_STAGES ? (int32_t)v->sstage : 0;
+    float ratio = (float)MOD_RATIO_X1000[clamp(mod_ratio_i, 0, MOD_RATIO_N - 1)] * 0.001f;
+    L[0].r = 80.0f * br;                      /* the pulser */
+    L[0].lobes = 5;
+    L[0].a = 0.06f + 0.16f * fm_clampf(v->pcv, 0.0f, 1.0f);
+    L[0].b = 0.04f;
+    L[0].rot = (float)(v->pcount % 64u) * 0.098f;
+    L[1].r = 67.0f * br;                      /* the sequencer */
+    L[1].lobes = seq_len + 2;
+    L[1].a = 0.05f + 0.2f * (float)seq_val[st] * 0.01f;
+    L[1].b = 0.05f;
+    L[1].rot = 6.2831853f * (float)st / (float)(seq_len > 0 ? seq_len : 1);
+    L[2].r = 54.0f * br;                      /* the random values (smoothed) */
+    L[2].lobes = 4 + (int32_t)(fm_clampf(v->rsm[0], 0.0f, 0.999f) * 4.0f);
+    L[2].a = 0.05f + 0.25f * fm_clampf(v->rsm[1], 0.0f, 1.0f);
+    L[2].b = 0.15f * fm_clampf(v->rsm[3], 0.0f, 1.0f);
+    L[2].rot = 6.2831853f * fm_clampf(v->rsm[2], 0.0f, 1.0f);
+    L[3].r = 41.0f * br;                      /* the envelope, LPG 1 */
+    L[3].lobes = 6;
+    L[3].a = 0.04f + 0.26f * fm_clampf(v->env, 0.0f, 1.0f) + 0.08f * fm_clampf(v->cell1, 0.0f, 1.0f);
+    L[3].b = 0.05f;
+    L[3].rot = 3.14159265f * fm_clampf(v->mxo[EASEL_MX_DST_TIMBRE], -1.0f, 1.0f);
+    L[4].r = 28.0f * br;                      /* the oscillator */
+    L[4].lobes = clamp((int32_t)(ratio * 2.0f + 0.5f) + 3, 3, 9);
+    L[4].a = 0.05f + 0.3f * (float)pm_idx_q / (float)PM_IDX_MAX + 0.15f * (float)fold_pct * 0.01f;
+    L[4].b = 0.15f * (float)am_pct * 0.01f;
+    L[4].rot = 3.14159265f * fm_clampf(v->mxo[EASEL_MX_DST_PM], -1.0f, 1.0f);
+}
+
+#define VA_ART_PTS 96u
+static void va_art_pts(const va_layer_t *l)   /* r(th) = R (1 + a sin(n th + rot) + b sin(2 n th - rot)) */
+{
+    uint32_t i;
+    float R = l->r, reach = l->r * (1.0f + l->a + l->b), room = (float)VA_PH * 0.5f - 3.0f;
+    if (reach > room)                         /* (inside the plot whole: never flattened against its edge) */
+        R *= room / reach;
+    for (i = 0; i < VA_ART_PTS; i++) {
+        float th = 6.2831853f * (float)i / (float)VA_ART_PTS, n = (float)l->lobes;
+        float r = R * (1.0f + l->a * fm_sinf(n * th + l->rot) + l->b * fm_sinf(2.0f * n * th - l->rot));
+        va_pt(i, (float)VA_PW * 0.5f + r * fm_cosf(th), (float)VA_PH * 0.5f + r * fm_sinf(th));
+    }
+    va_pts_n = VA_ART_PTS;
+}
+
+static int va_take_nodes(void)                /* the draws' ring, oldest first, into va_nd (1: a whole copy) */
+{
+    uint32_t tries, s, n, k;
+    for (tries = 0; tries < 4u; tries++) {
+        s = va_nseq;
+        SC_FENCE();
+        n = va_node_n;
+        for (k = 0; k < VA_NODES && k < n; k++) {
+            const uint8_t *d = va_node[(n - (n < VA_NODES ? n : VA_NODES) + k) % VA_NODES];
+            va_nd[k][0] = d[0], va_nd[k][1] = d[1], va_nd[k][2] = d[2], va_nd[k][3] = d[3];
+        }
+        SC_FENCE();
+        if (!(s & 1u) && s == va_nseq) {
+            va_nd_n = n < VA_NODES ? n : VA_NODES;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* one band of the plot, mode m, from what was gathered (vis: the snapshot) */
+static void va_band(uint32_t m, const vis_t *v, int32_t by0)
+{
+    uint32_t i;
+    va_by0 = by0;
+    va_by1 = by0 + VA_BAND;
+    cv_begin(VA_PW, VA_BAND, C_ALU);
+    cv_oy = -by0;
+    va_grid();
+    if (m == VA_SCOPE) {
+        va_scope_pts(1);
+        va_poly(va_pts_n, 0, 2.4f, C_RED, 256);
+        va_scope_pts(0);
+        va_poly(va_pts_n, 0, 2.4f, C_BLUE, 256);
+    } else if (m == VA_XY) {
+        int32_t k;
+        for (k = 0; k < 2; k++) {             /* the captures before: green (older), red; every other point (a faint
+                                              * trail: half the segments, half the cost) */
+            for (i = 0; 2u * i < va_hist_n[k]; i++) {
+                va_pts[i][0] = (int16_t)(va_hist[k][2u * i][0] * 4);
+                va_pts[i][1] = (int16_t)(va_hist[k][2u * i][1] * 4);
+            }
+            va_poly(i, 0, 1.4f, k ? C_RED : C_GREEN, 150);
+        }
+        va_xy_pts();
+        va_poly(va_pts_n, 0, 2.0f, C_BLUE, 256);
+    } else if (m == VA_RANDOM) {
+        float hx = (float)VA_PW * 0.5f + fm_clampf(v->mxo[EASEL_MX_DST_PITCH], -1.0f, 1.0f) * (float)VA_PW * 0.3f;
+        float hy = (float)VA_PH * 0.5f - fm_clampf(v->mxo[EASEL_MX_DST_TIMBRE], -1.0f, 1.0f) * (float)VA_PH * 0.3f;
+        for (i = 0; i < va_nd_n; i++) {       /* the wires, the newest darkest */
+            float x = 14.0f + (float)va_nd[i][0] * (float)(VA_PW - 28) / 255.0f;
+            float y = 14.0f + (float)va_nd[i][1] * (float)(VA_PH - 28) / 255.0f;
+            va_seg(hx, hy, x, y, 1.2f, O_TICK, 90 + (int32_t)(166u * (i + 1u) / va_nd_n));
+        }
+        for (i = 0; i < va_nd_n; i++) {       /* the nodes: a dark rim, the colour */
+            float x = 14.0f + (float)va_nd[i][0] * (float)(VA_PW - 28) / 255.0f;
+            float y = 14.0f + (float)va_nd[i][1] * (float)(VA_PH - 28) / 255.0f;
+            float r = 3.0f + (float)va_nd[i][2] * 6.0f / 255.0f;
+            va_dot(x, y, r + 1.0f, C_BLK);
+            va_dot(x, y, r, VA_INK[va_nd[i][3] * 5u / 256u]);
+        }
+        va_dot(hx, hy, 2.0f, C_BLUE);         /* the hub */
+    } else {
+        static const uint16_t INK[5] = {C_BLK, C_YEL, C_GREEN, C_RED, C_BLUE};
+        va_layer_t L[5];
+        va_art_layers(v, L);
+        for (i = 0; i < 5u; i++) {
+            va_art_pts(&L[i]);
+            va_poly(va_pts_n, 1, 2.2f, INK[i], 256);
+        }
+    }
+    cv_oy = 0;
+    ui_blit(VA_PX, (uint32_t)(VA_PY + by0));
+    va_px += VA_PW * VA_BAND;
+}
+
+static void va_static(uint32_t m)             /* the header, the margins, the caption: once */
+{
+    cv_begin(240, VA_PY, C_ALU);
+    text_at(12, 9, &ES_B21, "EASEL", C_BLUE, 0);
+    text_at(228, 13, &ES_R14, "VOLTAGE ART", C_BLUE, 2);
+    ui_blit(0, 0);
+    lcd_fill(0, VA_PY, VA_PX, VA_PH, C_ALU);
+    lcd_fill(VA_PX + VA_PW, VA_PY, 240 - VA_PX - VA_PW, VA_PH, C_ALU);
+    cv_begin(240, 240 - VA_PY - VA_PH, C_ALU);
+    text_at(120, 12, &ES_B10, VA_CAPTION[m], C_BLUE, 1);
+    ui_blit(0, VA_PY + VA_PH);
+    va_px += 240u * VA_PY + 2u * 12u * VA_PH + 240u * (240u - VA_PY - VA_PH);
+}
+
+static uint32_t va_dec_for(uint32_t m)        /* the capture's samples a point */
+{
+    float main = cur_hz > 8.0f ? cur_hz : 8.0f, mod = easel_cx_mod_hz(&osc), slow, per;
+    uint32_t d;
+    if (m == VA_SCOPE) {                      /* a cycle to find phase 0, then 2.5 of them */
+        per = 44100.0f / main;
+        d = (uint32_t)((per + (per * 2.5f < 96.0f ? 96.0f : per * 2.5f)) / (float)VA_N) + 1u;
+    } else {                                  /* two cycles of the slower of the two */
+        slow = mod > 1.0f && mod < main ? mod : main;
+        d = (uint32_t)(2.0f * 44100.0f / slow / (float)VA_N) + 1u;
+    }
+    return d > 64u ? 64u : d;
+}
+
+/* main loop, VOLTAGE ART up: the plot when its picture changed, VA_MS apart at least */
+static void va_screen(uint32_t now)
+{
+    uint32_t m = set.va < VA_OFF ? set.va : VA_SCOPE, h = 2166136261u;
+    vis_t v;
+    int ready = 0;
+    if (va_all)
+        va_static(m);
+    vis_take(&v);
+    if (m == VA_SCOPE || m == VA_XY) {
+        ready = va_state == VA_READY;
+        if (va_state == VA_IDLE) {            /* the next capture: it fills while the picture waits its turn */
+            va_dec_req = va_dec_for(m);
+            SC_FENCE();
+            va_state = VA_REQ;
+        }
+        if (!ready || (!va_all && now - va_at < VA_MS))
+            return;
+        SC_FENCE();
+        if (m == VA_SCOPE) {
+            va_scope_window();
+            va_scope_pts(0);
+            h = va_hash_pts(h, va_pts_n);
+            va_scope_pts(1);
+            h = va_hash_pts(h, va_pts_n);
+        } else {
+            va_xy_pts();
+            h = va_hash_pts(h, va_pts_n);
+        }
+    } else {
+        if (!va_all && now - va_at < VA_MS)
+            return;
+        if (m == VA_RANDOM) {
+            uint32_t i;
+            if (!va_take_nodes())
+                return;                       /* (no whole copy this frame) */
+            h = sig_mix(h, (int32_t)va_node_n);
+            h = sig_mix(h, (int32_t)(v.mxo[EASEL_MX_DST_PITCH] * 200.0f));
+            h = sig_mix(h, (int32_t)(v.mxo[EASEL_MX_DST_TIMBRE] * 200.0f));
+            for (i = 0; i < va_nd_n; i++)
+                h = sig_mix(h, va_nd[i][0] | va_nd[i][1] << 8 | va_nd[i][2] << 16 | va_nd[i][3] << 24);
+        } else {
+            va_layer_t L[5];
+            uint32_t i;
+            va_art_layers(&v, L);
+            for (i = 0; i < 5u; i++) {
+                h = sig_mix(h, (int32_t)(L[i].r * 8.0f));
+                h = sig_mix(h, (int32_t)(L[i].a * 400.0f) * 64 + L[i].lobes);
+                h = sig_mix(h, (int32_t)(L[i].b * 400.0f));
+                h = sig_mix(h, (int32_t)(L[i].rot * 64.0f));
+            }
+        }
+    }
+    if (va_all || h != va_sig) {              /* the picture moved: both bands */
+        va_band(m, &v, 0);
+        va_band(m, &v, VA_BAND);
+        va_frames++;
+        va_sig = h;
+        va_at = now;
+        if (m == VA_XY) {                     /* this capture, kept for the next pictures */
+            uint32_t i;
+            for (i = 0; i < VA_N; i++) {
+                va_hist[0][i][0] = va_hist[1][i][0];
+                va_hist[0][i][1] = va_hist[1][i][1];
+                va_hist[1][i][0] = (uint8_t)(va_pts[i][0] / 4);
+                va_hist[1][i][1] = (uint8_t)(va_pts[i][1] / 4);
+            }
+            va_hist_n[0] = va_hist_n[1];
+            va_hist_n[1] = VA_N;
+        }
+    }
+    va_all = 0;
+    if (ready) {
+        SC_FENCE();
+        va_state = VA_IDLE;                   /* the buffer is the interrupt's again */
+    }
+}
+
+static void va_begin(void)                    /* VOLTAGE ART up */
+{
+    va_on = 1;
+    va_all = 1;
+    va_live = 1;
+    va_mark = ui.acts;
+    va_starts++;
+    va_mode_now = set.va;
+    va_hist_n[0] = va_hist_n[1] = 0;
+    if (ann_on()) {                           /* (to a screen reader: what is shown; the page's messages are kept) */
+        char t[40];
+        text_set(t, "VOLTAGE ART ");
+        text_cat(t, VA_LONG[set.va < VA_OFF ? set.va : 0]);
+        ann_say(t, 0, ANN_NOW);
+    }
+}
+
+static void va_end(void)                      /* the hands back: the page as it was, whole */
+{
+    va_on = 0;
+    va_live = 0;
+    scr.page = 0xFFu;                         /* (screen(): every region of the page again) */
+}
+
+/* main loop, each frame after the input: VOLTAGE ART comes, or goes */
+static void va_frame(uint32_t now)
+{
+    if (va_on && ui.acts != va_mark)          /* a key, a button, a knob: it has acted on the page already */
+        va_end();
+    if (va_preview_req) {
+        va_preview_req = 0;
+        if (set.va != VA_OFF)
+            va_begin();
+        return;
+    }
+    if (!va_on && set.va != VA_OFF && !ui.keys && !ui.btn && now - ui.act_at >= VA_IDLE_MS)
+        va_begin();
+}
+
+/* SETUP: the four visualisers (the one picked filled), when VOLTAGE ART comes, the hands' idle time now */
+static void st_box(uint32_t now, int all)
+{
+    uint32_t h = 2166136261u, idle = (now - ui.act_at) / 1000u;
+    int32_t i;
+    char t[32], n[12];
+    h = sig_mix(h, set.va);
+    h = sig_mix(h, (int32_t)(idle > 99u ? 99u : idle));
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    text_at(6, 4, &ES_B10, "VOLTAGE ART", C_BLUE, 0);
+    for (i = 0; i < 4; i++) {                 /* the visualisers, 2 x 2 */
+        int32_t x = 6 + (i % 2) * 70, y = 17 + (i / 2) * 19, on = i == (int32_t)set.va;
+        cv_rect(x, y, 66, 16, on ? C_BLUE : O_GRID);
+        if (!on)
+            cv_rect(x + 1, y + 1, 64, 14, C_ALU);
+        text_at(x + 33, y + 4, &ES_B10, VA_SHORT[i], on ? O_LIGHT : C_BLUE, 1);
+    }
+    cv_rect(150, 4, 1, SC_H - 8, O_GRID);
+    text_at(186, 6, &ES_B10, set.va == VA_OFF ? "OFF" : "AFTER", set.va == VA_OFF ? C_RED : C_BLUE, 1);
+    if (set.va != VA_OFF)
+        text_at(186, 19, &ES_B10, "30 S IDLE", C_BLK, 1);
+    int_text((int32_t)(idle > 99u ? 99u : idle), n);
+    text_set(t, "IDLE ");
+    text_cat(t, n);
+    text_cat(t, " S");
+    text_at(186, 37, &ES_R10, t, O_TICK, 1);
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
 static void screen(uint32_t now)
 {
-    int all = scr.page != page;
+    int all;
+    if (va_on) {                              /* VOLTAGE ART: what the visualisers need from the engine, its screen */
+        vis_on = VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG | VIS_ENV | VIS_MX;
+        va_screen(now);
+        return;
+    }
+    all = scr.page != page;
     uint32_t m = module_of(page);
     int panel = m == M_OSC || m == M_ENV || m == M_MIX || m == M_PULSE || m == M_SEQ || m == M_RVB || m == M_PATCH ||
                 m == M_HOME;
@@ -4813,6 +5441,8 @@ static void screen(uint32_t now)
                 ps_box(now, all);
             else if (page == PAGE_MACRO)
                 pm_box(now, all);
+            else if (page == PAGE_SETUP)
+                st_box(now, all);
             else
                 ex_box(now, all);
         }
@@ -4853,6 +5483,7 @@ void app_ui_init(void)
     touch_on(1);                             /* velocity and pressure: the keys' readings on */
     lcd_fill(0, 0, 240, 240, C_ALU);
     scr.page = 0xFFu;                        /* everything at the first frame */
+    ui.act_at = plat_ms();                   /* VOLTAGE ART: its 30 s from the boot's screen, not from the clock's 0 */
 }
 
 void app_frame(void)
@@ -4870,6 +5501,7 @@ void app_frame(void)
     }
     prm_sync();                              /* the knobs' steps into the bases, the macros onto them */
     pr_track();                              /* EDITED */
+    va_frame(now);                           /* VOLTAGE ART: comes after 30 s of hands off, goes at the hands' first */
     speak();
     if (FM1B_BLE_CENTRAL) {                  /* looking: a device found is named at once (REC connects to it) */
         static int found;
@@ -4905,7 +5537,7 @@ void app_file_changed(uint32_t obj)      /* the computer replaced the settings: 
  * A/B copies are fm1-base's: these reach past them, to the app's own checks). pr_damage_rec U BYTE: user preset U's
  * record (1..64), one byte flipped, its CRC left; pr_newer_rec U: its version made newer (its CRC made right);
  * pr_damage_bank B: bank B's header (0..4); pr_damage_state: the state's last byte; pr_rescan: the flash read again */
-static uint32_t hx_mark[3];
+static uint32_t hx_mark[4];
 int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
 {
     int n;
@@ -4951,6 +5583,7 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         hx_mark[0] = rnd.count;
         hx_mark[1] = pulser.count;
         hx_mark[2] = seq.steps;
+        hx_mark[3] = va_frames;               /* (and VOLTAGE ART's pictures: va_frames_since) */
         return 1;
     }
     if (!strcmp(cmd, "mut_seed")) {           /* mut_seed N: MUTATE's generator from N (reproducible variations) */
@@ -4988,6 +5621,8 @@ void app_host_reboot(void)
     pp_kind = pp_num = ps_to = ps_cur = pm_mac = pm_slot = 0;
     pp_guard = ps_confirm = 0;
     pr_writes = pr_last_rc = 0;
+    va_on = va_live = va_preview_req = 0;    /* VOLTAGE ART: down, its capture idle */
+    va_state = VA_IDLE;
     ex_have = ex_arm = 0;                     /* EXPERIMENT: RAM only, gone at power-off */
     ex_amount = 30;
     ex_count = ex_last = 0;
@@ -5213,6 +5848,26 @@ int app_expect(const char *what, int *got)
         *got = (int)scr.n_tabs;
     else if (!strcmp(what, "ui_box"))        /* ENV / LPG displays drawn */
         *got = (int)scr.n_box;
+    else if (!strcmp(what, "va_on"))         /* VOLTAGE ART: up; the visualiser set (0 SCOPE 1 XY 2 RANDOM 3 ART 4 OFF);
+                                              * times up, plots drawn, their pixels / 100 (the header, caption too),
+                                              * pixels the shapes tested / 1000; draws seen; ms since the hands */
+        *got = va_on;
+    else if (!strcmp(what, "va_mode"))
+        *got = set.va;
+    else if (!strcmp(what, "va_starts"))
+        *got = (int)va_starts;
+    else if (!strcmp(what, "va_frames"))
+        *got = (int)va_frames;
+    else if (!strcmp(what, "va_px100"))
+        *got = (int)(va_px / 100u);
+    else if (!strcmp(what, "va_evals_k"))
+        *got = (int)(va_evals / 1000u);
+    else if (!strcmp(what, "va_nodes"))
+        *got = (int)va_node_n;
+    else if (!strcmp(what, "va_caps"))
+        *got = (int)va_caps;
+    else if (!strcmp(what, "va_idle"))
+        *got = (int)(plat_ms() - ui.act_at);
     else if (!strcmp(what, "ex_have"))       /* EXPERIMENT: a snapshot there; the sound now is it; MUTATE's amount, */
         *got = ex_have;                      /* its mutations since, the last one's changes; FREEZE; takes, recalls */
     else if (!strcmp(what, "ex_same"))
@@ -5235,6 +5890,8 @@ int app_expect(const char *what, int *got)
         *got = (int)(pulser.count - hx_mark[1]);
     else if (!strcmp(what, "steps_since"))
         *got = (int)(seq.steps - hx_mark[2]);
+    else if (!strcmp(what, "va_frames_since"))
+        *got = (int)(va_frames - hx_mark[3]);
     else if (!strcmp(what, "ex_crc16"))      /* the sound now as a preset: its CRC's low 16 bits (the name aside) */
     {
         pr_capture(&pr_b, "");

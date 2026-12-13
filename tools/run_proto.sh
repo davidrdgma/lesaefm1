@@ -69,7 +69,8 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_rvb_gen easel_osc2 easel_osc2_demo easel_env easel_env_demo easel_matrix easel_mx_demo_multi
          easel_mx_demo_organic easel_mx_demo_seqgen easel_mx_demo_drone easel_perf easel_pf_demo_press easel_pf_demo_porta
          easel_pf_demo_seqcont easel_pf_demo_arp easel_ui easel_ui_env easel_ui_pulse easel_ui_seq easel_ui_patch easel_ui_home
-         easel_presets easel_presets_audio easel_experiment easel_experiment_audio"
+         easel_presets easel_presets_audio easel_experiment easel_experiment_audio easel_voltage_art
+         easel_va_audio_on easel_va_audio_off"
 for t in $SCRIPTS; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log
@@ -271,6 +272,9 @@ python3 tools/analyse_mix.py $H/ex_mutate.wav peak=:-6 full=0:0 lr=1:1          
 python3 tools/analyse_step.py $H/ex_recall.wav at=600,1801 ratio=:1.15                  # spread (not a click's sample)
 python3 tools/analyse_mod.py $H/ex_recall_after.wav 220                                  # recalled: the sine, exactly
 python3 tools/analyse_wav.py $H/ex_recall_after.wav 220
+echo "VOLTAGE ART and the sound: 42 s of TEST MATRIX, VOLTAGE ART up 10 s of it (on) or never (off): the same bytes"
+cmp $H/va_audio_on.wav $H/va_audio_off.wav || { echo "FAIL: VOLTAGE ART changed the sound"; exit 1; }
+python3 tools/analyse_mix.py $H/va_audio_on.wav full=0:0 lr=1:1
 echo "== 17/17 AddressSanitizer + UndefinedBehaviorSanitizer: the core tests and every scripted run (tools/cc_san.sh)"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
 san() {   # san TEST SOURCES...: the core test under the sanitizers
@@ -308,5 +312,6 @@ for t in $SCRIPTS; do
   ! grep -q FAIL build/san_$t.log
 done
 torn build/easelproto_host_san build/san > /dev/null
+cmp build/san/va_audio_on.wav build/san/va_audio_off.wav || { echo "FAIL: san: VOLTAGE ART changed the sound"; exit 1; }
 echo "scripted runs: ok"
 echo "all ok. Listen: explorer.exe app/build/host  (demo_pf_press, demo_pf_porta, demo_pf_seqcont, demo_pf_arp .wav)"

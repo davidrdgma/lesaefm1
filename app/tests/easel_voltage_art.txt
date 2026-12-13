@@ -1,0 +1,281 @@
+# EASEL VOLTAGE ART: over the page after 30 s with the hands off (no key, pressure, button, encoder; none held); any of
+# them takes it away AND acts as it would have (the knob moves its value, the key plays, the button goes to its page);
+# MIDI in is not the hands. SETUP (HOME's page 18: ALGO -2 from PERFORMANCE): K1 the visualiser (0 SCOPE, 1 XY,
+# 2 RANDOM, 3 ART, 4 OFF: in the settings, kept by SAVE), K2 PREVIEW (up: now). va_on, va_mode, va_starts, va_frames,
+# va_nodes (draws seen), va_frames_since / rnd_since (since "mark"). Screenshots: va_*.png (several states each),
+# ui_setup.png.
+wait 600
+expect page 13
+expect va_on 0
+expect va_mode 0
+
+# 1. after 30 s of hands off: up over the page (here HOME); not before
+wait 28500
+expect va_on 0
+wait 1500
+expect va_on 1
+expect va_starts 1
+expect page 13
+wait 300
+expect va_frames >2
+shot va_scope_init.png
+
+# 2. the hands: a knob acts on the page under it (OSC: RATIO 1 -> 1.25) and takes VOLTAGE ART away
+spin SELECT 1
+wait 100
+expect va_on 0
+expect page 0
+wait 30500
+expect va_on 1
+spin K1 1
+wait 100
+expect va_on 0
+expect page 0
+expect ratio1000 1250
+spin K1 -1
+#    a key plays its note
+wait 30500
+expect va_on 1
+key 7 down 100
+wait 100
+expect va_on 0
+expect note 60
+key 7 up
+#    a button does what it does (ENV: its page)
+wait 30500
+expect va_on 1
+tap ENV
+wait 100
+expect va_on 0
+expect page 1
+tap ENV
+wait 100
+expect page 0
+#    MIDI in is not the hands: it plays, VOLTAGE ART stays
+wait 30500
+expect va_on 1
+midi 90 3C 64
+wait 300
+expect note 60
+expect va_on 1
+midi 80 3C 00
+#    a key held is the hands on the panel: no VOLTAGE ART however long
+key 7 down 100
+wait 40000
+expect va_on 0
+key 7 up
+wait 30500
+expect va_on 1
+spin K1 0
+
+# 3. SETUP: the visualiser, PREVIEW; the OSCILLOSCOPE with PM (ratio 2, 0.4 turns) and fold (20 %); a MIDI A4 while
+#    it is up (it stays: the same picture an octave up, 2.5 cycles from phase 0); the fold at 60 % without PM
+press HOME
+release HOME
+spin SELECT 1
+spin K1 3
+spin K2 8
+spin K3 20
+press HOME
+release HOME
+spin ALGO -2
+wait 200
+expect page 18
+shot ui_setup.png
+spin K2 1
+wait 300
+expect va_on 1
+expect ratio1000 2000
+shot va_scope_pm.png
+midi 90 45 64
+wait 400
+expect va_on 1
+expect note 69
+midi 80 45 00
+wait 200
+#    another timbre: no PM, the fold at 60 % (the same ratio)
+press HOME
+release HOME
+spin SELECT 1
+spin K2 -8
+spin K3 40
+press HOME
+release HOME
+spin ALGO -2
+spin K2 1
+wait 300
+expect va_on 1
+expect fold 60
+shot va_scope_fold.png
+press HOME
+release HOME
+spin SELECT 1
+spin K2 8
+spin K3 -40
+press HOME
+release HOME
+spin ALGO -2
+
+# 4. LISSAJOUS: ratio 2 with PM; then the modulator free, a fifth over A3 and 3 cents off (E4 + 3 ct): the 3:2 figure
+#    turning (two pictures 500 ms apart), the main a sine
+spin K1 1
+wait 100
+expect va_mode 1
+spin K2 1
+wait 400
+expect va_on 1
+shot va_xy_r2_pm.png
+spin SELECT 1
+spin K2 -8
+spin K3 -20
+spin ALGO 1
+spin K2 1
+spin K3 72
+spin K4 3
+wait 100
+expect mod_mode 1
+expect mod_note 64
+press HOME
+release HOME
+spin ALGO -2
+spin K2 1
+wait 600
+expect va_on 1
+shot va_xy_drift_a.png
+wait 500
+shot va_xy_drift_b.png
+wait 700
+shot va_xy_drift_c.png
+spin SELECT 1
+spin ALGO 1
+spin K2 -1
+spin K3 -72
+spin K4 -3
+spin ALGO 2
+spin K1 -3
+wait 100
+expect mod_mode 0
+expect ratio1000 1000
+
+# 5. UNCERTAINTY: the pulser cycling (250 ms) draws the random values; RND1 -> PITCH +30 % moves the hub. Nodes come
+#    with the draws (pictures at 1 s and 4 s); FREEZE: no draw, no new picture
+tap LFO
+spin K1 2
+press HOME
+release HOME
+spin SELECT -1
+spin K1 3
+spin K3 30
+press HOME
+release HOME
+spin ALGO -2
+spin K1 1
+wait 100
+expect va_mode 2
+spin K2 1
+wait 1000
+expect va_on 1
+expect va_nodes >2
+shot va_random_1s.png
+wait 3000
+expect va_nodes >13
+shot va_random_4s.png
+wait 6000
+shot va_random_10s.png
+spin ALGO 1
+spin K4 1
+spin ALGO -1
+spin K2 1
+wait 500
+expect frozen 1
+expect va_on 1
+mark
+wait 2000
+expect rnd_since 0
+expect va_frames_since 0
+expect pulses_since >5
+spin ALGO 1
+spin K4 -1
+spin ALGO -1
+wait 100
+expect frozen 0
+
+# 6. GENERATIVE: the drone through LPG 1 (VCA) struck by the pulser, the sequencer advancing on its pulses (+7 st), the
+#    random values on the timbre: three moments; then everything still (the pulser off, the drone off, the tail gone):
+#    no new picture
+spin K1 1
+wait 100
+expect va_mode 3
+tap ENV
+spin K4 1
+tap LFO
+spin K4 1
+tap LFO
+spin K3 40
+tap EDIT
+spin K1 2
+spin K3 7
+tap PLAY
+press HOME
+release HOME
+spin ALGO -2
+spin K2 1
+wait 500
+expect va_on 1
+shot va_art_a.png
+wait 1200
+shot va_art_b.png
+wait 1400
+shot va_art_c.png
+wait 3000
+shot va_art_d.png
+spin SELECT 4
+spin K1 -2
+wait 100
+expect page 3
+expect pulser 0
+tap PLAY
+press HOME
+release HOME
+spin ALGO -2
+spin K2 1
+wait 3000
+expect va_on 1
+expect drone 0
+mark
+wait 3000
+expect va_frames_since 0
+
+# 7. the setting kept: XY, SAVE on SETUP (the settings only: no preset written), a power-on: XY; OFF: never up
+spin K1 -2
+wait 100
+expect va_mode 1
+expect dirty 1
+tap SAVE
+wait 100
+expect dirty 0
+expect pr_writes 0
+reboot
+wait 600
+expect va_mode 1
+expect va_on 0
+press HOME
+release HOME
+spin ALGO -2
+spin K1 3
+wait 100
+expect va_mode 4
+wait 40000
+expect va_on 0
+spin K2 1
+wait 300
+expect va_on 0
+tap SAVE
+wait 100
+reboot
+wait 600
+expect va_mode 4
+wait 35000
+expect va_on 0
+expect kdrop 0
+expect ev_dropped 0

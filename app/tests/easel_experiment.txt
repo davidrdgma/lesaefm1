@@ -1,4 +1,4 @@
-# EASEL EXPERIMENT (HOME's fifth page, 17: ALGO -1 from PERFORMANCE): K1 SNAPSHOT (up: take, down: recall), K2 AMOUNT
+# EASEL EXPERIMENT (HOME's last page, 17: ALGO -1 from PERFORMANCE): K1 SNAPSHOT (up: take, down: recall), K2 AMOUNT
 # 0..100 %, K3 MUTATE (up), K4 FREEZE (up ON, down OFF). ex_have: a snapshot there; ex_same: the sound now is it
 # (every parameter's base, the matrix, the stages, the macros, the wave); ex_count: mutations since it; ex_last: the
 # last one's changes; ex_takes / ex_recalls; frozen. pvalN: parameter N as the engine has it (1 PM, 2 FOLD, 8 PITCH
@@ -24,7 +24,7 @@ shot ui_ex_warn.png
 wait 2600
 
 # 2. a preset with cords (FACTORY 6, TEST MATRIX), its snapshot: = NOW
-spin ALGO -3
+spin ALGO -4
 wait 30
 expect page 14
 spin K1 1
@@ -33,7 +33,7 @@ wait 300
 expect pr_kind 1
 expect pr_num 6
 expect mx_used 2
-spin ALGO 3
+spin ALGO 4
 wait 30
 expect page 17
 spin K1 1
@@ -117,7 +117,7 @@ expect ex_same 1
 
 # 7. reproducible: the same sound, the same seed, the same amount: the same variation (M1 as the snapshot; the preset
 #    loaded again (EDITED: the first turn warns, then 5, then 6); the same mutation: equal to it)
-spin ALGO -3
+spin ALGO -4
 wait 30
 spin K2 -1
 wait 100
@@ -127,7 +127,7 @@ spin K2 1
 wait 300
 expect pr_num 6
 expect pr_mod 0
-spin ALGO 3
+spin ALGO 4
 wait 30
 mut_seed 42
 spin K3 1
@@ -136,7 +136,7 @@ spin K1 1
 spin K1 1
 wait 100
 expect ex_takes 3
-spin ALGO -3
+spin ALGO -4
 wait 30
 spin K2 -1
 wait 100
@@ -145,7 +145,7 @@ wait 300
 spin K2 1
 wait 300
 expect pr_mod 0
-spin ALGO 3
+spin ALGO 4
 wait 30
 expect ex_same 0
 mut_seed 42
