@@ -5,7 +5,9 @@
 # period: one block of delay), PULSER -> LPG2 -60 % (channel 2 gated by each pulse), RND1 -> TIMBRE +40 %, RND2 ->
 # MODFREQ +20 % (a second cord on MODFREQ: they add), ENV -> PM +50 % (the PM grows with the attack). See
 # easel_matrix.txt.
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 tap OCT-
 wait 30
 expect octave -1

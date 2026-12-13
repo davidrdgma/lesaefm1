@@ -530,7 +530,8 @@ typedef struct {
 /* what the screen shown needs (main loop -> interrupt): each part of the work only for its own screen, and started
  * afresh when its screen comes back (the meters from silence, the pulser's past empty, the ages unknown): nothing seen
  * on the screen happened while it was not looked at */
-enum { VIS_ENV = 1u, VIS_LPG = 2u, VIS_PULSE = 4u, VIS_RND = 8u, VIS_SEQ = 16u, VIS_RVB = 32u, VIS_MX = 64u };
+enum { VIS_ENV = 1u, VIS_LPG = 2u, VIS_PULSE = 4u, VIS_RND = 8u, VIS_SEQ = 16u, VIS_RVB = 32u, VIS_MX = 64u,
+       VIS_HOME = 128u };                     /* HOME: the pulser's lamp and state (with VIS_LPG, VIS_RND, VIS_SEQ) */
 static volatile uint8_t vis_on;               /* VIS_*: the screen shown (0: none of these) */
 static uint8_t vis_was;                       /* interrupt only: vis_on at the last block */
 static volatile uint32_t vis_work, ph_work;   /* blocks that did snapshot work / ring work since the screen changed */
@@ -612,8 +613,12 @@ static void vis_publish(const float *ch1, const float *ch2, uint32_t n)   /* aud
         if (rise & VIS_PULSE)
             vis_p_age = 100000u;
         vis_p_age = pev.n ? 0u : vis_p_age < 100000u ? vis_p_age + 1u : vis_p_age;
+    } else if (on & VIS_HOME) {               /* HOME: the pulser's lamp only (no ring: no picture of its past) */
+        if (rise & VIS_HOME)
+            vis_p_age = 100000u;
+        vis_p_age = pev.n ? 0u : vis_p_age < 100000u ? vis_p_age + 1u : vis_p_age;
     }
-    if (on & VIS_RND) {                       /* UNCERTAINTY: how long since a draw (the bars' red outline) */
+    if (on & VIS_RND) {                    /* UNCERTAINTY: how long since a draw (the bars' red outline) */
         if (rise & VIS_RND) {
             vis_r_last = rnd.count;
             vis_r_age = 100000u;
@@ -685,7 +690,7 @@ static void vis_commit(uint32_t n)
         vis_pub.pk1 = vis_pk1;
         vis_pub.pk2 = vis_pk2;
     }
-    if (on & VIS_PULSE) {
+    if (on & (VIS_PULSE | VIS_HOME)) {
         vis_pub.pcv = pulse_cv[n - 1u];
         vis_pub.pmode = pulser.mode;
         vis_pub.pactive = pulser.active;
@@ -1111,10 +1116,10 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 /* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
  * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
-       PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGES };   /* RVB: FX; MODOSC, MODDST: SEL; PATCH: the SELECT encoder;
-                                                       * PERF, CLOCK: ALGO */
+       PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGES };   /* RVB: FX; MODOSC, MODDST: SEL; PATCH: the SELECT
+                                                       * encoder; PERF, CLOCK: ALGO; HOME: the HOME button, and at boot */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSER", "UNCERTAINTY", "SEQ", "STAGES", "REVERB", "MODOSC",
-                                             "MODDST", "PATCH", "PERF", "CLOCK"};
+                                             "MODDST", "PATCH", "PERF", "CLOCK", "HOME"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG 1"},
                                                {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
                                                {"MODE", "PERIOD", "EXT", "ENV TRIG"},
@@ -1126,21 +1131,25 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"PITCH", "TIMBRE MOD", "PW", "WAVE"},
                                                {"SOURCE", "DEST", "DEPTH", "STATE"},
                                                {"PORTA", "GLIDE", "PRESSURE", "SEQ PITCH"},
-                                               {"ARP", "SYNC", "DIV", "CLOCK"}};
+                                               {"ARP", "SYNC", "DIV", "CLOCK"},
+                                               {"TIMBRE", "MOTION", "RANDOM", "SPACE"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
 /* The pages in modules. SELECT picks the module (round, at its first page), ALGO the page within it (round), or the
- * module's mode where it has one page: ENV the envelope's mode, PATCH the slot. HOME: the main screen (OSC). The panel's
- * buttons go straight to theirs (as before: ENV, GLO, LFO, SEL, FX, EDIT; again, the next page, then back to OSC). */
-enum { M_OSC, M_ENV, M_MIX, M_PULSE, M_SEQ, M_RVB, M_PERF, M_PATCH, MODULES };
+ * module's mode where it has one page: ENV the envelope's mode, PATCH the slot. HOME (the button; the screen at boot):
+ * the performance screen, outside the round: SELECT from it goes on as from just before the first module (+1 the
+ * complex oscillator, -1 the patch). The panel's buttons go straight to theirs (as before: ENV, GLO, LFO, SEL, FX,
+ * EDIT; again, the next page, then back to OSC). */
+enum { M_OSC, M_ENV, M_MIX, M_PULSE, M_SEQ, M_RVB, M_PERF, M_PATCH, M_HOME, MODULES };
+#define MODULE_ROUND M_HOME                  /* the modules SELECT goes round: all but HOME */
 static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", "DUAL LPG", "PULSER / RANDOM",
-                                                 "SEQUENCER", "SPRING REVERB", "PERFORMANCE", "MODULATION PATCH"};
+                                                 "SEQUENCER", "SPRING REVERB", "PERFORMANCE", "MODULATION PATCH", "HOME"};
 static const uint8_t MODULE_PAGES[MODULES][3] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
                                                  {PAGE_PULSE, PAGE_ROUTE}, {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB},
-                                                 {PAGE_PERF, PAGE_CLOCK}, {PAGE_PATCH}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1};
+                                                 {PAGE_PERF, PAGE_CLOCK}, {PAGE_PATCH}, {PAGE_HOME}};
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1, 1};
 static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "UNCERTAINTY", "STEPS", "STAGES",
-                                            "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "PLAY", "CLOCK"};
+                                            "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "PLAY", "CLOCK", "PERFORMANCE"};
 static uint32_t module_of(uint32_t pg)
 {
     uint32_t m, i;
@@ -1195,7 +1204,7 @@ static void param_text(int id, char *b)
         break;
     }
 }
-static volatile uint8_t page;            /* main loop only */
+static volatile uint8_t page = PAGE_HOME;   /* main loop only; at boot the performance screen (no splash) */
 static int is_mod_enc(uint32_t k) { return k >= (uint32_t)EN_K1 && k <= (uint32_t)EN_K4; }
 static const char *mod_name(uint32_t k) { return MOD_NAME[page][k - (uint32_t)EN_K1]; }
 static void time_text(int32_t ms, char *b)   /* 5MS, 150MS, 1.5S, 10S */
@@ -1237,6 +1246,16 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
                     text_cat(b, "--");
                 break;
             }
+        }
+        return;
+    }
+    if (page == PAGE_HOME) {                 /* the performance controls: the parameters they are, their real values */
+        b[0] = 0;
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  int_text(fold_pct, b); text_cat(b, "%"); break;       /* TIMBRE: the fold (OSC's K3) */
+        case 1:  time_text(period_ms(), b); break;                     /* MOTION: the pulser's period (PULSER's K2) */
+        case 2:  int_text(rnd_tim_pct, b); text_cat(b, "%"); break;    /* RANDOM: random -> timbre (UNCERTAINTY's K3) */
+        default: int_text(rvb_amt, b); text_cat(b, "%"); break;        /* SPACE: the reverb's amount (REVERB's K1) */
         }
         return;
     }
@@ -1412,6 +1431,11 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
         }
         return 1;
     }
+    case PAGE_HOME:                          /* MOTION up: more motion, a shorter period (its cap: the period's index,
+                                              * reversed) */
+        *v = kk == 0 ? fold_pct : kk == 1 ? PERIOD_N - 1 - clamp(pulse_per_i, 0, PERIOD_N - 1) : kk == 2 ? rnd_tim_pct : rvb_amt;
+        *hi = kk == 1 ? PERIOD_N - 1 : PCT_MAX;
+        return 1;
     case PAGE_PATCH:
         *v = kk == 0 ? pat_src[s] : kk == 1 ? pat_dst[s] : kk == 2 ? pat_depth[s] : pat_state[s];
         *lo = kk == 2 ? -100 : 0;
@@ -1435,7 +1459,14 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
 static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e detents */
 {
     char t[12];
-    if (page == PAGE_PERF) {
+    if (page == PAGE_HOME) {                 /* the same variables as their modules' knobs: one value, two places */
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  fold_pct = clamp(fold_pct + e, 0, PCT_MAX); break;
+        case 1:  pulse_per_i = clamp(pulse_per_i - e, 0, PERIOD_N - 1); break;   /* up: faster */
+        case 2:  rnd_tim_pct = clamp(rnd_tim_pct + e, 0, PCT_MAX); break;
+        default: rvb_amt = clamp(rvb_amt + e, 0, PCT_MAX); break;
+        }
+    } else if (page == PAGE_PERF) {
         switch (k - (uint32_t)EN_K1) {
         case 0:  porta_i = clamp(porta_i + e, 0, PORTA_MODES - 1); break;
         case 1:  glide_i = clamp(glide_i + e, 0, GLIDE_N - 1); break;
@@ -1746,9 +1777,11 @@ static void input(void)
                 seq_step_req = 1;
                 app_say("SEQ", seq_adv_i == ADV_OFF ? "OFF" : "STEP");
             }
-        } else if (k == B_HOME) {                /* the main screen: the complex oscillator */
-            page = PAGE_OSC;
-            app_say("HOME", MODULE_NAME[M_OSC]);
+        } else if (k == B_HOME) {                /* the main screen: the performance screen, from anywhere. (On its press,
+                                                  * as before: SEQ pressed while HOME is held still resets the sequencer,
+                                                  * whatever the page; HOME then shows the main screen, as it did) */
+            page = PAGE_HOME;
+            app_say("HOME", "PERFORMANCE");
         } else if (k == B_ARP) {                 /* the pulser's manual trigger (TRIG: one cycle; CYCLE: restart) */
             pulse_manual_req = 1;
             app_say("PULSER", pulse_mode_i == EASEL_PULSER_OFF ? "OFF" : "TRIGGER");
@@ -1790,8 +1823,9 @@ static void input(void)
         if (k == EN_ALGO && FM1B_BLE_CENTRAL && ui.looking) {
             btdev_choose(btdev_pick() + e);
             ble_device_say();
-        } else if (k == EN_SELECT) {             /* the module: round, at its first page */
-            uint32_t m = (uint32_t)(((int32_t)module_of(page) + e % MODULES + MODULES) % MODULES);
+        } else if (k == EN_SELECT) {             /* the module: round, at its first page (HOME: just before the first) */
+            int32_t cur = page == PAGE_HOME ? (e > 0 ? -1 : 0) : (int32_t)module_of(page);
+            uint32_t m = (uint32_t)((cur + e % MODULE_ROUND + MODULE_ROUND) % MODULE_ROUND);
             page = MODULE_PAGES[m][0];
             app_say(MODULE_NAME[m], MODULE_NPAGES[m] > 1 ? TAB_NAME[page] : "");
         } else if (k == EN_ALGO && page == PAGE_ENV) {   /* ENV: the envelope's mode */
@@ -1880,6 +1914,7 @@ static struct {
     char foot[40];                           /* what the panels' footer shows */
     uint32_t sc_last_dec;                    /* the last picture's samples per point, its period (x 100) and trigger */
     int32_t sc_last_per100, sc_last_k0_100;
+    uint32_t hm_sig[5], hm_at, n_hm, hm_px;  /* HOME: each activity cell's signature as drawn; when; how often, pixels */
     int8_t pf_lamp[EASEL_MX_DST_COUNT];      /* PATCH: each destination's lamp as drawn, when the field was last drawn */
     uint32_t pf_at, lamp_at, n_pf, n_lamp, pf_px;   /* whole, lamps; how often each; their pixels */
 } scr;
@@ -3334,19 +3369,190 @@ static void pf_box(uint32_t now, int all)
         scr.lamp_at = now;
 }
 
+/* HOME, the performance screen (at boot, and from anywhere with HOME): the instrument at a glance and four knobs to play
+ * it. The band (rows 32..51) is the preset's place: BANK and its name, empty (--) until presets exist. The display
+ * (10, 59, 220 x 59): five cells, what really happens, from the engine's snapshot (VIS_HOME: the pulser's lamp and
+ * state; VIS_RND, VIS_SEQ, VIS_LPG as their own screens take them):
+ *   PULSER   a lamp lit 0.15 s at each firing, its ramp (a bar), its state (OFF, IDLE, RAMP, CYCLE)
+ *   RANDOM   the four held values (bars, outlined red 0.15 s after a draw), what draws them (KEYS, PULSE, BOTH, SEQ)
+ *   SEQ      the stages' values (past the length: grey), the one it stands on red (outlined only: not played yet),
+ *            what advances it (OFF, MANUAL, PULSE, KEYS, P+K)
+ *   LPG 1, 2 the vactrol cell (how open: blue) and the channel's output (a peak meter, -48 .. 0 dB: black), the mode
+ * K1..K4 the approved columns: TIMBRE the fold (OSC's K3), MOTION the pulser's period (PULSER's K2: up, faster),
+ * RANDOM random -> timbre (UNCERTAINTY's K3), SPACE the reverb's amount (REVERB's K1): the same variables, so a value
+ * set here is the module's, and the other way round; shown in their units. Each cell drawn alone when what it shows
+ * changes (25 a second at most, all from one copy of the snapshot); the band, the names, the footer with the page. */
+#define HM_T 15                               /* a bar's top and bottom rows in the display */
+#define HM_B 41
+#define HM_IN (HM_B - HM_T - 1)               /* a bar's inner height: its fill 0 .. HM_IN */
+#define HM_CELLS 5
+static const uint8_t HM_X[HM_CELLS] = {0, 46, 96, 140, 180}, HM_W[HM_CELLS] = {46, 50, 44, 40, 40};
+static const char *const HM_NAME[HM_CELLS] = {"PULSER", "RANDOM", "SEQ", "LPG 1", "LPG 2"};
+
+static int32_t hm_fill(float x) { return (int32_t)(fm_clampf(x, 0.0f, 1.0f) * (float)HM_IN + 0.5f); }
+
+static int32_t hm_db_fill(float pk)          /* a channel's peak: -48 .. 0 dB of its full level (0.25) */
+{
+    float db = pk > 1e-6f ? 6.0206f * fm_log2f(pk * 4.0f) : -120.0f;
+    return hm_fill((db + 48.0f) / 48.0f);
+}
+
+static void hm_bar(int32_t x, int32_t w, int32_t f, uint16_t edge, uint16_t ink)   /* a bar, f rows lit from below */
+{
+    cv_rect(x, HM_T, w, HM_B - HM_T + 1, edge);
+    cv_rect(x + 1, HM_T + 1, w - 2, HM_IN, C_ALU);
+    cv_rect(x + 1, HM_B - f, w - 2, f, ink);
+}
+
+/* what cell c shows, as numbers (q), from the snapshot and the knobs: its signature, and all it draws from */
+static uint32_t hm_state(int c, const vis_t *v, int32_t *q)
+{
+    uint32_t h = 2166136261u, i, n = 0;
+    int32_t live;
+    switch (c) {
+    case 0:                                   /* PULSER: lamp, ramp, state */
+        live = (v->valid & VIS_HOME) != 0;
+        q[n++] = live && v->p_age < LAMP_BLOCKS;
+        q[n++] = live && v->pmode != EASEL_PULSER_OFF ? hm_fill(v->pcv) : 0;
+        q[n++] = !live ? -1 : v->pmode == EASEL_PULSER_OFF ? 0 : v->pmode == EASEL_PULSER_CYCLE ? 3 : v->pactive ? 2 : 1;
+        break;
+    case 1:                                   /* RANDOM: draw, the four values, the trigger */
+        live = (v->valid & VIS_RND) != 0;
+        q[n++] = live && v->r_age < LAMP_BLOCKS;
+        for (i = 0; i < EASEL_RND_N; i++)
+            q[n++] = live ? hm_fill(v->rv[i]) : 0;
+        q[n++] = rnd_trig_src;
+        break;
+    case 2:                                   /* SEQ: where, played, the length, the values, the advance */
+        live = (v->valid & VIS_SEQ) != 0;
+        q[n++] = live ? (int32_t)v->sstage : -1;
+        q[n++] = live && v->sstarted;
+        q[n++] = seq_len;
+        for (i = 0; i < EASEL_SEQ_STAGES; i++)
+            q[n++] = hm_fill((float)seq_val[i] * 0.01f);
+        q[n++] = seq_adv_i;
+        break;
+    default:                                  /* LPG 1, 2: cell, output, mode */
+        live = (v->valid & VIS_LPG) != 0;
+        q[n++] = live ? hm_fill(c == 3 ? v->cell1 : v->cell2) : 0;
+        q[n++] = live ? hm_db_fill(c == 3 ? v->pk1 : v->pk2) : 0;
+        q[n++] = c == 3 ? lpg_mode_i : lpg2_mode_i + LPG_VCA;
+        break;
+    }
+    for (i = 0; i < n; i++)
+        h = sig_mix(h, q[i]);
+    return h;
+}
+
+static void hm_cell(int c, const int32_t *q)  /* cell c, from q (hm_state) */
+{
+    static const char *const PSTATE[4] = {"OFF", "IDLE", "RAMP", "CYCLE"};
+    int32_t w = HM_W[c], cx = w / 2, i;
+    const char *low = "";
+    cv_begin((uint32_t)w, SC_H, C_ALU);
+    cv_rect(0, 0, w, 1, C_BLUE);              /* the display's frame, this cell's part; the rule between cells */
+    cv_rect(0, SC_H - 1, w, 1, C_BLUE);
+    if (c == 0)
+        cv_rect(0, 0, 1, SC_H, C_BLUE);
+    else
+        cv_rect(0, 4, 1, SC_H - 8, O_GRID);
+    if (c == HM_CELLS - 1)
+        cv_rect(w - 1, 0, 1, SC_H, C_BLUE);
+    text_at(cx, 4, &ES_B10, HM_NAME[c], C_BLUE, 1);
+    switch (c) {
+    case 0:
+        cv_disk(13, (HM_T + HM_B) / 2, 64, C_BLK);
+        cv_disk(13, (HM_T + HM_B) / 2, 36, q[0] ? C_RED : C_ALU);
+        hm_bar(26, 10, q[1], q[2] > 0 ? C_BLUE : O_GRID, C_BLUE);
+        low = q[2] >= 0 ? PSTATE[q[2]] : "";
+        break;
+    case 1:
+        for (i = 0; i < (int32_t)EASEL_RND_N; i++)
+            hm_bar(8 + 9 * i, 7, q[1 + i], q[0] ? C_RED : C_BLUE, C_BLUE);
+        low = TRIG_NAME[clamp(q[5], 0, TRIG_COUNT - 1)];
+        break;
+    case 2:
+        for (i = 0; i < (int32_t)EASEL_SEQ_STAGES; i++) {
+            int on = i == q[0], in = i < q[2];
+            hm_bar(4 + 8 * i, 6, q[3 + i], on ? C_RED : in ? C_BLUE : O_GRID, on && q[1] ? C_RED : in ? C_BLUE : O_GRID);
+        }
+        low = ADV_NAME[clamp(q[8], 0, ADV_COUNT - 1)];
+        break;
+    default:
+        hm_bar(8, 10, q[0], C_BLUE, C_BLUE);  /* the cell */
+        hm_bar(22, 10, q[1], C_BLUE, C_BLK);  /* the output */
+        low = LPG_NAME[clamp(q[2], 0, LPG_MODES - 1)];
+        break;
+    }
+    text_at(cx, 46, &ES_R10, low, C_BLK, 1);
+    ui_blit(SC_X + HM_X[c], SC_Y);
+    scr.hm_px += (uint32_t)w * SC_H;
+    scr.n_hm++;
+}
+
+static void hm_box(uint32_t now, int all)
+{
+    vis_t v;
+    int32_t q[HM_CELLS][12];
+    uint32_t s[HM_CELLS];
+    int c, drew = 0;
+    vis_take(&v);                             /* one copy: every cell drawn this frame shows the same moment */
+    for (c = 0; c < HM_CELLS; c++)
+        s[c] = hm_state(c, &v, q[c]);
+    if (!all && now - scr.hm_at < SCOPE_MS)
+        return;
+    for (c = 0; c < HM_CELLS; c++)
+        if (all || s[c] != scr.hm_sig[c]) {
+            scr.hm_sig[c] = s[c];
+            hm_cell(c, q[c]);
+            drew = 1;
+        }
+    if (drew)
+        scr.hm_at = now;
+}
+
+static int32_t text_at_x(int32_t x, int32_t cap_y, const felucca_font_t *f, const char *s, uint16_t c)
+{                                             /* text_at, left-aligned, giving its end */
+    text_at(x, cap_y, f, s, c, 0);
+    return x + text_w(f, s);
+}
+
+static void hm_static(void)                   /* a new page: the preset's band, the names, the margins */
+{
+    int32_t x;
+    cv_begin(240, 27, C_ALU);                 /* rows 32..58 */
+    cv_rect(10, 0, 220, 20, C_BLUE);
+    x = text_at_x(16, (20 - cap_h(&ES_B10)) / 2, &ES_B10, "BANK", O_LIGHT);
+    text_at(x + 6, (20 - cap_h(&ES_B14)) / 2, &ES_B14, "--", O_LIGHT, 0);   /* (no presets yet: nothing to name) */
+    cv_rect(72, 4, 1, 12, O_LIGHT);
+    x = text_at_x(80, (20 - cap_h(&ES_B10)) / 2, &ES_B10, "PRESET", O_LIGHT);
+    text_at(x + 6, (20 - cap_h(&ES_B14)) / 2, &ES_B14, "--", O_LIGHT, 0);
+    ui_blit(0, 32);
+    pnl_labels_draw();
+    lcd_fill(0, 59, 10, 61, C_ALU);           /* the margins (as pnl_static) */
+    lcd_fill(230, 59, 10, 61, C_ALU);
+    lcd_fill(10, 118, 220, 2, C_ALU);
+    lcd_fill(0, O_COL_Y, O_COL_X, O_COL_H, C_ALU);
+    lcd_fill(O_COL_X + 4 * O_COL_W, O_COL_Y, 240 - O_COL_X - 4 * O_COL_W, O_COL_H, C_ALU);
+    scr.px += 2u * 10u * 61u + 220u * 2u + 2u * 8u * O_COL_H;
+}
+
 static void screen(uint32_t now)
 {
     int all = scr.page != page;
     uint32_t m = module_of(page);
-    int panel = m == M_OSC || m == M_ENV || m == M_MIX || m == M_PULSE || m == M_SEQ || m == M_RVB || m == M_PATCH;
+    int panel = m == M_OSC || m == M_ENV || m == M_MIX || m == M_PULSE || m == M_SEQ || m == M_RVB || m == M_PATCH ||
+                m == M_HOME;
     char t[80];                               /* (panel: the definitive screens) */
     vis_on = m == M_ENV ? VIS_ENV : m == M_MIX ? VIS_LPG : m == M_PULSE ? (page == PAGE_PULSE ? VIS_PULSE : VIS_RND)
-           : m == M_SEQ ? VIS_SEQ : m == M_RVB ? VIS_RVB : m == M_PATCH ? VIS_MX : 0u;   /* the engine's snapshot: only
-                                                                                          * what is shown */
+           : m == M_SEQ ? VIS_SEQ : m == M_RVB ? VIS_RVB : m == M_PATCH ? VIS_MX
+           : m == M_HOME ? VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG : 0u;   /* the engine's snapshot: only what is shown */
     if (all) {                                /* a new page: every region */
         scr.page = page;
         scr.n_full++;
-        if (m == M_PATCH)
+        if (m == M_HOME)
+            hm_static();
+        else if (m == M_PATCH)
             pf_static();
         else if (panel)
             pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : m == M_MIX ?
@@ -3369,6 +3575,8 @@ static void screen(uint32_t now)
         pnl_sliders(all);
         if (m == M_PATCH)
             pf_box(now, all);
+        else if (m == M_HOME)
+            hm_box(now, all);
         else if (m == M_OSC)
             scope(now, all);
         else if (m == M_ENV)
@@ -3469,7 +3677,7 @@ int app_expect(const char *what, int *got)
         *got = fold_pct;
     else if (!strcmp(what, "am"))            /* K4: % */
         *got = am_pct;
-    else if (!strcmp(what, "page"))          /* 0 OSC, 1 ENV */
+    else if (!strcmp(what, "page"))          /* PAGE_*: 0 OSC, 1 ENV .. 13 HOME */
         *got = page;
     else if (!strcmp(what, "attack_ms"))     /* ENV page K1..K4 */
         *got = env_ms(env_a_i);
@@ -3632,7 +3840,7 @@ int app_expect(const char *what, int *got)
         *got = spring.active;
     else if (!strncmp(what, "seq_pulse", 9) && what[9] >= '1' && what[9] <= '5' && !what[10])   /* seq_pulse1..5 */
         *got = seq_pulse_on[what[9] - '1'];
-    else if (!strcmp(what, "module"))        /* M_*: 0 OSC 1 ENV 2 MIX 3 PULSE 4 SEQ 5 RVB 6 PERF 7 PATCH */
+    else if (!strcmp(what, "module"))        /* M_*: 0 OSC 1 ENV 2 MIX 3 PULSE 4 SEQ 5 RVB 6 PERF 7 PATCH 8 HOME */
         *got = (int)module_of(page);
     else if (!strcmp(what, "scope_caps"))    /* captures the audio interrupt completed */
         *got = (int)sc_caps;
@@ -3660,6 +3868,12 @@ int app_expect(const char *what, int *got)
         *got = (int)scr.n_tabs;
     else if (!strcmp(what, "ui_box"))        /* ENV / LPG displays drawn */
         *got = (int)scr.n_box;
+    else if (!strcmp(what, "hm_cells"))      /* HOME: activity cells drawn (each alone); their pixels / 100 */
+        *got = (int)scr.n_hm;
+    else if (!strcmp(what, "hm_px100"))
+        *got = (int)(scr.hm_px / 100u);
+    else if (!strcmp(what, "hm_ago"))        /* ms since a cell was last drawn */
+        *got = (int)(plat_ms() - scr.hm_at);
     else if (!strcmp(what, "pf_full"))       /* PATCH: the field drawn whole; a lamp's box alone; their pixels / 100 */
         *got = (int)scr.n_pf;
     else if (!strcmp(what, "pf_lamps"))

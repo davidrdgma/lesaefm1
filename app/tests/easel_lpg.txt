@@ -2,7 +2,9 @@
 # K2 sustain, K3 decay, K4 the LPG (OFF = bypass, VCA, LPF, BOTH). Times: 1 2 3 5 7 10 15 20 30 50 70 100 150 200
 # 300 500 700 1000 1500 2000 3000 5000 7000 10000 ms (attack 5, decay 500 at boot: steps 3 and 15; sustain 0, then the
 # same table). WAVs checked by tools/analyse_lpg.py (tools/run_proto.sh). Sine A3 = 220 Hz unless said.
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 expect page 0
 expect lpg 0
 expect lpgmix 0

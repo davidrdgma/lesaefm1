@@ -2,7 +2,9 @@
 # K2 level 2 (%), K3 LPG 2 (VCA, LPF, BOTH), K4 its source (ENV, OPEN, PULSE, SEQ: easel_pulse.txt, easel_seq.txt). Channel 1: the complex oscillator through LPG 1
 # (or its bypass); channel 2: the modulation oscillator's own signal through LPG 2. WAVs checked by tools/analyse_mix.py
 # and tools/analyse_lpg.py (tools/run_proto.sh). Drone on A3 = 220 Hz; the modulator at 1.5 x: channel 2 at 330 Hz.
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 expect page 0
 expect mix1 100
 expect mix2 0

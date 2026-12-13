@@ -147,7 +147,7 @@ expect drone 0
 press HOME
 release HOME
 wait 100
-expect page 0
-expect cap_on 0
+expect page 13
+expect cap_on 154
 expect kdrop 0
 expect ev_dropped 0

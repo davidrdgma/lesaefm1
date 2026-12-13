@@ -1,0 +1,159 @@
+# EASEL UI: HOME, the performance screen: the screen at boot, and HOME from anywhere. Its display from the engine's
+# snapshot (cap_on 154: VIS_HOME 128 + VIS_SEQ 16 + VIS_RND 8 + VIS_LPG 2): PULSER, RANDOM, SEQ, LPG 1, LPG 2, each
+# cell drawn alone when it changes (hm_cells; hm_ago: ms since one was drawn). K1 TIMBRE = the fold (fold), K2 MOTION =
+# the pulser's period (period_ms; up: shorter), K3 RANDOM = random -> timbre (rnd_tim), K4 SPACE = the reverb's amount
+# (rvb_amt). SELECT from HOME: +1 the complex oscillator, -1 the patch. Screenshots: ui_home_*.
+wait 600
+expect page 13
+expect module 8
+expect cap_on 154
+expect hm_cells <20
+expect fold 0
+expect period_ms 250
+expect rnd_tim 0
+expect rvb_amt 0
+expect pulser 0
+shot ui_home_boot.png
+
+# 1. playing: a key: LPG 1 off (bypass: its output, the oscillator's, lit); LPG 2 (BOTH, on the envelope) opens and
+#    its output shows, as on the DUAL LPG screen (before the mixer: channel 2 is at 0 % in the mix at boot)
+key 7 down 100
+wait 300
+expect note 60
+expect vis_pk1 >150
+expect vis_pk2 >100
+shot ui_home_play.png
+key 7 up
+wait 300
+
+# 2. generative: the pulser cycling (250 ms) strikes the envelope; it draws the random values (pitch +-7 st) and advances
+#    the sequencer (+12 st at 100 %); LPG 1 VCA on the envelope; channel 2 at 60 %; the drone; then HOME
+tap LFO
+spin K1 2
+spin K4 1
+tap LFO
+spin K2 7
+tap EDIT
+spin K1 2
+spin K3 12
+tap ENV
+spin K4 1
+tap GLO
+spin K2 60
+tap PLAY
+press HOME
+release HOME
+wait 1500
+expect page 13
+expect pulser 2
+expect seq_adv 2
+expect pu_count >4
+expect sou_count >4
+expect sq_started 1
+expect vis_cell1 >0
+expect vis_pk2 >0
+shot ui_home_gen.png
+
+# 3. the four knobs: TIMBRE 40 %, MOTION 3 up (250 -> 100 ms), RANDOM 50 %, SPACE 35 %
+spin K1 40
+spin K2 3
+spin K3 50
+spin K4 35
+wait 400
+expect fold 40
+expect period_ms 100
+expect rnd_tim 50
+expect rvb_amt 35
+expect rvb_active 1
+shot ui_home_knobs.png
+
+# 4. one value, two places: the modules' own knobs show (and move) the same ones
+tap FX
+wait 30
+expect page 7
+spin K1 -5
+wait 30
+expect rvb_amt 30
+press HOME
+release HOME
+wait 30
+expect page 13
+expect rvb_amt 30
+spin K2 -3
+wait 30
+expect period_ms 250
+
+# 5. the sequencer's reset from its own page: HOME held + SEQ (stage 1, no step), HOME shows the main screen
+tap EDIT
+wait 30
+expect page 5
+spin K1 -1
+wait 30
+expect seq_adv 1
+tap SEQ
+wait 30
+expect sq_stage >0
+press HOME
+tap SEQ
+release HOME
+wait 30
+expect seq_stage 1
+expect page 13
+
+# 6. SELECT from HOME: +1 the complex oscillator, -1 the patch; ALGO: one page
+spin SELECT 1
+wait 30
+expect page 0
+expect module 0
+tap HOME
+wait 30
+expect page 13
+spin SELECT -1
+wait 30
+expect page 10
+tap HOME
+wait 30
+spin ALGO 1
+wait 30
+expect page 13
+
+# 7. all still: the pulser off, the drone off, the tail gone: no cell drawn for a second
+tap PLAY
+tap LFO
+spin K1 -2
+tap HOME
+wait 2500
+expect page 13
+expect drone 0
+expect pulser 0
+expect hm_ago >900
+
+# 8. back as at boot
+spin K1 -40
+spin K3 -50
+spin K4 -30
+tap LFO
+spin K4 -1
+tap LFO
+spin K2 -7
+tap EDIT
+spin K1 -1
+spin K3 -12
+tap ENV
+spin K4 -1
+tap GLO
+spin K2 -60
+tap HOME
+wait 300
+expect fold 0
+expect rnd_tim 0
+expect rvb_amt 0
+expect env_trig 0
+expect rnd_pitch 0
+expect seq_adv 0
+expect seq_pitch 0
+expect lpg 0
+expect mix2 0
+expect page 13
+expect kdrop 0
+expect ev_dropped 0

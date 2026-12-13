@@ -2,7 +2,9 @@
 # ALGO the mode: SUSTAINED (at boot: the envelope as before) or TRANSIENT. TIME_MS: 1 2 3 5 7 10 15 20 30 50 70 100 150
 # 200 300 500 700 1000 1500 2000 3000 5000 7000 10000 15000 20000 30000 60000 ms (attack 5, decay 500 at boot: steps 3
 # and 15; sustain 0, then the same table). WAVs checked by tools/analyse_lpg.py (tools/run_proto.sh). Sine A3 = 220 Hz.
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 expect env_mode 0
 expect env_stage 0
 expect envcv1000 0

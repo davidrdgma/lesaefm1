@@ -1,7 +1,9 @@
 # EASEL prototype, performance demo 1: simulated key pressure through the matrix. A held C4 with a bright timbre
 # (ratio 2, PM 0.30, LPG 1 BOTH on the envelope): PRESSURE -> TIMBRE +60 %, PRESSURE -> PM +40 %, PRESSURE -> PITCH
 # +2 % (a slight rise: +0.48 st at full). The pressure swells and fades twice (0..100 %, in steps the matrix smooths).
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 spin K1 3
 spin K2 6
 wait 30

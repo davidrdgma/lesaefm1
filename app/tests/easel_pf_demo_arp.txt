@@ -2,7 +2,9 @@
 # Continue. A minor seventh chord (A3 C4 E4 G4) held: UP for two bars, UPDOWN, RANDOM; Stop holds the pattern, Continue
 # goes on, the chord changes (D4 F4 A4 C5) under it. The arpeggio's notes strike a TRANSIENT envelope (1 ms, 150 ms)
 # through LPG 1 (BOTH); ratio 2, PM 0.35, fold 10 %, reverb 20 %.
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 spin K1 3
 spin K2 7
 spin K3 10

@@ -121,7 +121,9 @@ expect cap_work >80
 expect ring_work 0
 press HOME
 release HOME
-wait 1000
+spin SELECT 1
+wait 999
+expect page 0
 expect cap_on 0
 expect cap_work 0
 expect ring_work 0

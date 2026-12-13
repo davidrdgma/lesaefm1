@@ -3,7 +3,9 @@
 # and draw random values (pitch +-3, timbre 40 %); channel 2 (the modulator at 1.5 x) through LPG 2 (VCA) on the
 # pulser's ramp at 50 %; PM 0.25, fold 20 %; reverb 45 %, 3 s, damping 50 %, character 60 %. 9 s, then the pulser
 # stops and the springs ring out.
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 spin K1 2
 spin K2 5
 spin K3 20

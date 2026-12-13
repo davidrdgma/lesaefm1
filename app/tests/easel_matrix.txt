@@ -3,7 +3,9 @@
 # 2 TIMBRE 3 AM 4 MODFREQ 5 LPG1 6 LPG2 7 PERIOD), K3 the depth (-100..+100 %), K4 EMPTY / OFF / ON. mxvN: destination
 # N's offset in its unit x 1000 (PITCH: semitones). The drone holds the envelope at 1 (SUSTAINED): ENV is a steady 1.
 # WAVs checked by tools/analyse_wav.py, analyse_lpg.py, analyse_mix.py (tools/run_proto.sh). Sine A3 = 220 Hz.
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 expect page 0
 expect mx_busy 0
 expect mx_used 0

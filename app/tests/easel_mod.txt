@@ -1,7 +1,9 @@
 # EASEL prototype: the modulation's sound. K1 ratio (1.000 at boot: table step 4), K2 PM index (0.05 turns a detent),
 # K3 fold (% a detent), K4 AM depth (% a detent). Each WAV is checked by tools/analyse_mod.py against a model of the core.
 # Drone at A3 = 220 Hz unless said; sine unless said.
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 tap PLAY
 wait 30
 expect drone 1

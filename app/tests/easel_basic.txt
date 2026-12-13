@@ -1,7 +1,9 @@
 # EASEL prototype: boot state, PLAY drone, K1..K4 (modulation: ratio, PM, fold, AM) start at zero and do not pitch
 # (keyboard tests: easel_keys.txt; the modulation's sound: easel_mod.txt)
-wait 600
+wait 599
 shot boot.png
+# (the screen at boot is HOME; the steps below are on the complex oscillator: SELECT +1, 1 ms)
+spin SELECT 1
 expect lastnote 57
 expect pitch100 22000
 expect note -1

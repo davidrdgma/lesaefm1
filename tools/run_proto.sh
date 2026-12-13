@@ -62,7 +62,7 @@ echo "== 4/16 scripted runs"
 SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix easel_pulse easel_seq easel_rvb easel_rvb_demo
          easel_rvb_gen easel_osc2 easel_osc2_demo easel_env easel_env_demo easel_matrix easel_mx_demo_multi
          easel_mx_demo_organic easel_mx_demo_seqgen easel_mx_demo_drone easel_perf easel_pf_demo_press easel_pf_demo_porta
-         easel_pf_demo_seqcont easel_pf_demo_arp easel_ui easel_ui_env easel_ui_pulse easel_ui_seq easel_ui_patch"
+         easel_pf_demo_seqcont easel_pf_demo_arp easel_ui easel_ui_env easel_ui_pulse easel_ui_seq easel_ui_patch easel_ui_home"
 for t in $SCRIPTS; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log

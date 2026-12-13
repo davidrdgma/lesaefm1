@@ -3,7 +3,9 @@
 # oscillator's picture from the audio interrupt's capture, phase-triggered; the regions drawn only when they change).
 # Modules: 0 OSC (pages 0 MAIN, 8 MOD OSC, 9 MOD DEST), 1 ENV (1), 2 MIX (2), 3 PULSE (3, 4 ROUTING), 4 SEQ (5, 6 STAGES),
 # 5 RVB (7), 6 PERF (11 PLAY, 12 CLOCK), 7 PATCH (10). Screenshots: tools/run_proto.sh keeps the ui_*.png.
-wait 600
+# (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+spin SELECT 1
+wait 599
 expect page 0
 expect module 0
 expect ui_full 1
@@ -211,17 +213,17 @@ spin SELECT -11
 wait 30
 expect page 10
 
-# 6. HOME: the main screen, from anywhere
+# 6. HOME: the main screen (the performance screen, page 13), from anywhere
 press HOME
 release HOME
 wait 30
-expect page 0
+expect page 13
 tap EDIT
 tap EDIT
 expect page 6
 tap HOME
 wait 30
-expect page 0
+expect page 13
 
 # 7. the direct buttons: as before (again: the module's next page, then the main screen)
 tap ENV
@@ -272,8 +274,8 @@ release HOME
 wait 30
 expect seq_stage 1
 expect seq_steps 2
-expect page 0
-spin SELECT 4
+expect page 13
+spin SELECT 5
 spin K1 -1
 wait 30
 expect seq_adv 0
@@ -290,5 +292,5 @@ key 7 up
 press HOME
 release HOME
 wait 200
-shot ui_osc_back.png
-expect page 0
+shot ui_home_back.png
+expect page 13
