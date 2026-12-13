@@ -236,7 +236,7 @@ wait 30
 expect pulser 2
 tap LFO
 wait 30
-spin K1 2
+spin K4 2
 wait 30
 expect lpg1_src 2
 press HOME
@@ -269,7 +269,7 @@ expect page 3
 spin K1 -2
 tap LFO
 wait 30
-spin K1 -2
+spin K4 -2
 wait 30
 expect pulser 0
 expect lpg1_src 0

@@ -197,14 +197,14 @@ enum { EVB_KEYS = 1, EVB_PULSE = 2, EVB_SEQ = 4 };        /* the event sources, 
 static const uint8_t TRIG_MASK[TRIG_COUNT] = {EVB_KEYS, EVB_PULSE, EVB_KEYS | EVB_PULSE, EVB_SEQ};
 enum { EXT_OFF, EXT_KEYS, EXT_COUNT };   /* the pulser's external trigger */
 static const char *const EXT_NAME[EXT_COUNT] = {"OFF", "KEYS"};
-static volatile int32_t pulse_mode_i;    /* PULSE page K1: EASEL_PULSER_OFF.. */
-static volatile int32_t pulse_per_i = 8; /* K2: PERIOD_MS index: 250 ms */
-static volatile int32_t rnd_pitch_st;    /* K3: random -> pitch, +- semitones, 0..24 */
-static volatile int32_t rnd_tim_pct;     /* K4: random -> timbre (fold), 0..100 % */
-static volatile int32_t lpg1_src = SRC_ENV;       /* ROUTE page K1: LPG 1's control source */
-static volatile int32_t env_trig_src = TRIG_KEYS; /* K2: what strikes the envelope */
-static volatile int32_t pulse_ext = EXT_OFF;      /* K3: note-ons trigger the pulser */
-static volatile int32_t rnd_trig_src = TRIG_PULSE;/* K4: what draws new random values */
+static volatile int32_t pulse_mode_i;    /* PULSER page K1: EASEL_PULSER_OFF.. */
+static volatile int32_t pulse_per_i = 8; /* PULSER K2: PERIOD_MS index: 250 ms */
+static volatile int32_t rnd_pitch_st;    /* UNCERTAINTY K2: random -> pitch, +- semitones, 0..24 */
+static volatile int32_t rnd_tim_pct;     /* UNCERTAINTY K3: random -> timbre (fold), 0..100 % */
+static volatile int32_t lpg1_src = SRC_ENV;       /* UNCERTAINTY K4: LPG 1's control source */
+static volatile int32_t env_trig_src = TRIG_KEYS; /* PULSER K4: what strikes the envelope */
+static volatile int32_t pulse_ext = EXT_OFF;      /* PULSER K3: note-ons trigger the pulser */
+static volatile int32_t rnd_trig_src = TRIG_PULSE;/* UNCERTAINTY K1: what draws new random values */
 static volatile uint8_t pulse_manual_req;         /* the ARP button: main loop -> audio interrupt */
 static int32_t period_ms(void) { return PERIOD_MS[clamp(pulse_per_i, 0, PERIOD_N - 1)]; }
 
@@ -492,35 +492,109 @@ static void scope_take(const float *x, uint32_t n)   /* audio interrupt: the blo
 }
 
 /* --------------------------------------------------------- the panels' view of the engine --- */
-/* The ENVELOPE GENERATOR and DUAL LOW PASS GATE screens see the engine only through this snapshot, which the audio
- * interrupt publishes at the end of each block while one of them is shown (vis_on): the envelope's stage, level and
- * sustain progress, the two vactrol cells, and each channel's output (after its LPG, before the mixer) as a peak meter
- * with a release. A sequence count around the writes (odd: being written) gives the main loop a whole copy without a
+/* The ENVELOPE GENERATOR, DUAL LOW PASS GATE, PULSER and SOURCE OF UNCERTAINTY screens see the engine only through
+ * this snapshot, which the audio interrupt publishes at the end of each block while one of them is shown (vis_on): the
+ * envelope's stage, level and sustain progress, the two vactrol cells, each channel's output (after its LPG, before the
+ * mixer) as a peak meter with a release, the pulser's ramp, mode, state and firings, the four stored random values and
+ * their smoothed copies (and the pulser's ring, below). A sequence count around the writes (odd: being written) gives the main loop a whole copy without a
  * lock: the interrupt preempts the main loop, never the other way, so a copy read between two equal even counts is
  * consistent. The engine is only read; the cost, a pass over the block's two channels, only while shown. */
 typedef struct {
     float env, held, cell1, cell2, pk1, pk2;  /* level 0..1, sustain's share done 0..1, cells 0..1, peaks (full = 1) */
     uint8_t stage, gate;
+    float pcv;                                /* the pulser: its ramp now 0..1, its mode as running, running or not */
+    uint8_t pmode, pactive;
+    uint32_t pcount, p_age;                   /* firings ever; blocks since the last (saturates) */
+    float rv[EASEL_RND_N], rsm[EASEL_RND_N];  /* the Source of Uncertainty: held values and smoothed copies, 0..1 */
+    uint32_t rcount, r_age;                   /* draws ever; blocks since the last */
 } vis_t;
-static volatile uint8_t vis_on;               /* main loop: an ENV or LPG screen is shown */
+/* what the screen shown needs (main loop -> interrupt): each part of the work only for its own screen, and started
+ * afresh when its screen comes back (the meters from silence, the pulser's past empty, the ages unknown): nothing seen
+ * on the screen happened while it was not looked at */
+enum { VIS_ENV = 1u, VIS_LPG = 2u, VIS_PULSE = 4u, VIS_RND = 8u };
+static volatile uint8_t vis_on;               /* VIS_*: the screen shown (0: none of these) */
+static uint8_t vis_was;                       /* interrupt only: vis_on at the last block */
+static volatile uint32_t vis_work, ph_work;   /* blocks that did snapshot work / ring work since the screen changed */
 static volatile uint32_t vis_seq;
 static vis_t vis_pub;                         /* written by the interrupt inside the sequence count only */
 static float vis_pk1, vis_pk2;                /* interrupt only: the meters */
+static uint32_t vis_p_age = 100000u, vis_r_age = 100000u, vis_r_last;   /* interrupt only: the ages, the last count */
+/* the pulser's recent past, for its screen (VIS_PULSE): one point a group of ph_dec blocks (the ramp's highest, and
+ * whether it fired), PH_N of them in a ring; the main loop picks the grouping for its time scale (ph_dec_req: a change
+ * starts the ring again, ph_fill). The interrupt changes the ring (a point, ph_head, ph_fill, a new start) inside its
+ * own sequence count, ph_seq: the main loop copies the points, the head and the count together (ph_take), and keeps the
+ * copy only if the count did not move meanwhile */
+#define PH_N 160u
+static uint8_t ph_cv[PH_N], ph_fire[PH_N];
+static volatile uint32_t ph_head, ph_fill, ph_dec_req = 1u, ph_seq;
+static uint32_t ph_dec = 1u, ph_k;            /* interrupt only */
+static float ph_max;
+static uint8_t ph_f;
 #define VIS_REL 0.93f                         /* a meter's release a block: -20 dB in about 0.18 s */
 
 static void vis_publish(const float *ch1, const float *ch2, uint32_t n)   /* audio interrupt, the block's end */
 {
     uint32_t i;
-    float p1 = 0.0f, p2 = 0.0f;
-    if (!vis_on)
+    uint8_t on = vis_on, rise = (uint8_t)(on & ~vis_was);   /* the screen shown; the one just come */
+    if (on != vis_was)
+        vis_work = ph_work = 0;
+    vis_was = on;
+    if (!on)
         return;
-    for (i = 0; i < n; i++) {
-        float a = fm_fabsf(ch1[i]), b = fm_fabsf(ch2[i]);
-        p1 = a > p1 ? a : p1;
-        p2 = b > p2 ? b : p2;
+    vis_work++;
+    if (on & VIS_LPG) {                       /* DUAL LPG: the channels' peak meters */
+        float p1 = 0.0f, p2 = 0.0f;
+        if (rise & VIS_LPG)
+            vis_pk1 = vis_pk2 = 0.0f;
+        for (i = 0; i < n; i++) {
+            float a = fm_fabsf(ch1[i]), b = fm_fabsf(ch2[i]);
+            p1 = a > p1 ? a : p1;
+            p2 = b > p2 ? b : p2;
+        }
+        vis_pk1 = p1 > vis_pk1 * VIS_REL ? p1 : vis_pk1 * VIS_REL;
+        vis_pk2 = p2 > vis_pk2 * VIS_REL ? p2 : vis_pk2 * VIS_REL;
     }
-    vis_pk1 = p1 > vis_pk1 * VIS_REL ? p1 : vis_pk1 * VIS_REL;
-    vis_pk2 = p2 > vis_pk2 * VIS_REL ? p2 : vis_pk2 * VIS_REL;
+    if (on & VIS_PULSE) {                     /* PULSER: the block's ramp and firings into the ring, its lamp */
+        float m = 0.0f;
+        for (i = 0; i < n; i++)
+            m = pulse_cv[i] > m ? pulse_cv[i] : m;
+        ph_work++;
+        ph_seq++;
+        SC_FENCE();
+        if (ph_dec != ph_dec_req || (rise & VIS_PULSE)) {   /* a new time scale, or the screen back: start again */
+            ph_dec = ph_dec_req;
+            ph_k = 0;
+            ph_max = 0.0f;
+            ph_f = 0;
+            ph_fill = 0;
+        }
+        ph_max = m > ph_max ? m : ph_max;
+        ph_f |= pev.n > 0u;
+        if (++ph_k >= ph_dec) {
+            uint32_t h = ph_head % PH_N;
+            ph_cv[h] = (uint8_t)(fm_clampf(ph_max, 0.0f, 1.0f) * 255.0f + 0.5f);
+            ph_fire[h] = ph_f;
+            ph_head++;
+            if (ph_fill < PH_N)
+                ph_fill++;
+            ph_k = 0;
+            ph_max = 0.0f;
+            ph_f = 0;
+        }
+        SC_FENCE();
+        ph_seq++;
+        if (rise & VIS_PULSE)
+            vis_p_age = 100000u;
+        vis_p_age = pev.n ? 0u : vis_p_age < 100000u ? vis_p_age + 1u : vis_p_age;
+    }
+    if (on & VIS_RND) {                       /* UNCERTAINTY: how long since a draw (the bars' red outline) */
+        if (rise & VIS_RND) {
+            vis_r_last = rnd.count;
+            vis_r_age = 100000u;
+        }
+        vis_r_age = rnd.count != vis_r_last ? 0u : vis_r_age < 100000u ? vis_r_age + 1u : vis_r_age;
+        vis_r_last = rnd.count;
+    }
     vis_seq++;
     SC_FENCE();
     vis_pub.env = env.level;
@@ -531,8 +605,46 @@ static void vis_publish(const float *ch1, const float *ch2, uint32_t n)   /* aud
     vis_pub.cell2 = vac2.l;
     vis_pub.pk1 = vis_pk1;
     vis_pub.pk2 = vis_pk2;
+    vis_pub.pcv = pulse_cv[n - 1u];
+    vis_pub.pmode = pulser.mode;
+    vis_pub.pactive = pulser.active;
+    vis_pub.pcount = pulser.count;
+    vis_pub.p_age = vis_p_age;
+    for (i = 0; i < EASEL_RND_N; i++) {
+        vis_pub.rv[i] = rnd.v[i];
+        vis_pub.rsm[i] = rnd.sm[i];
+    }
+    vis_pub.rcount = rnd.count;
+    vis_pub.r_age = vis_r_age;
     SC_FENCE();
     vis_seq++;
+}
+
+/* main loop: the pulser's past, oldest first, into cv / fire (PH_N each), with the head and the count (*n points)
+ * read with them: 1 = a whole copy; 0 = the interrupt changed the ring during the copy each of 4 times (not seen: a
+ * copy of at most 2 x 160 bytes against a block of 5.8 ms), nothing to use: the screen keeps its picture until the next
+ * frame. Never waits for the interrupt, never holds it off */
+static int ph_take(uint8_t *cv, uint8_t *fire, uint32_t *n, uint32_t *head)
+{
+    uint32_t tries, s, h, f, k;
+    for (tries = 0; tries < 4u; tries++) {
+        s = ph_seq;
+        SC_FENCE();
+        h = ph_head;
+        f = ph_fill;
+        for (k = 0; k < f && k < PH_N; k++) {
+            uint32_t j = (h - f + k) % PH_N;
+            cv[k] = ph_cv[j];
+            fire[k] = ph_fire[j];
+        }
+        SC_FENCE();
+        if (!(s & 1u) && s == ph_seq) {
+            *n = f < PH_N ? f : PH_N;
+            *head = h;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void vis_take(vis_t *v)                /* main loop: a whole copy */
@@ -898,12 +1010,12 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
        PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGES };   /* RVB: FX; MODOSC, MODDST: SEL; PATCH: the SELECT encoder;
                                                        * PERF, CLOCK: ALGO */
-static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE", "SEQ", "STAGES", "REVERB", "MODOSC",
+static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSER", "UNCERTAINTY", "SEQ", "STAGES", "REVERB", "MODOSC",
                                              "MODDST", "PATCH", "PERF", "CLOCK"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG 1"},
                                                {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
-                                               {"PULSER", "PERIOD", "RND PIT", "RND TIM"},
-                                               {"SRC1", "ENV TRIG", "EXT", "RND TRIG"},
+                                               {"MODE", "PERIOD", "EXT", "ENV TRIG"},
+                                               {"TRIGGER", "PITCH", "TIMBRE", "SRC 1"},
                                                {"ADVANCE", "LENGTH", "SEQ PIT", "SEQ TIM"},
                                                {"STAGE", "VALUE", "PULSE", "NOW"},
                                                {"REVERB", "DECAY", "DAMPING", "SPRING"},
@@ -924,7 +1036,7 @@ static const uint8_t MODULE_PAGES[MODULES][3] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MO
                                                  {PAGE_PULSE, PAGE_ROUTE}, {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB},
                                                  {PAGE_PERF, PAGE_CLOCK}, {PAGE_PATCH}};
 static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1};
-static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "ROUTING", "STEPS", "STAGES",
+static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "UNCERTAINTY", "STEPS", "STAGES",
                                             "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "PLAY", "CLOCK"};
 static uint32_t module_of(uint32_t pg)
 {
@@ -1067,8 +1179,8 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         switch (k - (uint32_t)EN_K1) {
         case 0:  b[0] = 0; text_cat(b, PULSE_NAME[pulse_mode_i]); break;
         case 1:  time_text(period_ms(), b); break;
-        case 2:  int_text(rnd_pitch_st, b); text_cat(b, " ST"); break;
-        default: int_text(rnd_tim_pct, b); text_cat(b, "%"); break;
+        case 2:  b[0] = 0; text_cat(b, EXT_NAME[pulse_ext]); break;
+        default: b[0] = 0; text_cat(b, TRIG_NAME[env_trig_src]); break;
         }
         return;
     }
@@ -1115,10 +1227,10 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
     if (page == PAGE_ROUTE) {
         b[0] = 0;
         switch (k - (uint32_t)EN_K1) {
-        case 0:  text_cat(b, SRC_NAME[lpg1_src]); break;
-        case 1:  text_cat(b, TRIG_NAME[env_trig_src]); break;
-        case 2:  text_cat(b, EXT_NAME[pulse_ext]); break;
-        default: text_cat(b, TRIG_NAME[rnd_trig_src]); break;
+        case 0:  text_cat(b, TRIG_NAME[rnd_trig_src]); break;
+        case 1:  int_text(rnd_pitch_st, b); text_cat(b, " ST"); break;
+        case 2:  int_text(rnd_tim_pct, b); text_cat(b, "%"); break;
+        default: text_cat(b, SRC_NAME[lpg1_src]); break;
         }
         return;
     }
@@ -1160,12 +1272,12 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
         *hi = kk < 2 ? PCT_MAX : kk == 2 ? EASEL_LPG_COUNT - 1 : SRC_COUNT - 1;
         return 1;
     case PAGE_PULSE:
-        *v = kk == 0 ? pulse_mode_i : kk == 1 ? pulse_per_i : kk == 2 ? rnd_pitch_st : rnd_tim_pct;
-        *hi = kk == 0 ? EASEL_PULSER_COUNT - 1 : kk == 1 ? PERIOD_N - 1 : kk == 2 ? 24 : PCT_MAX;
+        *v = kk == 0 ? pulse_mode_i : kk == 1 ? pulse_per_i : kk == 2 ? pulse_ext : env_trig_src;
+        *hi = kk == 0 ? EASEL_PULSER_COUNT - 1 : kk == 1 ? PERIOD_N - 1 : kk == 2 ? EXT_COUNT - 1 : TRIG_COUNT - 1;
         return 1;
     case PAGE_ROUTE:
-        *v = kk == 0 ? lpg1_src : kk == 1 ? env_trig_src : kk == 2 ? pulse_ext : rnd_trig_src;
-        *hi = kk == 0 ? SRC_COUNT - 1 : kk == 2 ? EXT_COUNT - 1 : TRIG_COUNT - 1;
+        *v = kk == 0 ? rnd_trig_src : kk == 1 ? rnd_pitch_st : kk == 2 ? rnd_tim_pct : lpg1_src;
+        *hi = kk == 0 ? TRIG_COUNT - 1 : kk == 1 ? 24 : kk == 2 ? PCT_MAX : SRC_COUNT - 1;
         return 1;
     case PAGE_SEQ:
         *v = kk == 0 ? seq_adv_i : kk == 1 ? seq_len : kk == 2 ? seq_pitch_st : seq_tim_pct;
@@ -1266,8 +1378,8 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
         switch (k - (uint32_t)EN_K1) {
         case 0:  pulse_mode_i = clamp(pulse_mode_i + e, 0, EASEL_PULSER_COUNT - 1); break;
         case 1:  pulse_per_i = clamp(pulse_per_i + e, 0, PERIOD_N - 1); break;
-        case 2:  rnd_pitch_st = clamp(rnd_pitch_st + e, 0, 24); break;
-        default: rnd_tim_pct = clamp(rnd_tim_pct + e, 0, PCT_MAX); break;
+        case 2:  pulse_ext = clamp(pulse_ext + e, 0, EXT_COUNT - 1); break;
+        default: env_trig_src = clamp(env_trig_src + e, 0, TRIG_COUNT - 1); break;
         }
     } else if (page == PAGE_SEQ) {
         switch (k - (uint32_t)EN_K1) {
@@ -1303,10 +1415,10 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
         }
     } else if (page == PAGE_ROUTE) {
         switch (k - (uint32_t)EN_K1) {
-        case 0:  lpg1_src = clamp(lpg1_src + e, 0, SRC_COUNT - 1); break;
-        case 1:  env_trig_src = clamp(env_trig_src + e, 0, TRIG_COUNT - 1); break;
-        case 2:  pulse_ext = clamp(pulse_ext + e, 0, EXT_COUNT - 1); break;
-        default: rnd_trig_src = clamp(rnd_trig_src + e, 0, TRIG_COUNT - 1); break;
+        case 0:  rnd_trig_src = clamp(rnd_trig_src + e, 0, TRIG_COUNT - 1); break;
+        case 1:  rnd_pitch_st = clamp(rnd_pitch_st + e, 0, 24); break;
+        case 2:  rnd_tim_pct = clamp(rnd_tim_pct + e, 0, PCT_MAX); break;
+        default: lpg1_src = clamp(lpg1_src + e, 0, SRC_COUNT - 1); break;
         }
     } else {
         switch (k - (uint32_t)EN_K1) {
@@ -1990,8 +2102,11 @@ static void pnl_labels_draw(void)             /* a new page: K1..K4's names, cen
             int32_t l = 36 + 56 * i - w[i] / 2, r = l + w[i], j = -1;
             if (l < 2 || r > 238)
                 j = i;
-            else if (i < 3 && 36 + 56 * (i + 1) - w[i + 1] / 2 - r < O_LAB_GAP)
+            else if (i < 3 && 36 + 56 * (i + 1) - w[i + 1] / 2 - r < O_LAB_GAP) {
                 j = w[i + 1] > w[i] ? i + 1 : i;
+                if (f[j] == &ES_B10 && !text_same(s[j], "TIMBRE MOD"))   /* already at the least: the other one */
+                    j = j == i ? i + 1 : i;
+            }
             if (j < 0)
                 continue;
             if (text_same(s[j], "TIMBRE MOD"))
@@ -2006,10 +2121,10 @@ static void pnl_labels_draw(void)             /* a new page: K1..K4's names, cen
     ui_blit(0, O_LAB_ROW);
 }
 
-static void pnl_static(const char *title)    /* a new page: the band, the names, the margins */
+static void pnl_static(const char *title, uint16_t band)   /* a new page: the band (its colour), the names, the margins */
 {
     cv_begin(240, 27, C_ALU);                 /* rows 32..58 */
-    cv_rect(10, 0, 220, 20, C_BLUE);
+    cv_rect(10, 0, 220, 20, band);
     text_at(120, (20 - cap_h(&ES_B14)) / 2, &ES_B14, title, O_LIGHT, 1);
     ui_blit(0, 32);
     pnl_labels_draw();
@@ -2529,18 +2644,154 @@ static void lpg_box(uint32_t now, int all)
     scr.n_box++;
 }
 
+/* PULSER (its band red): the pulser as it runs, from the snapshot and its ring: the ramp over the last two periods and
+ * a half or so (each column a group of blocks: the ramp's highest there), a red mark where it fired; beside it what it
+ * is doing (OFF; IDLE, waiting for a trigger; RAMP, one cycle running; CYCLE), a lamp lit for 0.15 s at each firing and
+ * the firings counted. Read only, as everything in the display: the knobs are below. */
+#define PH_X 4                                /* the ramp's columns (one a point, the newest at the right) */
+#define PH_Y0 49                              /* ramp 0, ramp 1 */
+#define PH_Y1 12
+#define LAMP_BLOCKS 26u                       /* a firing's lamp, blocks (0.15 s) */
+
+static uint32_t ph_dec_for(void)              /* blocks a point: about two and a half periods across the ring */
+{
+    float blocks = (float)period_ms() * (44.1f / (float)APP_BLOCK);
+    uint32_t d = (uint32_t)(2.5f * blocks / (float)PH_N) + 1u;
+    return d > 4096u ? 4096u : d;
+}
+
+static const char *pulse_state(const vis_t *v)
+{
+    return v->pmode == EASEL_PULSER_OFF ? "OFF" : v->pmode == EASEL_PULSER_CYCLE ? "CYCLE" : v->pactive ? "RAMP" : "IDLE";
+}
+
+static void ro_jack(int32_t x, int32_t y)    /* an output's jack: neutral, not a knob's colour */
+{
+    cv_disk(x, y, 100, C_BLK);
+    cv_disk(x, y, 56, C_KEY);
+    cv_disk(x, y, 20, C_BLK);
+}
+
+static void pulse_box(uint32_t now, int all)
+{
+    static uint8_t pv_cv[PH_N], pv_fire[PH_N];   /* the ring as copied (ph_take): what is drawn */
+    vis_t v;
+    uint32_t h = 2166136261u, head, fill, i;
+    char t[16];
+    ph_dec_req = ph_dec_for();
+    if (!ph_take(pv_cv, pv_fire, &fill, &head))
+        return;                               /* (no whole copy this frame: the picture stays as it is) */
+    vis_take(&v);
+    {                                         /* the ring moving on changes the picture only while it shows a ramp */
+        uint32_t k, live = 0;
+        for (k = 0; k < fill && !live; k++)
+            live = pv_cv[k] | pv_fire[k];
+        h = sig_mix(h, live ? (int32_t)head : -1);
+    }
+    h = sig_mix(h, v.p_age < LAMP_BLOCKS);
+    h = sig_mix(h, (int32_t)v.pmode * 2 + v.pactive);
+    h = sig_mix(h, (int32_t)v.pcount);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    cv_rect(1, PH_Y1, PH_X + PH_N, 1, O_GRID);    /* the grid: ramp 1, a half */
+    cv_rect(1, (PH_Y0 + PH_Y1) / 2, PH_X + PH_N, 1, O_GRID);
+    {                                         /* the ramp, the oldest point at the left, an anti-aliased line */
+        float pt = (float)PH_Y0, pb = (float)PH_Y0, qt = 0.0f, qb = 0.0f;
+        int32_t x, x0 = PH_X + (int32_t)(PH_N - fill);
+        for (x = PH_X; x <= PH_X + (int32_t)PH_N; x++) {
+            float y = (float)PH_Y0;
+            if (x < PH_X + (int32_t)PH_N && x >= x0) {
+                uint32_t k = (uint32_t)(x - x0);      /* the copy's point, oldest first */
+                y = (float)PH_Y0 - (float)pv_cv[k] * (1.0f / 255.0f) * (float)(PH_Y0 - PH_Y1);
+                if (pv_fire[k])
+                    cv_rect(x, 3, 1, 5, C_RED);   /* fired here */
+            }
+            if (x > PH_X) {
+                float tt = pt, bb = pb;
+                trace_span(&tt, &bb, qt, qb, x > PH_X + 1, y, y, x < PH_X + (int32_t)PH_N);
+                trace_column(x - 1, tt, bb, C_BLUE);
+            }
+            qt = pt;
+            qb = pb;
+            pt = pb = y;
+        }
+    }
+    cv_rect(PH_X + PH_N + 3, 4, 1, SC_H - 8, O_GRID);   /* what it is doing */
+    i = PH_X + PH_N + 9;
+    cv_disk((int32_t)i + 4, 11, 64, C_BLK);
+    cv_disk((int32_t)i + 4, 11, 36, v.p_age < LAMP_BLOCKS ? C_RED : C_ALU);
+    text_at((int32_t)i + 12, 7, &ES_B10, "FIRE", C_BLUE, 0);
+    text_at((int32_t)i, 22, &ES_B10, pulse_state(&v), C_BLK, 0);
+    text_at((int32_t)i, 35, &ES_B10, "COUNT", C_BLUE, 0);
+    int_text((int32_t)(v.pcount % 100000u), t);
+    text_at((int32_t)i, 46, &ES_R10, t, C_BLK, 0);
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
+/* SOURCE OF UNCERTAINTY (its band green): the four stored random values, as they are: each a bar of its held value
+ * (outlined red for 0.15 s after a new draw), a black line at its smoothed copy (what the timbre takes), the value, and
+ * its output's jack, under the knob of the same place. Read only. */
+static void rnd_box(uint32_t now, int all)
+{
+    vis_t v;
+    uint32_t h = 2166136261u, i;
+    vis_take(&v);
+    h = sig_mix(h, v.r_age < LAMP_BLOCKS);
+    h = sig_mix(h, (int32_t)v.rcount);
+    for (i = 0; i < EASEL_RND_N; i++) {
+        h = sig_mix(h, (int32_t)(v.rv[i] * 34.0f));
+        h = sig_mix(h, (int32_t)(v.rsm[i] * 34.0f));
+    }
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    for (i = 0; i < EASEL_RND_N; i++) {
+        int32_t c = 26 + 56 * (int32_t)i, bx = c - 18, top = 15, hgt = 36, f, sy;
+        char t[12], d[4];
+        uint16_t edge = v.r_age < LAMP_BLOCKS ? C_RED : C_BLUE;
+        t[0] = 0;
+        text_cat(t, "OUT ");
+        d[0] = (char)('1' + i);
+        d[1] = 0;
+        text_cat(t, d);
+        text_at(c, 3, &ES_B10, t, C_BLUE, 1);
+        f = (int32_t)(fm_clampf(v.rv[i], 0.0f, 1.0f) * (float)(hgt - 2) + 0.5f);
+        cv_rect(bx, top, 11, hgt, edge);      /* the held value, from the bottom */
+        cv_rect(bx + 1, top + 1, 9, hgt - 2, C_ALU);
+        cv_rect(bx + 1, top + hgt - 1 - f, 9, f, C_BLUE);
+        sy = top + hgt - 1 - (int32_t)(fm_clampf(v.rsm[i], 0.0f, 1.0f) * (float)(hgt - 2) + 0.5f);
+        cv_rect(bx - 2, sy, 15, 1, C_BLK);    /* the smoothed copy */
+        fixed_text((int32_t)(fm_clampf(v.rv[i], 0.0f, 1.0f) * 100.0f + 0.5f), 100, t);
+        text_at(c + 10, 17, &ES_B10, t, C_BLK, 1);
+        ro_jack(c + 10, 41);
+    }
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
 static void screen(uint32_t now)
 {
     int all = scr.page != page;
     uint32_t m = module_of(page);
-    int panel = m == M_OSC || m == M_ENV || m == M_MIX;   /* the definitive screens; the others: provisional */
+    int panel = m == M_OSC || m == M_ENV || m == M_MIX || m == M_PULSE;   /* definitive; the others provisional */
     char t[80];
-    vis_on = m == M_ENV || m == M_MIX;        /* the engine's snapshot, only while it is shown */
+    vis_on = m == M_ENV ? VIS_ENV : m == M_MIX ? VIS_LPG : m == M_PULSE ? (page == PAGE_PULSE ? VIS_PULSE : VIS_RND)
+           : 0u;                              /* the engine's snapshot: only what the screen shown needs */
     if (all) {                                /* a new page: every region */
         scr.page = page;
         scr.n_full++;
         if (panel)
-            pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : "DUAL LOW PASS GATE");
+            pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : m == M_MIX ?
+                       "DUAL LOW PASS GATE" : page == PAGE_PULSE ? "PULSER" : "SOURCE OF UNCERTAINTY",
+                       m != M_PULSE ? C_BLUE : page == PAGE_PULSE ? C_RED : C_GREEN);
     }
     header_text(t);
     if (all || (!text_same(t, scr.hdr) && now - scr.hdr_at >= AREA_MS)) {
@@ -2558,8 +2809,12 @@ static void screen(uint32_t now)
             scope(now, all);
         else if (m == M_ENV)
             env_box(now, all);
-        else
+        else if (m == M_MIX)
             lpg_box(now, all);
+        else if (page == PAGE_PULSE)
+            pulse_box(now, all);
+        else
+            rnd_box(now, all);
         return;
     }
     tabs_text(t);                             /* the other modules: provisional */
@@ -2862,6 +3117,32 @@ int app_expect(const char *what, int *got)
         f = !strcmp(what, "vis_cell1") ? v.cell1 : !strcmp(what, "vis_cell2") ? v.cell2 : !strcmp(what, "vis_pk1") ? v.pk1
           : !strcmp(what, "vis_pk2") ? v.pk2 : !strcmp(what, "vis_env") ? v.env : -1.0f;
         *got = (int)(f * 1000.0f + 0.5f);
+    }
+    else if (!strcmp(what, "ph_fill"))       /* PULSER: the ring's points since its time scale, and the scale */
+        *got = (int)ph_fill;
+    else if (!strcmp(what, "cap_on"))        /* VIS_*: what the interrupt captures for the screen shown */
+        *got = vis_on;
+    else if (!strcmp(what, "cap_work"))      /* blocks with snapshot work / ring work since the screen changed */
+        *got = (int)vis_work;
+    else if (!strcmp(what, "ring_work"))
+        *got = (int)ph_work;
+    else if (!strcmp(what, "ph_dec"))
+        *got = (int)ph_dec;
+    else if (!strncmp(what, "pu_", 3) || !strncmp(what, "sou_", 4))   /* the snapshot: PULSER (pu_count, pu_active,
+                                              * pu_age blocks), UNCERTAINTY (sou_count, sou_age, sou_vN, sou_smN x 1000) */
+    {
+        vis_t v;
+        int k = what[strlen(what) - 1] - '0';
+        vis_take(&v);
+        k = k < 0 || k > 3 ? 0 : k;
+        if (!strcmp(what, "pu_count")) *got = (int)v.pcount;
+        else if (!strcmp(what, "pu_active")) *got = v.pactive;
+        else if (!strcmp(what, "pu_age")) *got = (int)v.p_age;
+        else if (!strcmp(what, "sou_count")) *got = (int)v.rcount;
+        else if (!strcmp(what, "sou_age")) *got = (int)v.r_age;
+        else if (!strncmp(what, "sou_sm", 6)) *got = (int)(v.rsm[k] * 1000.0f + 0.5f);
+        else if (!strncmp(what, "sou_v", 5)) *got = (int)(v.rv[k] * 1000.0f + 0.5f);
+        else return 0;
     }
     else if (!strcmp(what, "ui_sld"))
         *got = (int)scr.n_sld;

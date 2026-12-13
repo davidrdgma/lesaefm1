@@ -257,7 +257,7 @@ wait 30
 expect pulser 2
 tap LFO
 wait 30
-spin K1 2
+spin K4 2
 wait 30
 expect lpg1_src 2
 tap EDIT
@@ -869,7 +869,7 @@ wait 30
 tap LFO
 wait 30
 expect page 4
-spin K1 -2
+spin K4 -2
 wait 30
 expect lpg1_src 0
 tap EDIT
@@ -906,7 +906,9 @@ wait 30
 expect pulser 1
 tap LFO
 wait 30
+spin ALGO 1
 spin K3 1
+spin ALGO 1
 wait 30
 expect pulse_ext 1
 key 4 down 100
@@ -927,7 +929,9 @@ wait 100
 expect arp_note -1
 expect note -1
 expect held 0
+spin ALGO 1
 spin K3 -1
+spin ALGO 1
 wait 30
 expect pulse_ext 0
 # UP, DOWN, UPDOWN over A3 C4 E4 (0 3 7 st), the pulser CYCLE 250 ms, the LPG off (a steady tone)

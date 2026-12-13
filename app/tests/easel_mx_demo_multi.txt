@@ -23,7 +23,7 @@ expect page 3
 expect period_ms 400
 tap LFO
 wait 30
-spin K1 2
+spin K4 2
 wait 30
 expect lpg1_src 2
 tap EDIT

@@ -16,13 +16,19 @@ tap LFO
 wait 30
 expect page 3
 spin K2 -2
-spin K3 3
-spin K4 40
+spin ALGO 1
+spin K2 3
+spin ALGO 1
+spin ALGO 1
+spin K3 40
+spin ALGO 1
 tap LFO
 wait 30
 expect page 4
-spin K2 3
-spin K4 2
+spin ALGO 1
+spin K4 3
+spin ALGO 1
+spin K1 2
 tap EDIT
 wait 30
 expect page 5

@@ -119,7 +119,9 @@ wait 30
 tap LFO
 wait 30
 expect page 4
-spin K2 1
+spin ALGO 1
+spin K4 1
+spin ALGO 1
 wait 30
 expect env_trig 1
 tap PLAY
@@ -161,7 +163,9 @@ wait 30
 expect pulser 0
 tap LFO
 wait 30
-spin K2 2
+spin ALGO 1
+spin K4 2
+spin ALGO 1
 wait 30
 expect env_trig 3
 tap EDIT
@@ -200,7 +204,9 @@ wait 30
 expect drone 0
 tap LFO
 wait 30
-spin K2 -3
+spin ALGO 1
+spin K4 -3
+spin ALGO 1
 wait 30
 expect env_trig 0
 tap EDIT
@@ -279,7 +285,7 @@ wait 30
 tap LFO
 wait 30
 expect page 4
-spin K1 1
+spin K4 1
 wait 30
 expect lpg1_src 1
 tap GLO
@@ -299,7 +305,7 @@ tap LFO
 wait 30
 tap LFO
 wait 30
-spin K1 -1
+spin K4 -1
 wait 30
 expect lpg1_src 0
 

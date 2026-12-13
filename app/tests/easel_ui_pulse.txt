@@ -1,0 +1,135 @@
+# EASEL UI: the PULSER (red) and SOURCE OF UNCERTAINTY (green) screens: LFO, then LFO or ALGO between them. PULSER: K1
+# MODE, K2 PERIOD, K3 EXT, K4 ENV TRIG; UNCERTAINTY: K1 TRIGGER, K2 PITCH, K3 TIMBRE (the random depths), K4 SRC 1 (LPG 1). Their
+# displays from the engine's snapshot (pu_*: the pulser's state, firings, ages in blocks; sou_*: the four stored values
+# and smoothed copies x 1000, draws) and the pulser's ring (ph_*). Screenshots: ui_pulser_*, ui_sou_*.
+wait 600
+tap LFO
+wait 100
+expect page 3
+expect module 3
+expect pulser 0
+expect pu_active 0
+expect pu_count 0
+shot ui_pulser_off.png
+
+# 1. TRIG: idle until ARP fires one ramp over the period (250 ms)
+spin K1 1
+wait 300
+expect pulser 1
+expect pu_active 0
+tap ARP
+wait 60
+expect pu_active 1
+expect pu_count 1
+expect pu_age <30
+shot ui_pulser_trig.png
+wait 400
+expect pu_active 0
+shot ui_pulser_trig_done.png
+
+# 2. CYCLE at 250 ms, then 500 ms (the time scale follows: about two and a half periods across)
+spin K1 1
+wait 1200
+expect pulser 2
+expect pu_count >5
+expect ph_dec 1
+expect ph_fill >150
+shot ui_pulser_cycle.png
+spin K2 3
+wait 30
+expect period_ms 500
+wait 2600
+expect ph_dec 2
+shot ui_pulser_cycle500.png
+spin K2 -3
+
+# 3. EXT KEYS: a key fires it in TRIG; ENV TRIG on K4
+spin K1 -1
+spin K3 1
+spin K4 1
+wait 400
+expect pulse_ext 1
+expect env_trig 1
+key 7 down 100
+wait 80
+expect pu_active 1
+shot ui_pulser_ext.png
+key 7 up
+spin K3 -1
+spin K4 -1
+wait 300
+
+# 4. UNCERTAINTY (ALGO): the pulser cycling draws the values (RND TRIG PULSE, the default)
+spin K1 1
+spin ALGO 1
+wait 1500
+expect page 4
+expect rnd_trig 1
+expect sou_count >4
+shot ui_sou_pulse.png
+spin K2 7
+spin K3 50
+wait 1000
+expect rnd_pitch 7
+expect rnd_tim 50
+shot ui_sou_routed.png
+
+# 5. the pulser off: the values hold (no draw for a second), then the keys draw them (RND TRIG KEYS)
+spin ALGO 1
+spin K1 -2
+spin ALGO 1
+wait 1200
+expect pulser 0
+expect sou_age >150
+shot ui_sou_held.png
+spin K1 -1
+wait 100
+expect rnd_trig 0
+key 9 down 100
+wait 60
+expect sou_age <15
+shot ui_sou_keys.png
+key 9 up
+wait 300
+spin K2 -7
+spin K3 -50
+spin K1 1
+wait 100
+
+# 6. the navigation as before: LFO from UNCERTAINTY to OSC, LFO to PULSER, ALGO round
+tap LFO
+expect page 0
+tap LFO
+expect page 3
+spin ALGO -1
+expect page 4
+spin ALGO 1
+expect page 3
+
+# 7. the capture: only what the screen shown needs (cap_on: 4 PULSER, 8 UNCERTAINTY, 0 elsewhere), counted in blocks
+# since the screen changed (cap_work: any, ring_work: the pulser's ring); the ring starts afresh when PULSER comes back
+spin K1 2
+wait 1000
+expect pulser 2
+expect cap_on 4
+expect ring_work >150
+expect ph_fill 160
+spin ALGO 1
+wait 500
+expect cap_on 8
+expect cap_work >80
+expect ring_work 0
+press HOME
+release HOME
+wait 1000
+expect cap_on 0
+expect cap_work 0
+expect ring_work 0
+tap LFO
+wait 100
+expect cap_on 4
+expect ph_fill <40
+expect ring_work <40
+shot ui_pulser_back.png
+spin K1 -2
+wait 100

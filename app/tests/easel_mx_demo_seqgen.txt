@@ -27,7 +27,9 @@ wait 30
 expect period_ms 200
 tap LFO
 wait 30
-spin K2 3
+spin ALGO 1
+spin K4 3
+spin ALGO 1
 wait 30
 expect env_trig 3
 tap EDIT

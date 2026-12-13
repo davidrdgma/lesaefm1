@@ -249,7 +249,9 @@ wait 30
 tap LFO
 wait 30
 expect page 4
-spin K2 3
+spin ALGO 1
+spin K4 3
+spin ALGO 1
 wait 30
 expect env_trig 3
 expect lpg 1
@@ -270,11 +272,13 @@ expect page 0
 tap LFO
 wait 30
 expect page 3
-spin K3 12
+spin ALGO 1
+spin K2 12
+spin ALGO 1
 tap LFO
 wait 30
 expect page 4
-spin K4 2
+spin K1 2
 tap ENV
 wait 30
 spin K4 -1
@@ -291,10 +295,12 @@ wait 300
 tap LFO
 wait 30
 expect page 3
-spin K3 -12
+spin ALGO 1
+spin K2 -12
+spin ALGO 1
 tap LFO
 wait 30
-spin K4 -2
+spin K1 -2
 wait 30
 expect rnd_trig 1
 expect rnd_pitch 0
@@ -320,7 +326,7 @@ spin K2 4
 tap LFO
 wait 30
 expect page 4
-spin K1 3
+spin K4 3
 tap ENV
 wait 30
 spin K4 1
@@ -357,7 +363,7 @@ wait 30
 tap LFO
 wait 30
 expect page 4
-spin K1 -3
+spin K4 -3
 tap ENV
 wait 30
 spin K4 -1
@@ -528,12 +534,16 @@ tap LFO
 wait 30
 expect page 3
 spin K2 -3
-spin K3 3
-spin K4 50
+spin ALGO 1
+spin K2 3
+spin ALGO 1
+spin ALGO 1
+spin K3 50
+spin ALGO 1
 tap LFO
 wait 30
 expect page 4
-spin K4 2
+spin K1 2
 tap LFO
 wait 30
 tap GLO

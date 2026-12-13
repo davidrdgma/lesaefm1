@@ -279,13 +279,12 @@ wait 30
 expect seq_adv 0
 expect page 5
 
-# 9. the provisional pages still show the keys: a held key, velocity and pressure
-spin SELECT -1
+# 9. the provisional pages still show the keys: a held key, velocity and pressure (SEQ: PULSE is definitive now)
 wait 30
-expect page 3
+expect page 5
 key 7 down 90 60
 wait 200
-shot ui_pulse_key.png
+shot ui_seq_key.png
 key 7 up
 press HOME
 release HOME
