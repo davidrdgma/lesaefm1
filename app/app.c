@@ -491,6 +491,61 @@ static void scope_take(const float *x, uint32_t n)   /* audio interrupt: the blo
     }
 }
 
+/* --------------------------------------------------------- the panels' view of the engine --- */
+/* The ENVELOPE GENERATOR and DUAL LOW PASS GATE screens see the engine only through this snapshot, which the audio
+ * interrupt publishes at the end of each block while one of them is shown (vis_on): the envelope's stage, level and
+ * sustain progress, the two vactrol cells, and each channel's output (after its LPG, before the mixer) as a peak meter
+ * with a release. A sequence count around the writes (odd: being written) gives the main loop a whole copy without a
+ * lock: the interrupt preempts the main loop, never the other way, so a copy read between two equal even counts is
+ * consistent. The engine is only read; the cost, a pass over the block's two channels, only while shown. */
+typedef struct {
+    float env, held, cell1, cell2, pk1, pk2;  /* level 0..1, sustain's share done 0..1, cells 0..1, peaks (full = 1) */
+    uint8_t stage, gate;
+} vis_t;
+static volatile uint8_t vis_on;               /* main loop: an ENV or LPG screen is shown */
+static volatile uint32_t vis_seq;
+static vis_t vis_pub;                         /* written by the interrupt inside the sequence count only */
+static float vis_pk1, vis_pk2;                /* interrupt only: the meters */
+#define VIS_REL 0.93f                         /* a meter's release a block: -20 dB in about 0.18 s */
+
+static void vis_publish(const float *ch1, const float *ch2, uint32_t n)   /* audio interrupt, the block's end */
+{
+    uint32_t i;
+    float p1 = 0.0f, p2 = 0.0f;
+    if (!vis_on)
+        return;
+    for (i = 0; i < n; i++) {
+        float a = fm_fabsf(ch1[i]), b = fm_fabsf(ch2[i]);
+        p1 = a > p1 ? a : p1;
+        p2 = b > p2 ? b : p2;
+    }
+    vis_pk1 = p1 > vis_pk1 * VIS_REL ? p1 : vis_pk1 * VIS_REL;
+    vis_pk2 = p2 > vis_pk2 * VIS_REL ? p2 : vis_pk2 * VIS_REL;
+    vis_seq++;
+    SC_FENCE();
+    vis_pub.env = env.level;
+    vis_pub.held = env.sus_n ? (float)env.held / (float)env.sus_n : 1.0f;
+    vis_pub.stage = env.stage;
+    vis_pub.gate = env.gate;
+    vis_pub.cell1 = vac.l;
+    vis_pub.cell2 = vac2.l;
+    vis_pub.pk1 = vis_pk1;
+    vis_pub.pk2 = vis_pk2;
+    SC_FENCE();
+    vis_seq++;
+}
+
+static void vis_take(vis_t *v)                /* main loop: a whole copy */
+{
+    uint32_t s;
+    do {
+        s = vis_seq;
+        SC_FENCE();
+        *v = vis_pub;
+        SC_FENCE();
+    } while ((s & 1u) || s != vis_seq);
+}
+
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     uint32_t i, a, b;
@@ -719,6 +774,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         }
         mod_buf[i] *= lpg_level;                                 /* channel 2: the same velocity */
     }
+    vis_publish(lpg_buf, mod_buf, n);        /* (only while an ENV / LPG screen is shown: a read of the two channels) */
     easel_mix_set(&mixer, (float)mix1_pct * 0.01f, (float)mix2_pct * 0.01f);
     easel_mix_run(&mixer, lpg_buf, mod_buf, lpg_buf, n);        /* at 100 % / 0 %: channel 1, bit for bit */
     easel_spring_set(&spring, (float)rvb_amt * 0.01f, (float)rvb_ms() * 0.001f, (float)rvb_damp * 0.01f,
@@ -844,8 +900,8 @@ enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAG
                                                        * PERF, CLOCK: ALGO */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSE", "ROUTE", "SEQ", "STAGES", "REVERB", "MODOSC",
                                              "MODDST", "PATCH", "PERF", "CLOCK"};
-static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG"},
-                                               {"LEVEL1", "LEVEL2", "LPG2", "SRC2"},
+static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG 1"},
+                                               {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
                                                {"PULSER", "PERIOD", "RND PIT", "RND TIM"},
                                                {"SRC1", "ENV TRIG", "EXT", "RND TRIG"},
                                                {"ADVANCE", "LENGTH", "SEQ PIT", "SEQ TIM"},
@@ -862,7 +918,7 @@ static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_M
  * module's mode where it has one page: ENV the envelope's mode, PATCH the slot. HOME: the main screen (OSC). The panel's
  * buttons go straight to theirs (as before: ENV, GLO, LFO, SEL, FX, EDIT; again, the next page, then back to OSC). */
 enum { M_OSC, M_ENV, M_MIX, M_PULSE, M_SEQ, M_RVB, M_PERF, M_PATCH, MODULES };
-static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE / LPG", "MIXER / LPG 2", "PULSER / RANDOM",
+static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", "DUAL LPG", "PULSER / RANDOM",
                                                  "SEQUENCER", "SPRING REVERB", "PERFORMANCE", "MODULATION PATCH"};
 static const uint8_t MODULE_PAGES[MODULES][3] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
                                                  {PAGE_PULSE, PAGE_ROUTE}, {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB},
@@ -1601,6 +1657,8 @@ static struct {
     uint32_t hdr_at, lab_at, area_at, sc_at;
     uint32_t px;                             /* pixels sent to the panel since boot */
     uint32_t n_hdr, n_lab, n_area, n_tabs, n_sld, n_scope, n_full;   /* each region drawn */
+    uint32_t box, box_at, n_box;             /* ENV / LPG: the display's signature, when drawn, how often */
+    char foot[40];                           /* what the panels' footer shows */
     uint32_t sc_last_dec;                    /* the last picture's samples per point, its period (x 100) and trigger */
     int32_t sc_last_per100, sc_last_k0_100;
 } scr;
@@ -1890,7 +1948,7 @@ static void cv_disk(int32_t cx, int32_t cy, int32_t q, uint16_t c)   /* the pixe
     }
 }
 
-static void osc_header_draw(void)            /* rows 0..31 */
+static void pnl_header_draw(void)            /* rows 0..31 */
 {
     cv_begin(240, 32, C_ALU);
     int32_t room = 230 - (10 + text_w(&ES_B21, "EASEL")) - 10;   /* right of EASEL, 10 pixels clear of it */
@@ -1917,7 +1975,7 @@ static void osc_header_draw(void)            /* rows 0..31 */
     scr.n_hdr++;
 }
 
-static void osc_labels_draw(void)             /* a new page: K1..K4's names, centred on their sliders, none touching */
+static void pnl_labels_draw(void)             /* a new page: K1..K4's names, centred on their sliders, none touching */
 {
     const felucca_font_t *f[4];
     const char *s[4];
@@ -1948,23 +2006,13 @@ static void osc_labels_draw(void)             /* a new page: K1..K4's names, cen
     ui_blit(0, O_LAB_ROW);
 }
 
-static void osc_static(void)                  /* a new page: the band, the names, the footer, the margins */
+static void pnl_static(const char *title)    /* a new page: the band, the names, the margins */
 {
-    char t[24], n[12];
     cv_begin(240, 27, C_ALU);                 /* rows 32..58 */
     cv_rect(10, 0, 220, 20, C_BLUE);
-    text_at(120, (20 - cap_h(&ES_B14)) / 2, &ES_B14, "COMPLEX OSCILLATOR", O_LIGHT, 1);
+    text_at(120, (20 - cap_h(&ES_B14)) / 2, &ES_B14, title, O_LIGHT, 1);
     ui_blit(0, 32);
-    osc_labels_draw();
-    cv_begin(240, 11, C_ALU);                 /* the footer, rows 229..239: the page, its number */
-    cv_rect(10, 0, 220, 1, C_BLUE);
-    text_at(10, 10 - cap_h(&ES_B10), &ES_B10, TAB_NAME[page], C_BLUE, 0);
-    int_text((int32_t)page_index(page) + 1, t);
-    text_cat(t, " / ");
-    int_text(MODULE_NPAGES[M_OSC], n);
-    text_cat(t, n);
-    text_at(230, 10 - cap_h(&ES_B10), &ES_B10, t, C_BLUE, 2);
-    ui_blit(0, O_FOOT_Y);
+    pnl_labels_draw();
     lcd_fill(0, 59, 10, 61, C_ALU);           /* the margins: beside the picture, under it, beside the columns */
     lcd_fill(230, 59, 10, 61, C_ALU);
     lcd_fill(10, 118, 220, 2, C_ALU);
@@ -1973,7 +2021,7 @@ static void osc_static(void)                  /* a new page: the band, the names
     scr.px += 2u * 10u * 61u + 220u * 2u + 2u * 8u * O_COL_H;
 }
 
-static int32_t osc_cap_y(int32_t v, int32_t lo, int32_t hi)   /* the cap's middle row: 186 (lo) .. 147 (hi) */
+static int32_t pnl_cap_y(int32_t v, int32_t lo, int32_t hi)   /* the cap's middle row: 186 (lo) .. 147 (hi) */
 {
     int32_t b = O_TR_B - 4, t = O_TR_T + 4;
     if (hi <= lo)
@@ -1982,7 +2030,7 @@ static int32_t osc_cap_y(int32_t v, int32_t lo, int32_t hi)   /* the cap's middl
     return b - ((v - lo) * (b - t) * 2 + (hi - lo)) / (2 * (hi - lo));
 }
 
-static void osc_column(uint32_t i, const char *val, int32_t y)
+static void pnl_column(uint32_t i, const char *val, int32_t y)
 {
     int32_t cx = O_COL_W / 2, j, oy = O_COL_Y, top = y - 4 - O_COL_Y;
     const felucca_font_t *fv = text_w(&ES_R14, val) <= O_COL_W - 2 ? &ES_R14
@@ -2002,7 +2050,7 @@ static void osc_column(uint32_t i, const char *val, int32_t y)
     scr.n_sld++;
 }
 
-static void osc_sliders(int all)
+static void pnl_sliders(int all)
 {
     uint32_t i;
     for (i = 0; i < 4u; i++) {
@@ -2012,14 +2060,14 @@ static void osc_sliders(int all)
         const char *name = mod_name(k);
         (void)mod_range(k, &v, &lo, &hi);
         mod_text(k, val);
-        y = osc_cap_y(v, lo, hi);
+        y = pnl_cap_y(v, lo, hi);
         if (!all && scr.sld[i].name == name && scr.sld[i].y == y && text_same(scr.sld[i].val, val))
             continue;
         scr.sld[i].name = name;
         scr.sld[i].y = y;
         scr.sld[i].ro = 0;
         text_set(scr.sld[i].val, val);
-        osc_column(i, val, y);
+        pnl_column(i, val, y);
     }
 }
 
@@ -2277,28 +2325,241 @@ static void area_draw(void)
     scr.n_area++;
 }
 
+static void pnl_footer(int all)                /* rows 229..239: what ALGO picks (the page, or ENV's mode), its number */
+{
+    char t[24], n[12], sig[40];
+    const char *left = page == PAGE_ENV ? ENV_MODE_NAME[env_mode_i] : TAB_NAME[page];
+    uint32_t m = module_of(page);
+    int_text((int32_t)page_index(page) + 1, t);
+    text_cat(t, " / ");
+    int_text(MODULE_NPAGES[m], n);
+    text_cat(t, n);
+    text_set(sig, left);
+    text_cat(sig, "|");
+    text_cat(sig, t);
+    if (!all && text_same(sig, scr.foot))
+        return;
+    text_set(scr.foot, sig);
+    cv_begin(240, 11, C_ALU);
+    cv_rect(10, 0, 220, 1, C_BLUE);
+    text_at(10, 10 - cap_h(&ES_B10), &ES_B10, left, C_BLUE, 0);
+    text_at(230, 10 - cap_h(&ES_B10), &ES_B10, t, C_BLUE, 2);
+    ui_blit(0, O_FOOT_Y);
+}
+
+static void box_frame(void)                   /* the display's 1-pixel frame, as the oscillator's */
+{
+    cv_rect(0, 0, SC_W, 1, C_BLUE);
+    cv_rect(0, SC_H - 1, SC_W, 1, C_BLUE);
+    cv_rect(0, 0, 1, SC_H, C_BLUE);
+    cv_rect(SC_W - 1, 0, 1, SC_H, C_BLUE);
+}
+
+static uint32_t sig_mix(uint32_t h, int32_t v) { return (h ^ (uint32_t)v) * 16777619u; }
+
+/* ENVELOPE GENERATOR: the shape the knobs set, attack, sustain and decay, each segment as wide as its time on the
+ * core's time curve (easel_env_norm_from_time: 0.5 ms .. 60 s, equal ratios equal widths, a least width each); in
+ * SUSTAINED mode the sustain is drawn even at 0 (the gate holds it: GATE). Over it, where the envelope really is, from
+ * the snapshot: the stage, and within it the level (attack, decay: the segments are linear in level) or the sustain's
+ * share done; what it has run through this time filled, a dot in the stage's knob colour. No time passes on the screen
+ * that did not pass in the engine: an idle envelope is drawn still. */
+#define EV_X0 6                               /* the shape's columns in the display */
+#define EV_X1 213
+#define EV_Y0 43                              /* level 0, level 1 */
+#define EV_Y1 13
+#define C_FILL RGB(0xA9, 0xBC, 0xD0)
+typedef struct { int32_t xa, xs, xd, xe; } ev_geom_t;
+
+static ev_geom_t ev_geom(void)
+{
+    float a = env_param_s(EP_ATTACK), su = env_param_s(EP_SUSTAIN), d = env_param_s(EP_DECAY);
+    float wa = 0.15f + easel_env_norm_from_time(a), wd = 0.15f + easel_env_norm_from_time(d);
+    float ws = su > 0.0f ? 0.15f + easel_env_norm_from_time(su) : env_mode_i == EASEL_ENV_SUSTAINED ? 0.2f : 0.0f;
+    float k = (float)(EV_X1 - EV_X0) / (wa + ws + wd);
+    ev_geom_t g;
+    g.xa = EV_X0;
+    g.xs = EV_X0 + (int32_t)(wa * k + 0.5f);
+    g.xd = g.xs + (int32_t)(ws * k + 0.5f);
+    g.xe = EV_X1;
+    return g;
+}
+
+static float ev_level_at(const ev_geom_t *g, int32_t x)
+{
+    if (x <= g->xa || x >= g->xe)
+        return 0.0f;
+    if (x < g->xs)
+        return (float)(x - g->xa) / (float)(g->xs - g->xa);
+    if (x < g->xd)
+        return 1.0f;
+    return 1.0f - (float)(x - g->xd) / (float)(g->xe - g->xd);
+}
+
+static float ev_y(float l) { return (float)EV_Y0 - l * (float)(EV_Y0 - EV_Y1); }
+
+static int32_t ev_play_x(const ev_geom_t *g, const vis_t *v)   /* where the envelope is; -1 idle */
+{
+    float l = fm_clampf(v->env, 0.0f, 1.0f);
+    switch (v->stage) {
+    case EASEL_ENV_ATTACK:  return g->xa + (int32_t)(l * (float)(g->xs - g->xa) + 0.5f);
+    case EASEL_ENV_SUSTAIN: return g->xs + (int32_t)(fm_clampf(v->held, 0.0f, 1.0f) * (float)(g->xd - g->xs) + 0.5f);
+    case EASEL_ENV_DECAY:   return g->xd + (int32_t)((1.0f - l) * (float)(g->xe - g->xd) + 0.5f);
+    default:                return -1;
+    }
+}
+
+static void env_box_draw(const vis_t *v)
+{
+    static const uint16_t STAGE_C[4] = {C_BLUE, C_BLUE, C_RED, C_GREEN};   /* idle, A, S, D: K1..K3's colours */
+    ev_geom_t g = ev_geom();
+    int32_t x, px = ev_play_x(&g, v), st = v->stage < 4u ? v->stage : 0, yl = (int32_t)ev_y(1.0f);
+    cv_begin(SC_W, SC_H, C_ALU);
+    cv_rect(1, EV_Y1, SC_W - 2, 1, O_GRID);  /* the grid: level 1, a half, the segments' joins */
+    cv_rect(1, (EV_Y0 + EV_Y1) / 2, SC_W - 2, 1, O_GRID);
+    cv_rect(g.xs, 1, 1, SC_H - 2, O_GRID);
+    if (g.xd > g.xs)
+        cv_rect(g.xd, 1, 1, SC_H - 2, O_GRID);
+    for (x = g.xa + 1; px >= 0 && x <= px; x++) {   /* run through so far */
+        int32_t y = (int32_t)ev_y(ev_level_at(&g, x)) + 1;
+        cv_rect(x, y, 1, EV_Y0 - y + 1, C_FILL);
+    }
+    for (x = 1; x < SC_W - 1; x++) {          /* the shape: a 1-pixel line, anti-aliased as the oscillator's */
+        float y = ev_y(ev_level_at(&g, x)), t = y, b = y, yl0 = ev_y(ev_level_at(&g, x - 1)),
+              yr = ev_y(ev_level_at(&g, x + 1));
+        trace_span(&t, &b, yl0, yl0, 1, yr, yr, 1);
+        trace_column(x, t, b, C_BLUE);
+    }
+    {                                         /* the segments' letters, the one running in its colour */
+        int32_t ly = EV_Y0 + 5;
+        text_at((g.xa + g.xs) / 2, ly, &ES_B10, "A", st == EASEL_ENV_ATTACK ? STAGE_C[1] : C_BLUE, 1);
+        if (g.xd - g.xs >= 8)
+            text_at((g.xs + g.xd) / 2, ly, &ES_B10, "S", st == EASEL_ENV_SUSTAIN ? STAGE_C[2] : C_BLUE, 1);
+        text_at((g.xd + g.xe) / 2, ly, &ES_B10, "D", st == EASEL_ENV_DECAY ? STAGE_C[3] : C_BLUE, 1);
+        if (env_mode_i == EASEL_ENV_SUSTAINED && g.xd - g.xs >= text_w(&ES_R10, "GATE") + 4)
+            text_at((g.xs + g.xd) / 2, yl - 3 - cap_h(&ES_R10), &ES_R10, "GATE", C_BLUE, 1);
+    }
+    if (px >= 0) {                            /* where it is now */
+        int32_t py = (int32_t)(ev_y(fm_clampf(v->env, 0.0f, 1.0f)) + 0.5f);
+        cv_disk(px, py, 49, C_BLK);
+        cv_disk(px, py, 25, STAGE_C[st]);
+    }
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
+static void env_box(uint32_t now, int all)
+{
+    vis_t v;
+    ev_geom_t g = ev_geom();
+    uint32_t h = 2166136261u;
+    vis_take(&v);
+    h = sig_mix(h, g.xs);
+    h = sig_mix(h, g.xd);
+    h = sig_mix(h, env_mode_i);
+    h = sig_mix(h, v.stage);
+    h = sig_mix(h, ev_play_x(&g, &v));
+    h = sig_mix(h, (int32_t)(ev_y(v.env) + 0.5f));
+    if (all || (h != scr.box && now - scr.box_at >= SCOPE_MS)) {
+        scr.box = h;
+        scr.box_at = now;
+        env_box_draw(&v);
+    }
+}
+
+/* DUAL LOW PASS GATE: each channel's gate as it works: its mode (K4 of ENV for LPG 1, K3 here for LPG 2) and what
+ * drives it (ROUTE's SRC 1, K4 here), the vactrol cell (how open: 0 .. 1) and what comes out of it (a peak meter, -48 ..
+ * 0 dB of a channel's full level, 0.25), all from the snapshot. Channel 1 is the complex oscillator, 2 the modulator. */
+#define LP_BAR_X 34                           /* the bars, in a channel's half */
+#define LP_BAR_W 68
+
+static int32_t lp_db_w(float pk)              /* a peak on the meter: -48 .. 0 dB of 0.25 */
+{
+    float db = pk > 1e-6f ? 6.0206f * fm_log2f(pk * 4.0f) : -120.0f;
+    return (int32_t)(fm_clampf((db + 48.0f) / 48.0f, 0.0f, 1.0f) * (float)(LP_BAR_W - 2) + 0.5f);
+}
+
+static int32_t lp_cell_w(float c) { return (int32_t)(fm_clampf(c, 0.0f, 1.0f) * (float)(LP_BAR_W - 2) + 0.5f); }
+
+static void lp_bar(int32_t x, int32_t y, int32_t w)   /* an 8-pixel bar, w lit */
+{
+    cv_rect(x, y, LP_BAR_W, 8, C_BLUE);
+    cv_rect(x + 1, y + 1, LP_BAR_W - 2, 6, C_ALU);
+    cv_rect(x + 1, y + 1, w, 6, C_BLUE);
+}
+
+static void lpg_half(int32_t x0, int ch, const vis_t *v)
+{
+    int32_t mode = ch ? lpg2_mode_i + LPG_VCA : lpg_mode_i, src = ch ? lpg2_src : lpg1_src;
+    int32_t x = x0 + 4 + text_w(&ES_B12, "LPG 1") + 5, base = 4 + cap_h(&ES_B12);
+    text_at(x0 + 4, 4, &ES_B12, ch ? "LPG 2" : "LPG 1", C_BLUE, 0);
+    text_at(x, base - cap_h(&ES_R10), &ES_R10, ch ? "MOD" : "OSC", C_BLUE, 0);   /* its oscillator */
+    text_at(x0 + 102, base - cap_h(&ES_B10), &ES_B10, LPG_NAME[mode], C_BLK, 2);
+    text_at(x0 + 4, 18, &ES_B10, "SRC", C_BLUE, 0);
+    text_at(x0 + LP_BAR_X, 18, &ES_B10, SRC_NAME[src], C_BLK, 0);
+    text_at(x0 + 4, 31, &ES_B10, "CELL", C_BLUE, 0);
+    lp_bar(x0 + LP_BAR_X, 31, lp_cell_w(ch ? v->cell2 : v->cell1));
+    text_at(x0 + 4, 44, &ES_B10, "OUT", C_BLUE, 0);
+    lp_bar(x0 + LP_BAR_X, 44, lp_db_w(ch ? v->pk2 : v->pk1));
+}
+
+static void lpg_box(uint32_t now, int all)
+{
+    vis_t v;
+    uint32_t h = 2166136261u;
+    vis_take(&v);
+    h = sig_mix(h, lpg_mode_i);
+    h = sig_mix(h, lpg2_mode_i);
+    h = sig_mix(h, lpg1_src);
+    h = sig_mix(h, lpg2_src);
+    h = sig_mix(h, lp_cell_w(v.cell1));
+    h = sig_mix(h, lp_cell_w(v.cell2));
+    h = sig_mix(h, lp_db_w(v.pk1));
+    h = sig_mix(h, lp_db_w(v.pk2));
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    lpg_half(2, 0, &v);
+    cv_rect(SC_W / 2, 4, 1, SC_H - 8, O_GRID);
+    lpg_half(SC_W / 2 + 2, 1, &v);
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
 static void screen(uint32_t now)
 {
-    int all = scr.page != page, osc_page = module_of(page) == M_OSC;
+    int all = scr.page != page;
+    uint32_t m = module_of(page);
+    int panel = m == M_OSC || m == M_ENV || m == M_MIX;   /* the definitive screens; the others: provisional */
     char t[80];
+    vis_on = m == M_ENV || m == M_MIX;        /* the engine's snapshot, only while it is shown */
     if (all) {                                /* a new page: every region */
         scr.page = page;
         scr.n_full++;
-        if (osc_page)
-            osc_static();
+        if (panel)
+            pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : "DUAL LOW PASS GATE");
     }
     header_text(t);
     if (all || (!text_same(t, scr.hdr) && now - scr.hdr_at >= AREA_MS)) {
         text_set(scr.hdr, t);
         scr.hdr_at = now;
-        if (osc_page)
-            osc_header_draw();
+        if (panel)
+            pnl_header_draw();
         else
             header_draw();
     }
-    if (osc_page) {                           /* the Complex Oscillator's design */
-        osc_sliders(all);
-        scope(now, all);
+    if (panel) {
+        pnl_footer(all);
+        pnl_sliders(all);
+        if (m == M_OSC)
+            scope(now, all);
+        else if (m == M_ENV)
+            env_box(now, all);
+        else
+            lpg_box(now, all);
         return;
     }
     tabs_text(t);                             /* the other modules: provisional */
@@ -2308,9 +2569,9 @@ static void screen(uint32_t now)
     }
     sliders(all);
     {
-        uint32_t s = area_sig();
-        if (all || (s != scr.area && now - scr.area_at >= AREA_MS)) {
-            scr.area = s;
+        uint32_t sg = area_sig();
+        if (all || (sg != scr.area && now - scr.area_at >= AREA_MS)) {
+            scr.area = sg;
             scr.area_at = now;
             area_draw();
         }
@@ -2574,6 +2835,34 @@ int app_expect(const char *what, int *got)
         *got = (int)scr.n_area;
     else if (!strcmp(what, "ui_tabs"))
         *got = (int)scr.n_tabs;
+    else if (!strcmp(what, "ui_box"))        /* ENV / LPG displays drawn */
+        *got = (int)scr.n_box;
+    else if (!strcmp(what, "env_px"))        /* where the ENV display puts the envelope now (-1 idle) */
+    {
+        vis_t v;
+        ev_geom_t g = ev_geom();
+        vis_take(&v);
+        *got = ev_play_x(&g, &v);
+    }
+    else if (!strcmp(what, "env_seg_s"))     /* its sustain segment's first column, and the decay's */
+        *got = ev_geom().xs;
+    else if (!strcmp(what, "env_seg_d"))
+        *got = ev_geom().xd;
+    else if (!strcmp(what, "vis_stage"))     /* the snapshot: the envelope's stage, cells and peaks x 1000 */
+    {
+        vis_t v;
+        vis_take(&v);
+        *got = v.stage;
+    }
+    else if (!strncmp(what, "vis_", 4))
+    {
+        vis_t v;
+        float f;
+        vis_take(&v);
+        f = !strcmp(what, "vis_cell1") ? v.cell1 : !strcmp(what, "vis_cell2") ? v.cell2 : !strcmp(what, "vis_pk1") ? v.pk1
+          : !strcmp(what, "vis_pk2") ? v.pk2 : !strcmp(what, "vis_env") ? v.env : -1.0f;
+        *got = (int)(f * 1000.0f + 0.5f);
+    }
     else if (!strcmp(what, "ui_sld"))
         *got = (int)scr.n_sld;
     else if (!strcmp(what, "drone"))
