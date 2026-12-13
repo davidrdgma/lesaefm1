@@ -186,6 +186,8 @@ static easel_random_t rnd;
 static easel_events_t pev;               /* the pulser's firings this block (audio interrupt only) */
 static float pulse_cv[APP_BLOCK];
 #define RND_SEED 0x2081EA5Eu             /* the same values at every boot: reproducible (tests) */
+static volatile uint32_t rnd_seed_val;   /* main loop -> audio: a preset's seed for the generator (its values held) */
+static volatile uint8_t rnd_seed_req;
 #define RND_TAU 0.04f                    /* the timbre's smoothing, s */
 static const uint16_t PERIOD_MS[] = {10, 20, 30, 50, 70, 100, 150, 200, 250, 300, 400, 500, 700, 1000, 1500, 2000,
                                      3000, 5000, 10000};
@@ -784,6 +786,12 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         easel_glide_set(&glide, (float)glide_note, 0);
     }
     clk_fire = 0;
+    if (rnd_seed_req) {                  /* a preset loaded: its seed for the next draws (the values held stay: no step) */
+        easel_random_t t;
+        easel_random_init(&t, rnd_seed_val);
+        rnd.s = t.s;
+        rnd_seed_req = 0;
+    }
     kbd_drain();                         /* the keyboard's events, then MIDI's: the later source wins a tie in one block */
     midi_in();
     easel_clock_set_div(&clk, CLK_DIV[clamp(div_i, 0, CLK_DIV_N - 1)]);
@@ -1034,9 +1042,445 @@ static void settings_load(void)          /* the saved settings, or the defaults 
         settings_defaults();
 }
 
+/* ---------------------------------------------------------- presets, macros --- */
+/* EVERY SOUND PARAMETER BY NUMBER (prm_t: the variable the knobs and the audio interrupt share, its range, and, for the
+ * ones a macro may move, a short name and a unit). A number never changes meaning: a preset stores the values in this
+ * order (easel_preset: version 1); a parameter added later takes a new number at the end. Not in the table but in a
+ * preset: the main wave (set.wave), the stages' pulses, the matrix's table (pat_*), the macros, the random seed.
+ * THE MACROS: four a preset (HOME's K1..K4, at first TIMBRE, MOTION, RANDOM, SPACE), each a position 0..100 % and up to
+ * four targets with a bipolar depth (-100..+100 % of the target's range at full position). Two layers: prm_base, what
+ * the knobs set (what a preset stores), and the value the engine reads, written only by prm_sync: base + the sum of
+ * the macros' offsets, rounded, clamped to the range. Always from the base: an offset never adds to an offset, moving a
+ * macro back gives the base back, and nothing leaves its range. A module's knob moves the variable; prm_sync sees the
+ * step and moves the base by it (the same feel with or without a macro on it). */
+#include "easel_preset.h"
+enum { PU_IDX, PU_PCT, PU_TIME, PU_PERIOD, PU_GLIDE, PU_RVB, PU_ST, PU_RATIO, PU_PM, PU_OSC };
+typedef struct {
+    volatile int32_t *v;
+    int16_t lo, hi;                           /* (PU_OSC: OSC_PARAM's, by unit_arg) */
+    const char *name;                         /* a macro's target: its short name; 0: not a macro's */
+    uint8_t unit, arg;
+} prm_t;
+static const prm_t PRM_T[] = {
+    {&mod_ratio_i, 0, MOD_RATIO_N - 1, "RATIO", PU_RATIO, 0}, {&pm_idx_q, 0, PM_IDX_MAX, "PM", PU_PM, 0},
+    {&fold_pct, 0, PCT_MAX, "FOLD", PU_PCT, 0}, {&am_pct, 0, PCT_MAX, "AM", PU_PCT, 0},
+    {&osc_pv[P_MOD_WAVE], 0, 0, 0, PU_OSC, P_MOD_WAVE}, {&osc_pv[P_MOD_MODE], 0, 0, 0, PU_OSC, P_MOD_MODE},
+    {&osc_pv[P_MOD_NOTE], 0, 0, 0, PU_OSC, P_MOD_NOTE}, {&osc_pv[P_MOD_FINE], 0, 0, 0, PU_OSC, P_MOD_FINE},
+    {&osc_pv[P_PITCH_MOD], 0, 0, "PITMOD", PU_OSC, P_PITCH_MOD}, {&osc_pv[P_TIM_MOD], 0, 0, "TIMMOD", PU_OSC, P_TIM_MOD},
+    {&osc_pv[P_PW], 0, 0, "PW", PU_OSC, P_PW},
+    {&env_a_i, 0, TIME_N - 1, "ATTACK", PU_TIME, 0}, {&env_s_i, 0, TIME_N, 0, PU_IDX, 0},
+    {&env_d_i, 0, TIME_N - 1, "DECAY", PU_TIME, 0}, {&lpg_mode_i, 0, LPG_MODES - 1, 0, PU_IDX, 0},
+    {&env_mode_i, 0, EASEL_ENV_MODES - 1, 0, PU_IDX, 0},
+    {&mix1_pct, 0, PCT_MAX, "LEVEL1", PU_PCT, 0}, {&mix2_pct, 0, PCT_MAX, "LEVEL2", PU_PCT, 0},
+    {&lpg2_mode_i, 0, EASEL_LPG_COUNT - 1, 0, PU_IDX, 0}, {&lpg2_src, 0, SRC_COUNT - 1, 0, PU_IDX, 0},
+    {&pulse_mode_i, 0, EASEL_PULSER_COUNT - 1, 0, PU_IDX, 0}, {&pulse_per_i, 0, PERIOD_N - 1, "PERIOD", PU_PERIOD, 0},
+    {&pulse_ext, 0, EXT_COUNT - 1, 0, PU_IDX, 0}, {&env_trig_src, 0, TRIG_COUNT - 1, 0, PU_IDX, 0},
+    {&rnd_trig_src, 0, TRIG_COUNT - 1, 0, PU_IDX, 0}, {&rnd_pitch_st, 0, 24, "RNDPIT", PU_ST, 0},
+    {&rnd_tim_pct, 0, PCT_MAX, "RNDTIM", PU_PCT, 0}, {&lpg1_src, 0, SRC_COUNT - 1, 0, PU_IDX, 0},
+    {&seq_adv_i, 0, ADV_COUNT - 1, 0, PU_IDX, 0}, {&seq_len, 3, (int16_t)EASEL_SEQ_STAGES, 0, PU_IDX, 0},
+    {&seq_pitch_st, 0, 24, "SEQPIT", PU_ST, 0}, {&seq_tim_pct, 0, PCT_MAX, "SEQTIM", PU_PCT, 0},
+    {&seq_val[0], 0, PCT_MAX, 0, PU_PCT, 0}, {&seq_val[1], 0, PCT_MAX, 0, PU_PCT, 0},
+    {&seq_val[2], 0, PCT_MAX, 0, PU_PCT, 0}, {&seq_val[3], 0, PCT_MAX, 0, PU_PCT, 0},
+    {&seq_val[4], 0, PCT_MAX, 0, PU_PCT, 0},
+    {&rvb_amt, 0, PCT_MAX, "REVERB", PU_PCT, 0}, {&rvb_dec_i, 0, RVB_N - 1, "RVBDEC", PU_RVB, 0},
+    {&rvb_damp, 0, PCT_MAX, "DAMP", PU_PCT, 0}, {&rvb_char, 0, PCT_MAX, 0, PU_PCT, 0},
+    {&porta_i, 0, PORTA_MODES - 1, 0, PU_IDX, 0}, {&glide_i, 0, GLIDE_N - 1, "GLIDE", PU_GLIDE, 0},
+    {&press_bi, 0, 1, 0, PU_IDX, 0}, {&seq_cont, 0, 1, 0, PU_IDX, 0},
+    {&arp_i, 0, EASEL_ARP_MODES - 1, 0, PU_IDX, 0}, {&sync_i, 0, SYNC_COUNT - 1, 0, PU_IDX, 0},
+    {&div_i, 0, CLK_DIV_N - 1, 0, PU_IDX, 0},
+};
+#define PRM_N ((int32_t)(sizeof PRM_T / sizeof PRM_T[0]))
+typedef char prm_fits[PRM_N <= (int32_t)EASEL_PR_PARAMS ? 1 : -1];   /* (a preset holds them all) */
+enum { PRM_FOLD = 2, PRM_PERIOD = 21, PRM_RNDTIM = 26, PRM_REVERB = 37 };   /* the four macros' first targets */
+#define MACROS EASEL_PR_MACROS
+#define MSLOTS EASEL_PR_ASSIGN
+static const char *const MACRO_NAME[MACROS] = {"TIMBRE", "MOTION", "RANDOM", "SPACE"};
+
+static int16_t prm_boot[PRM_N];               /* the values at power-on: the INIT preset's */
+static int16_t prm_base[PRM_N];               /* what the knobs set (a preset's values) */
+static int16_t prm_eff[PRM_N];                /* what prm_sync last wrote: base + the macros, clamped */
+static uint8_t prm_booted;
+static easel_pr_assign_t mac_as[MACROS][MSLOTS];   /* the macros' targets (main loop) */
+static int32_t mac_pos[MACROS];               /* their positions, 0..100 % */
+static uint32_t pr_seed = RND_SEED;           /* the random values' seed (a preset's: its draws, from its loading) */
+
+static int32_t prm_lo(int32_t i) { return PRM_T[i].unit == PU_OSC ? OSC_PARAM[PRM_T[i].arg].lo : PRM_T[i].lo; }
+static int32_t prm_hi(int32_t i) { return PRM_T[i].unit == PU_OSC ? OSC_PARAM[PRM_T[i].arg].hi : PRM_T[i].hi; }
+static int32_t prm_clamp(int32_t i, int32_t v) { return clamp(v, prm_lo(i), prm_hi(i)); }
+
+static int32_t mac_offset(int32_t i)          /* the macros' offset on parameter i now (rounded, not clamped) */
+{
+    int32_t m, s, off = 0, span = prm_hi(i) - prm_lo(i);
+    for (m = 0; m < (int32_t)MACROS; m++)
+        for (s = 0; s < (int32_t)MSLOTS; s++)
+            if (mac_as[m][s].target == i + 1) {
+                int32_t x = (int32_t)mac_as[m][s].depth * mac_pos[m] * span;   /* x 1/10000 */
+                off += (x >= 0 ? x + 5000 : x - 5000) / 10000;
+            }
+    return off;
+}
+
+/* main loop, every frame: a knob's step into the base, then every parameter base + the macros, written if it moved */
+/* LOADING WITHOUT A STEP: a preset's continuous values (%, the PM index, the pitch modulations, the pulse width, the
+ * fine tune) reach their new values in PR_RAMP frames (about 130 ms) after a load, as a knob turned fast would, not in
+ * one block: the engine applies a knob's value per block, and a jump of the fold or the PM index is a click. Modes,
+ * routes, times and the matrix (its own 10 ms ramps) change at once */
+#define PR_RAMP 8
+static uint8_t prm_ramp;                      /* frames of the load's glide left */
+static int prm_glides(int32_t i)
+{
+    uint8_t u = PRM_T[i].unit, a = PRM_T[i].arg;
+    return u == PU_PCT || u == PU_PM || u == PU_ST ||
+           (u == PU_OSC && (a == P_PITCH_MOD || a == P_TIM_MOD || a == P_PW || a == P_MOD_FINE));
+}
+
+static void prm_sync(void)
+{
+    int32_t i;
+    for (i = 0; i < PRM_N; i++) {
+        int32_t v = *PRM_T[i].v, e, off = mac_offset(i), moved = v != prm_eff[i];
+        if (moved)                            /* a knob (or a page) moved it: the base moves by as much */
+            prm_base[i] = (int16_t)prm_clamp(i, prm_base[i] + v - prm_eff[i]);
+        e = prm_clamp(i, prm_base[i] + off);
+        if (moved && off && e == prm_eff[i])  /* the base at its end, the macro still adds: said, not silently undone */
+            app_say("MACRO HOLDS", PRM_T[i].name ? PRM_T[i].name : "IT");
+        if (prm_ramp && !moved && prm_glides(i) && e != prm_eff[i]) {   /* a load's glide: a share of the way */
+            int32_t d = e - prm_eff[i];
+            e = prm_eff[i] + (d > 0 ? (d + prm_ramp - 1) / prm_ramp : -((-d + prm_ramp - 1) / prm_ramp));
+        }
+        prm_eff[i] = (int16_t)e;
+        if (v != e)
+            *PRM_T[i].v = e;
+    }
+    if (prm_ramp)
+        prm_ramp--;
+}
+
+/* the presets: INIT (the state at power-on), 32 factory slots (in the firmware: read only), 64 user slots (the flash:
+ * OBJ_BANK0..4, 13 a bank). A preset in use: its kind and number, its name, and clean: the CRC of its record as loaded
+ * or saved, so EDITED is exactly "the edit buffer differs from it" (turning a knob back clears it) */
+enum { PK_INIT, PK_FACT, PK_USER, PK_KINDS };
+static const char *const PK_NAME[PK_KINDS] = {"INIT", "FACTORY", "USER"};
+#define FACT_N 32
+#define USER_N 64
+#define USER_BANKS 5
+static const char *const FACT_NAME[FACT_N] = {"TEST PLUCK", "TEST DRONE", "TEST PULSER", "TEST RANDOM", "TEST SEQ",
+                                              "TEST MATRIX", "TEST MACROS", "TEST REVERB"};   /* the rest: reserved */
+enum { PS_EMPTY = EASEL_PR_EMPTY, PS_OK = EASEL_PR_OK, PS_BAD = EASEL_PR_BAD };
+static uint8_t pr_kind, pr_mod;               /* the preset in use; its edit buffer differs from its stored form */
+static int32_t pr_num;
+static uint32_t pr_clean;
+static char pr_name[EASEL_PR_NAME];
+static uint8_t pr_ust[USER_N];                /* each user slot: PS_EMPTY / PS_OK / PS_BAD (a bank's records, cached) */
+static char pr_uname[USER_N][EASEL_PR_NAME];   /* (pr_name_set writes EASEL_PR_NAME bytes) */
+static uint8_t pr_bank_st[USER_BANKS];        /* 0 absent (never written), 1 ours, 2 unreadable (refused for writing) */
+static uint8_t pr_buf[EASEL_PR_BANK_BYTES];   /* a bank, read and written whole */
+static uint8_t pr_rec[EASEL_PR_REC];
+static easel_preset_t pr_a, pr_b;             /* (static: no copy of 260 bytes on the main loop's stack) */
+static int32_t pr_last_rc, pr_writes;         /* the last store write's result; bank / state writes made */
+
+static void pr_name_set(char *d, const char *s)
+{
+    uint32_t i;
+    for (i = 0; i < EASEL_PR_NAME; i++)
+        d[i] = 0;
+    for (i = 0; s && s[i] && i < EASEL_PR_NAME_MAX; i++)
+        d[i] = s[i];
+    easel_pr_name_clean(d);
+}
+
+static void pr_init_preset(easel_preset_t *p)   /* INIT: the power-on values, the macros' first targets */
+{
+    uint32_t i, j;
+    pr_name_set(p->name, "INIT");
+    p->nparams = (uint8_t)PRM_N;
+    for (i = 0; i < EASEL_PR_PARAMS; i++)
+        p->p[i] = i < (uint32_t)PRM_N ? prm_boot[i] : 0;
+    p->wave = 0;
+    p->seq_pulses = 0x1Fu;
+    for (i = 0; i < EASEL_PR_CORDS; i++)
+        p->cord[i].src = p->cord[i].dst = p->cord[i].state = 0, p->cord[i].depth = 0;
+    for (i = 0; i < MACROS; i++) {
+        for (j = 0; j < MSLOTS; j++)
+            p->as[i][j].target = 0, p->as[i][j].depth = 0;
+        p->mpos[i] = 0;
+    }
+    p->as[0][0].target = PRM_FOLD + 1, p->as[0][0].depth = 100;      /* TIMBRE: the fold */
+    p->as[1][0].target = PRM_PERIOD + 1, p->as[1][0].depth = -100;   /* MOTION: the pulser, faster */
+    p->as[2][0].target = PRM_RNDTIM + 1, p->as[2][0].depth = 100;    /* RANDOM: random -> timbre */
+    p->as[3][0].target = PRM_REVERB + 1, p->as[3][0].depth = 100;    /* SPACE: the reverb */
+    p->seed = RND_SEED;
+}
+
+static void pr_set_cord(easel_preset_t *p, int k, int s, int d, int depth)
+{
+    p->cord[k].src = (uint8_t)s, p->cord[k].dst = (uint8_t)d, p->cord[k].state = PAT_ON, p->cord[k].depth = (int8_t)depth;
+}
+
+/* the factory slots: technical presets for the tests, named TEST (not the instrument's sounds: those come later) */
+static int pr_fact_preset(int32_t n, easel_preset_t *p)   /* 1: a preset there */
+{
+    if (n < 0 || n >= FACT_N || !FACT_NAME[n])
+        return 0;
+    pr_init_preset(p);
+    pr_name_set(p->name, FACT_NAME[n]);
+    p->seed = 0x7E570000u + (uint32_t)n;
+    switch (n) {
+    case 0:  p->p[14] = LPG_BOTH; p->p[13] = 13; break;                                /* PLUCK: LPG 1 both, 200 ms */
+    case 1:  p->p[2] = 30; p->p[1] = 10; p->p[37] = 40; p->p[38] = 9; break;            /* DRONE: fold, PM, reverb */
+    case 2:  p->p[20] = EASEL_PULSER_CYCLE; p->p[23] = TRIG_PULSE; p->p[14] = LPG_VCA; break;   /* PULSER */
+    case 3:  p->p[20] = EASEL_PULSER_CYCLE; p->p[23] = TRIG_PULSE; p->p[14] = LPG_BOTH;  /* RANDOM: pitch, timbre */
+             p->p[25] = 7; p->p[26] = 40; break;
+    case 4:  p->p[20] = EASEL_PULSER_CYCLE; p->p[23] = TRIG_PULSE; p->p[14] = LPG_VCA;   /* SEQ: an octave over 5 */
+             p->p[28] = ADV_PULSE; p->p[30] = 12; break;
+    case 5:  p->p[20] = EASEL_PULSER_CYCLE; pr_set_cord(p, 0, EASEL_MX_SRC_ENV, EASEL_MX_DST_PM, 40);   /* MATRIX */
+             pr_set_cord(p, 1, EASEL_MX_SRC_RND1, EASEL_MX_DST_TIMBRE, 30); break;
+    case 6:  p->as[0][1].target = 3 + 1; p->as[0][1].depth = 40;                         /* MACROS: two targets each */
+             p->as[3][1].target = 38 + 1; p->as[3][1].depth = 60; p->mpos[0] = 50; break;
+    default: p->p[37] = 60; p->p[38] = 10; p->p[39] = 30; break;                         /* REVERB */
+    }
+    return 1;
+}
+
+static void pr_capture(easel_preset_t *p, const char *name)   /* the edit buffer as a preset */
+{
+    uint32_t i, j;
+    pr_name_set(p->name, name);
+    p->nparams = (uint8_t)PRM_N;
+    for (i = 0; i < EASEL_PR_PARAMS; i++)
+        p->p[i] = i < (uint32_t)PRM_N ? prm_base[i] : 0;
+    p->wave = set.wave;
+    p->seq_pulses = 0;
+    for (i = 0; i < EASEL_SEQ_STAGES; i++)
+        p->seq_pulses |= (uint8_t)((seq_pulse_on[i] ? 1u : 0u) << i);
+    for (i = 0; i < EASEL_PR_CORDS; i++) {
+        p->cord[i].state = pat_state[i];
+        p->cord[i].src = (uint8_t)pat_src[i];
+        p->cord[i].dst = (uint8_t)pat_dst[i];
+        p->cord[i].depth = pat_depth[i];
+    }
+    for (i = 0; i < MACROS; i++) {
+        for (j = 0; j < MSLOTS; j++)
+            p->as[i][j] = mac_as[i][j];
+        p->mpos[i] = (uint8_t)mac_pos[i];
+    }
+    p->seed = pr_seed;
+}
+
+static uint32_t pr_crc(const easel_preset_t *p)
+{
+    easel_pr_encode(p, pr_rec);
+    return easel_pr_crc32(pr_rec, EASEL_PR_BODY);   /* (the body: over the record with its own CRC, any CRC is one constant) */
+}
+
+/* a preset into the edit buffer, each value into its range (a parameter past the stored count: INIT's; a macro's target
+ * that is not a macro's: none), all at once (the audio interrupt held off for the writes: one block sees the old
+ * preset, the next the new, never half of each). Through the knobs' own paths: the engine's smoothing, the matrix's
+ * ramps and the LPG's crossfades as for a knob; nothing reset (the voice, the springs, the pulser run on); the random
+ * generator reseeded (its held values kept) */
+static void pr_apply(const easel_preset_t *p, int glide)   /* glide: the continuous values over PR_RAMP frames */
+{
+    int32_t i, j, v[EASEL_PR_PARAMS];
+    uint32_t f;
+    for (i = 0; i < PRM_N; i++)
+        v[i] = prm_clamp(i, i < (int32_t)p->nparams ? p->p[i] : prm_boot[i]);
+    f = plat_lock();
+    for (i = 0; i < (int32_t)MACROS; i++) {
+        for (j = 0; j < (int32_t)MSLOTS; j++) {
+            int32_t t = p->as[i][j].target;
+            mac_as[i][j].target = (uint8_t)(t >= 1 && t <= PRM_N && PRM_T[t - 1].name ? t : 0);
+            mac_as[i][j].depth = mac_as[i][j].target ? (int8_t)clamp(p->as[i][j].depth, -100, 100) : 0;
+        }
+        mac_pos[i] = clamp(p->mpos[i], 0, 100);
+    }
+    for (i = 0; i < PRM_N; i++) {             /* the base, and the engine's values from it (as prm_sync) */
+        prm_base[i] = (int16_t)v[i];
+        if (glide && prm_glides(i))
+            continue;                         /* (prm_sync takes it there) */
+        prm_eff[i] = (int16_t)prm_clamp(i, v[i] + mac_offset(i));
+        *PRM_T[i].v = prm_eff[i];
+    }
+    prm_ramp = glide ? PR_RAMP : 0;
+    for (i = 0; i < (int32_t)EASEL_PR_CORDS; i++) {
+        uint8_t st = p->cord[i].state < PAT_STATES ? p->cord[i].state : PAT_EMPTY;
+        pat_src[i] = (int8_t)(st != PAT_EMPTY && p->cord[i].src < EASEL_MX_SRC_COUNT ? p->cord[i].src : 0);
+        pat_dst[i] = (int8_t)(st != PAT_EMPTY && p->cord[i].dst < EASEL_MX_DST_COUNT ? p->cord[i].dst : 0);
+        pat_depth[i] = (int8_t)(st != PAT_EMPTY ? clamp(p->cord[i].depth, -100, 100) : 0);
+        pat_state[i] = st;
+    }
+    for (i = 0; i < (int32_t)EASEL_SEQ_STAGES; i++)
+        seq_pulse_on[i] = (uint8_t)(p->seq_pulses >> i & 1u);
+    set.wave = (uint8_t)(p->wave < WAVES ? p->wave : 0);   /* (the settings' copy too: a SAVE keeps them in step) */
+    pr_seed = p->seed;
+    rnd_seed_val = p->seed;
+    rnd_seed_req = 1;
+    plat_unlock(f);
+    pr_name_set(pr_name, p->name);
+}
+
+/* the store */
+static uint8_t *pr_bank_read(int32_t b)       /* bank b into pr_buf: its state (pr_bank_st); 0 = not usable */
+{
+    int n = plat_store_load(OBJ_BANK0 + (uint32_t)b, pr_buf, sizeof pr_buf);
+    if (n < 0) {                              /* never written: a new bank, every slot empty */
+        easel_pr_bank_init(pr_buf, (uint32_t)b);
+        pr_bank_st[b] = 0;
+        return pr_buf;
+    }
+    pr_bank_st[b] = easel_pr_bank_check(pr_buf, (uint32_t)n, (uint32_t)b) ? 1u : 2u;
+    return pr_bank_st[b] == 1u ? pr_buf : 0;
+}
+
+static void pr_scan(void)                     /* the user slots' states and names, from the flash */
+{
+    int32_t b, s;
+    for (b = 0; b < USER_BANKS; b++) {
+        uint8_t *bk = pr_bank_read(b);
+        for (s = 0; s < (int32_t)EASEL_PR_PER_BANK; s++) {
+            int32_t u = b * (int32_t)EASEL_PR_PER_BANK + s;
+            if (u >= USER_N)
+                break;
+            pr_ust[u] = !bk ? (uint8_t)PS_BAD : (uint8_t)easel_pr_decode(easel_pr_bank_rec(bk, (uint32_t)s), &pr_b);
+            pr_name_set(pr_uname[u], pr_ust[u] == PS_OK ? pr_b.name : "");
+        }
+    }
+}
+
+static int pr_get(int32_t kind, int32_t num, easel_preset_t *p)   /* a stored preset: 1 found */
+{
+    if (kind == PK_INIT) {
+        pr_init_preset(p);
+        return 1;
+    }
+    if (kind == PK_FACT)
+        return pr_fact_preset(num, p);
+    if (num < 0 || num >= USER_N || pr_ust[num] != PS_OK || !pr_bank_read(num / (int32_t)EASEL_PR_PER_BANK))
+        return 0;
+    if (easel_pr_decode(easel_pr_bank_rec(pr_buf, (uint32_t)(num % (int32_t)EASEL_PR_PER_BANK)), p) != EASEL_PR_OK) {
+        pr_ust[num] = PS_BAD;                 /* (it went bad since the scan) */
+        return 0;
+    }
+    return 1;
+}
+
+static int pr_load(int32_t kind, int32_t num) /* a preset in use: 1 done */
+{
+    if (!pr_get(kind, num, &pr_a))
+        return 0;
+    pr_apply(&pr_a, 1);
+    pr_kind = (uint8_t)kind;
+    pr_num = kind == PK_INIT ? 0 : num;
+    pr_capture(&pr_b, pr_name);               /* clean: the buffer as it now is (each value as it went in) */
+    pr_clean = pr_crc(&pr_b);
+    pr_mod = 0;
+    return 1;
+}
+
+#define PST_BYTES (12u + EASEL_PR_REC + 4u)
+static uint8_t pst_buf[PST_BYTES];
+
+/* the state (OBJ_PSTATE), at each SAVE: the preset in use, its clean CRC and the edit buffer whole (edits included),
+ * so a power-on comes back to what was there at the last SAVE: "EPST", version, kind, number, flags, clean, record,
+ * CRC-32 of the rest */
+static int pr_state_save(void)
+{
+    uint32_t c;
+    pst_buf[0] = 'E', pst_buf[1] = 'P', pst_buf[2] = 'S', pst_buf[3] = 'T';
+    pst_buf[4] = (uint8_t)EASEL_PR_VERSION;
+    pst_buf[5] = pr_kind;
+    pst_buf[6] = (uint8_t)pr_num;
+    pst_buf[7] = 0;
+    pst_buf[8] = (uint8_t)pr_clean, pst_buf[9] = (uint8_t)(pr_clean >> 8);
+    pst_buf[10] = (uint8_t)(pr_clean >> 16), pst_buf[11] = (uint8_t)(pr_clean >> 24);
+    pr_capture(&pr_b, pr_name);
+    easel_pr_encode(&pr_b, pst_buf + 12);
+    c = easel_pr_crc32(pst_buf, PST_BYTES - 4u);
+    pst_buf[PST_BYTES - 4u] = (uint8_t)c, pst_buf[PST_BYTES - 3u] = (uint8_t)(c >> 8);
+    pst_buf[PST_BYTES - 2u] = (uint8_t)(c >> 16), pst_buf[PST_BYTES - 1u] = (uint8_t)(c >> 24);
+    pr_writes++;
+    return pr_last_rc = plat_store_save(OBJ_PSTATE, pst_buf, PST_BYTES);
+}
+
+static int pr_state_load(void)                /* at power-on: 1 the state back (else INIT, and the settings' wave) */
+{
+    uint32_t c;
+    if (plat_store_load(OBJ_PSTATE, pst_buf, PST_BYTES) != (int)PST_BYTES || pst_buf[0] != 'E' || pst_buf[1] != 'P' ||
+        pst_buf[2] != 'S' || pst_buf[3] != 'T' || pst_buf[4] != EASEL_PR_VERSION || pst_buf[5] >= PK_KINDS)
+        return 0;
+    c = pst_buf[PST_BYTES - 4u] | (uint32_t)pst_buf[PST_BYTES - 3u] << 8 | (uint32_t)pst_buf[PST_BYTES - 2u] << 16 |
+        (uint32_t)pst_buf[PST_BYTES - 1u] << 24;
+    if (c != easel_pr_crc32(pst_buf, PST_BYTES - 4u) || easel_pr_decode(pst_buf + 12, &pr_a) != EASEL_PR_OK ||
+        (pst_buf[5] == PK_FACT && pst_buf[6] >= FACT_N) || (pst_buf[5] == PK_USER && pst_buf[6] >= USER_N))
+        return 0;
+    pr_apply(&pr_a, 0);                       /* (at power-on: before the engine runs, all at once) */
+    pr_kind = pst_buf[5];
+    pr_num = pst_buf[6];
+    pr_clean = pst_buf[8] | (uint32_t)pst_buf[9] << 8 | (uint32_t)pst_buf[10] << 16 | (uint32_t)pst_buf[11] << 24;
+    return 1;
+}
+
+/* user slot u's record set to the edit buffer under name (SAVE, SAVE AS): its bank read, the one record changed,
+ * the bank written whole (the store keeps the copy before until the new one is complete). An unreadable bank is not
+ * written over (its presets may be a newer firmware's). 0 ok; -2 unreadable bank; else the store's error */
+static int pr_user_write(int32_t u, const char *name)
+{
+    int32_t b = u / (int32_t)EASEL_PR_PER_BANK, rc;
+    uint8_t *bk;
+    if (u < 0 || u >= USER_N)
+        return -1;
+    if (!(bk = pr_bank_read(b)))
+        return pr_last_rc = -2;
+    pr_capture(&pr_b, name);
+    easel_pr_encode(&pr_b, easel_pr_bank_rec(bk, (uint32_t)(u % (int32_t)EASEL_PR_PER_BANK)));
+    pr_writes++;
+    rc = pr_last_rc = plat_store_save(OBJ_BANK0 + (uint32_t)b, bk, EASEL_PR_BANK_BYTES);
+    if (rc)
+        return rc;
+    pr_bank_st[b] = 1;
+    pr_ust[u] = PS_OK;
+    pr_name_set(pr_uname[u], pr_b.name);
+    pr_kind = PK_USER;
+    pr_num = u;
+    pr_name_set(pr_name, pr_b.name);
+    pr_clean = pr_crc(&pr_b);
+    pr_mod = 0;
+    return 0;
+}
+
+static void pr_track(void)                    /* main loop, every frame: EDITED, from the edit buffer's CRC */
+{
+    pr_capture(&pr_b, pr_name);
+    pr_mod = pr_crc(&pr_b) != pr_clean;
+}
+
+static void pr_boot(void)                     /* app_init: the flash read, then the state at the last SAVE */
+{
+    int32_t i;
+    if (!prm_booted) {                        /* (the power-on values, once: INIT) */
+        for (i = 0; i < PRM_N; i++)
+            prm_boot[i] = (int16_t)prm_clamp(i, *PRM_T[i].v);
+        prm_booted = 1;
+    }
+    for (i = 0; i < PRM_N; i++)
+        prm_base[i] = prm_eff[i] = (int16_t)*PRM_T[i].v;
+    pr_init_preset(&pr_a);                    /* the macros as INIT's, at 0: the knobs' values as they are */
+    for (i = 0; i < (int32_t)(MACROS * MSLOTS); i++)
+        mac_as[i / MSLOTS][i % MSLOTS] = pr_a.as[i / MSLOTS][i % MSLOTS];
+    pr_scan();
+    if (!pr_state_load()) {                   /* no state (a first start, an older firmware's flash) or a bad one:
+                                               * INIT, the settings' wave kept (as before the presets) */
+        pr_kind = PK_INIT;
+        pr_num = 0;
+        pr_name_set(pr_name, "INIT");
+        pr_clean = pr_crc(&pr_a);
+    }
+    pr_track();
+}
+
 void app_init(void)
 {
     settings_load();
+    pr_boot();                               /* the presets: the state at the last SAVE, before the engine starts */
     easel_notes_init(&notes);
     cur_hz = easel_midi_to_hz(NOTE_DEFAULT);
     easel_cx_init(&osc, 44100.0f);           /* nominal; the hardware runs at ~44117.6 Hz (felucca-bsp BOARD_IO.md) */
@@ -1062,7 +1506,7 @@ void app_init(void)
     easel_lpg_init(&lpg2, 44100.0f);
     easel_mix_init(&mixer, (float)mix1_pct * 0.01f, (float)mix2_pct * 0.01f);
     easel_pulser_init(&pulser, 44100.0f);
-    easel_random_init(&rnd, RND_SEED);
+    easel_random_init(&rnd, pr_seed);         /* (RND_SEED, or the restored preset's) */
     easel_seq_init(&seq);
     easel_spring_init(&spring, 44100.0f);
     easel_mx_init(&mx, 44100.0f);            /* empty: the pat_* table is all EMPTY, as the matrix */
@@ -1116,10 +1560,11 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 /* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
  * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
-       PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGES };   /* RVB: FX; MODOSC, MODDST: SEL; PATCH: the SELECT
+       PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO,
+       PAGES };   /* RVB: FX; MODOSC, MODDST: SEL; PATCH: the SELECT
                                                        * encoder; PERF, CLOCK: ALGO; HOME: the HOME button, and at boot */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSER", "UNCERTAINTY", "SEQ", "STAGES", "REVERB", "MODOSC",
-                                             "MODDST", "PATCH", "PERF", "CLOCK", "HOME"};
+                                             "MODDST", "PATCH", "PERF", "CLOCK", "HOME", "PRESETS", "SAVE AS", "MACROS"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG 1"},
                                                {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
                                                {"MODE", "PERIOD", "EXT", "ENV TRIG"},
@@ -1132,7 +1577,10 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"SOURCE", "DEST", "DEPTH", "STATE"},
                                                {"PORTA", "GLIDE", "PRESSURE", "SEQ PITCH"},
                                                {"ARP", "SYNC", "DIV", "CLOCK"},
-                                               {"TIMBRE", "MOTION", "RANDOM", "SPACE"}};
+                                               {"TIMBRE", "MOTION", "RANDOM", "SPACE"},
+                                               {"BANK", "NUMBER", "REVERT", "STATE"},
+                                               {"TO", "CURSOR", "LETTER", "WRITE"},
+                                               {"MACRO", "SLOT", "TARGET", "DEPTH"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
 /* The pages in modules. SELECT picks the module (round, at its first page), ALGO the page within it (round), or the
@@ -1144,12 +1592,14 @@ enum { M_OSC, M_ENV, M_MIX, M_PULSE, M_SEQ, M_RVB, M_PERF, M_PATCH, M_HOME, MODU
 #define MODULE_ROUND M_HOME                  /* the modules SELECT goes round: all but HOME */
 static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", "DUAL LPG", "PULSER / RANDOM",
                                                  "SEQUENCER", "SPRING REVERB", "PERFORMANCE", "MODULATION PATCH", "HOME"};
-static const uint8_t MODULE_PAGES[MODULES][3] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
+static const uint8_t MODULE_PAGES[MODULES][4] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
                                                  {PAGE_PULSE, PAGE_ROUTE}, {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB},
-                                                 {PAGE_PERF, PAGE_CLOCK}, {PAGE_PATCH}, {PAGE_HOME}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1, 1};
+                                                 {PAGE_PERF, PAGE_CLOCK}, {PAGE_PATCH},
+                                                 {PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO}};
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1, 4};
 static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "UNCERTAINTY", "STEPS", "STAGES",
-                                            "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "PLAY", "CLOCK", "PERFORMANCE"};
+                                            "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "PLAY", "CLOCK", "PERFORMANCE",
+                                            "PRESETS", "SAVE AS", "MACROS"};
 static uint32_t module_of(uint32_t pg)
 {
     uint32_t m, i;
@@ -1217,6 +1667,330 @@ static void time_text(int32_t ms, char *b)   /* 5MS, 150MS, 1.5S, 10S */
     }
     text_cat(b, ms < 1000 ? "MS" : "S");
 }
+/* HOME's pages (ALGO: PERFORMANCE, PRESETS, SAVE AS, MACROS; the presets' band over all four):
+ *   PERFORMANCE  K1..K4 the macros' positions; each shows its first target's real value (unit and all)
+ *   PRESETS      K1 BANK (INIT, FACTORY, USER) and K2 NUMBER browse and load at once: a preset there is in use; an
+ *                empty or damaged slot is shown, nothing loaded. Edits not saved: the first turn only warns (EDITED,
+ *                TURN AGAIN), a turn within 2.5 s goes on. K3 REVERT: turned up, the preset as stored again. K4 its state
+ *   SAVE AS      K1 TO (a user slot), K2 CURSOR, K3 LETTER: the name; SAVE (or K4 WRITE turned up) writes it there;
+ *                another preset in that slot: the first asks (OVERWRITE?), a second within 3 s writes
+ *   MACROS       K1 MACRO, K2 SLOT (its four targets), K3 TARGET (NONE or a parameter), K4 DEPTH -100..+100 %
+ * SAVE elsewhere: the settings as before, and a user preset in place; INIT or a factory one (protected) edited: to SAVE
+ * AS; not edited: the state only (the preset comes back at power-on). Every SAVE keeps the state (OBJ_PSTATE). */
+static void fixed_text(int32_t v, int32_t w, char *b);
+static void text_set(char *d, const char *s);
+static int32_t pp_kind, pp_num;               /* PRESETS: the slot browsed */
+static uint32_t pp_guard;                     /* until then a turn loads over edits */
+static int32_t ps_to, ps_cur;                 /* SAVE AS: the slot written, the name's letter edited */
+static char ps_name[EASEL_PR_NAME];
+static uint32_t ps_confirm;                   /* until then a second write overwrites */
+static int32_t pm_mac, pm_slot;               /* MACROS: the macro and target edited */
+static const char PS_CHARS[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+./#&";
+#define PS_NCHARS ((int32_t)sizeof PS_CHARS - 1)
+
+static void prm_text(int32_t i, char *b)      /* parameter i's value as the engine has it, in its unit */
+{
+    int32_t v = *PRM_T[i].v;
+    char t[12];
+    b[0] = 0;
+    switch (PRM_T[i].unit) {
+    case PU_PCT:    int_text(v, b); text_cat(b, "%"); break;
+    case PU_TIME:   time_text(env_ms(v), b); break;
+    case PU_PERIOD: time_text(PERIOD_MS[clamp(v, 0, PERIOD_N - 1)], b); break;
+    case PU_GLIDE:  time_text(GLIDE_MS[clamp(v, 0, GLIDE_N - 1)], b); break;
+    case PU_RVB:    time_text(RVB_MS[clamp(v, 0, RVB_N - 1)], b); break;
+    case PU_ST:     int_text(v, b); text_cat(b, " ST"); break;
+    case PU_RATIO:  fixed_text(MOD_RATIO_X1000[clamp(v, 0, MOD_RATIO_N - 1)], 1000, b); break;
+    case PU_PM:     fixed_text(v * 5, 100, b); break;
+    case PU_OSC:    param_text(PRM_T[i].arg, b); break;
+    default:        int_text(v, t); text_cat(b, t); break;
+    }
+}
+
+static int32_t pp_count(int32_t kind) { return kind == PK_INIT ? 1 : kind == PK_FACT ? FACT_N : USER_N; }
+static int pp_state(int32_t kind, int32_t num)   /* a slot: PS_OK, PS_EMPTY, PS_BAD */
+{
+    if (kind == PK_INIT)
+        return PS_OK;
+    if (kind == PK_FACT)
+        return num >= 0 && num < FACT_N && FACT_NAME[num] ? PS_OK : PS_EMPTY;
+    return num >= 0 && num < USER_N ? pr_ust[num] : PS_EMPTY;
+}
+static const char *pp_name(int32_t kind, int32_t num)
+{
+    if (kind == PK_INIT)
+        return "INIT";
+    if (kind == PK_FACT)
+        return num >= 0 && num < FACT_N && FACT_NAME[num] ? FACT_NAME[num] : "";
+    return num >= 0 && num < USER_N ? pr_uname[num] : "";
+}
+
+static void pp_browse(int32_t dk, int32_t dn)   /* PRESETS: K1 / K2 turned */
+{
+    int32_t k = pp_kind, n = pp_num;
+    uint32_t now = plat_ms();
+    if (pr_mod && (int32_t)(pp_guard - now) <= 0) {   /* edits not saved: this turn only warns */
+        pp_guard = now + 2500u;
+        app_say("EDITED", "TURN AGAIN");
+        return;
+    }
+    if (dk) {
+        k = clamp(k + dk, 0, PK_KINDS - 1);   /* (another bank: the same number, if it has one) */
+    }
+    n = clamp(n + dn, 0, pp_count(k) - 1);
+    pp_kind = k;
+    pp_num = n;
+    if (pp_state(k, n) != PS_OK) {
+        app_say(PK_NAME[k], pp_state(k, n) == PS_BAD ? "DAMAGED" : "EMPTY");
+        return;
+    }
+    pr_load(k, n);
+    pp_guard = now;                           /* (loaded: not edited, nothing to warn of) */
+    app_say("LOADED", pr_name);
+}
+
+static void ps_begin(void)                    /* SAVE AS: the slot (this user preset's, or the first empty) and name */
+{
+    int32_t u;
+    ps_to = pr_kind == PK_USER ? pr_num : 0;
+    if (pr_kind != PK_USER)
+        for (u = USER_N - 1; u >= 0; u--)
+            if (pr_ust[u] == PS_EMPTY)
+                ps_to = u;
+    pr_name_set(ps_name, pr_name);
+    ps_cur = 0;
+    ps_confirm = 0;
+}
+
+static void ps_write(void)                    /* SAVE AS: the edit buffer into slot ps_to, named ps_name */
+{
+    uint32_t now = plat_ms();
+    int rc;
+    char n[24], t[12];
+    if (pr_ust[ps_to] == PS_OK && !(pr_kind == PK_USER && pr_num == ps_to) && (int32_t)(ps_confirm - now) <= 0) {
+        ps_confirm = now + 3000u;             /* another preset there: ask first (a damaged slot holds none) */
+        app_say("OVERWRITE?", "SAVE AGAIN");
+        return;
+    }
+    ps_confirm = 0;
+    if (!ps_name[0])
+        pr_name_set(ps_name, "USER");
+    rc = pr_user_write(ps_to, ps_name);
+    if (rc == 0)
+        pr_state_save();
+    text_set(n, "U");
+    int_text(ps_to + 1, t);
+    text_cat(n, t);
+    text_cat(n, " ");
+    text_cat(n, pr_name);
+    app_say(rc == 0 ? "SAVED" : rc == -2 ? "BANK DAMAGED" : "SAVE FAILED", rc == 0 ? n : "NOT WRITTEN");
+}
+
+static void pr_save_button(void)              /* SAVE (the settings already written, as before) */
+{
+    int rc;
+    if (page == PAGE_STORE) {
+        ps_write();
+        return;
+    }
+    if (pr_kind == PK_USER && pr_ust[pr_num] != PS_BAD) {   /* a user preset: in place */
+        rc = pr_user_write(pr_num, pr_name);
+        if (rc == 0)
+            pr_state_save();
+        app_say(rc == 0 ? "SAVED" : rc == -2 ? "BANK DAMAGED" : "SAVE FAILED", rc == 0 ? pr_name : "NOT WRITTEN");
+        return;
+    }
+    if (pr_mod || pr_kind == PK_USER) {       /* INIT or a factory preset, edited (or a damaged slot's): SAVE AS */
+        page = PAGE_STORE;
+        ps_begin();
+        app_say(pr_kind == PK_USER ? "DAMAGED" : "PROTECTED", "SAVE AS");
+        return;
+    }
+    rc = pr_state_save();                     /* not edited: which preset, for the next power-on */
+    app_say(rc == 0 ? "SAVED" : "SAVE FAILED", pr_name);
+}
+
+static int32_t pm_target_index(int32_t t)     /* MACROS' list of targets: NONE, then every macro's parameter */
+{
+    int32_t i, n = 0;
+    for (i = 0; i < PRM_N; i++)
+        if (PRM_T[i].name && ++n && t == i + 1)
+            return n;
+    return 0;
+}
+static int32_t pm_target_at(int32_t n)        /* the list's nth: 0 NONE, else a parameter's number + 1 */
+{
+    int32_t i, c = 0;
+    for (i = 0; i < PRM_N && n > 0; i++)
+        if (PRM_T[i].name && ++c == n)
+            return i + 1;
+    return 0;
+}
+static int32_t pm_targets(void)               /* the list's length, NONE included */
+{
+    int32_t i, n = 1;
+    for (i = 0; i < PRM_N; i++)
+        n += PRM_T[i].name != 0;
+    return n;
+}
+
+static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values */
+{
+    char t[12];
+    b[0] = 0;
+    if (page == PAGE_HOME) {                  /* a macro: its first target's real value */
+        int32_t s, tg = 0;
+        for (s = 0; s < (int32_t)MSLOTS && !tg; s++)
+            tg = mac_as[kk][s].target;
+        if (tg)
+            prm_text(tg - 1, b);
+        else
+            text_cat(b, "--");
+    } else if (page == PAGE_PRESET) {
+        switch (kk) {
+        case 0:  text_cat(b, PK_NAME[pp_kind]); break;
+        case 1:  if (pp_kind == PK_INIT) text_cat(b, "--"); else int_text(pp_num + 1, b); break;
+        case 2:  text_cat(b, pr_mod ? "TURN UP" : "--"); break;
+        default: {
+            int st = pp_state(pp_kind, pp_num), cur = pp_kind == pr_kind && pp_num == pr_num;
+            text_cat(b, cur ? (pr_mod ? "EDITED" : "LOADED") : st == PS_OK ? "STORED" : st == PS_BAD ? "DAMAGED" : "EMPTY");
+            break;
+        }
+        }
+    } else if (page == PAGE_STORE) {
+        switch (kk) {
+        case 0:  text_cat(b, "U"); int_text(ps_to + 1, t); text_cat(b, t); break;
+        case 1:  int_text(ps_cur + 1, b); break;
+        case 2: {
+            char c = ps_name[ps_cur];
+            if (!c || c == ' ')
+                text_cat(b, "SPACE");
+            else {
+                t[0] = c;
+                t[1] = 0;
+                text_cat(b, t);
+            }
+            break;
+        }
+        default: text_cat(b, "TURN UP"); break;
+        }
+    } else {                                  /* MACROS */
+        easel_pr_assign_t *a = &mac_as[pm_mac][pm_slot];
+        switch (kk) {
+        case 0:  text_cat(b, MACRO_NAME[pm_mac]); break;
+        case 1:  int_text(pm_slot + 1, b); break;
+        case 2:  text_cat(b, a->target ? PRM_T[a->target - 1].name : "NONE"); break;
+        default:
+            if (a->depth > 0)
+                text_cat(b, "+");
+            int_text(a->depth, t);
+            text_cat(b, t);
+            text_cat(b, "%");
+            break;
+        }
+    }
+}
+
+static int home_range(uint32_t kk, int32_t *v, int32_t *lo, int32_t *hi)
+{
+    *lo = 0;
+    if (page == PAGE_HOME) {
+        *v = mac_pos[kk];
+        *hi = 100;
+        return 1;
+    }
+    if (page == PAGE_PRESET) {
+        *v = kk == 0 ? pp_kind : kk == 1 ? pp_num : 0;
+        *hi = kk == 0 ? PK_KINDS - 1 : kk == 1 ? pp_count(pp_kind) - 1 : 1;
+        return kk != 3;
+    }
+    if (page == PAGE_STORE) {
+        const char *c = PS_CHARS;
+        int32_t i = 0;
+        while (c[i] && c[i] != (ps_name[ps_cur] ? ps_name[ps_cur] : ' '))
+            i++;
+        *v = kk == 0 ? ps_to : kk == 1 ? ps_cur : kk == 2 ? i : 0;
+        *hi = kk == 0 ? USER_N - 1 : kk == 1 ? (int32_t)EASEL_PR_NAME_MAX - 1 : kk == 2 ? PS_NCHARS - 1 : 1;
+        return 1;
+    }
+    *v = kk == 0 ? pm_mac : kk == 1 ? pm_slot : kk == 2 ? pm_target_index(mac_as[pm_mac][pm_slot].target)
+       : mac_as[pm_mac][pm_slot].depth;
+    *lo = kk == 3 ? -100 : 0;
+    *hi = kk == 0 ? (int32_t)MACROS - 1 : kk == 1 ? (int32_t)MSLOTS - 1 : kk == 2 ? pm_targets() - 1 : 100;
+    return 1;
+}
+
+static void home_turn(uint32_t kk, int32_t e) /* HOME's pages: K1..K4 turned e */
+{
+    char t[24];
+    if (page == PAGE_HOME) {
+        mac_pos[kk] = clamp(mac_pos[kk] + e, 0, 100);
+        prm_sync();                           /* (at once: the value said is the one the engine gets) */
+    } else if (page == PAGE_PRESET) {
+        if (kk == 0 || kk == 1) {
+            pp_browse(kk == 0 ? e : 0, kk == 1 ? e : 0);
+            return;
+        }
+        if (kk == 2 && e > 0) {               /* REVERT: the preset as stored */
+            if (!pr_mod)
+                app_say("REVERT", "NOT EDITED");
+            else if (pr_load(pr_kind, pr_num))
+                app_say("REVERTED", pr_name);
+            else
+                app_say("REVERT", "NOT STORED");
+            return;
+        }
+        if (kk != 3)
+            return;
+    } else if (page == PAGE_STORE) {
+        if (kk == 3) {
+            if (e > 0)
+                ps_write();
+            return;
+        }
+        if (kk == 0) {
+            ps_to = clamp(ps_to + e, 0, USER_N - 1);
+            ps_confirm = 0;
+            text_set(t, pr_ust[ps_to] == PS_OK ? pr_uname[ps_to] : pr_ust[ps_to] == PS_BAD ? "DAMAGED" : "EMPTY");
+            app_say("TO", t);
+            return;
+        }
+        if (kk == 1)
+            ps_cur = clamp(ps_cur + e, 0, (int32_t)EASEL_PR_NAME_MAX - 1);
+        else {
+            int32_t lo, hi, v;
+            home_range(2, &v, &lo, &hi);
+            v = clamp(v + e, 0, PS_NCHARS - 1);
+            {                                 /* (a letter past the end: spaces up to it) */
+                int32_t j;
+                for (j = 0; j < ps_cur; j++)
+                    if (!ps_name[j])
+                        ps_name[j] = ' ';
+            }
+            ps_name[ps_cur] = PS_CHARS[v];
+            for (v = (int32_t)EASEL_PR_NAME_MAX - 1; v >= 0 && (ps_name[v] == ' ' || !ps_name[v]); v--)
+                ps_name[v] = 0;               /* (trailing spaces dropped) */
+        }
+    } else {                                  /* MACROS */
+        easel_pr_assign_t *a = &mac_as[pm_mac][pm_slot];
+        switch (kk) {
+        case 0:  pm_mac = clamp(pm_mac + e, 0, (int32_t)MACROS - 1); break;
+        case 1:  pm_slot = clamp(pm_slot + e, 0, (int32_t)MSLOTS - 1); break;
+        case 2:
+            a->target = (uint8_t)pm_target_at(clamp(pm_target_index(a->target) + e, 0, pm_targets() - 1));
+            if (!a->target)
+                a->depth = 0;
+            else if (!a->depth)
+                a->depth = 100;               /* (a new target: full depth, to be heard) */
+            break;
+        default: if (a->target) a->depth = (int8_t)clamp(a->depth + e, -100, 100); break;
+        }
+        prm_sync();
+    }
+    home_text(kk, t);
+    app_say(page == PAGE_HOME ? MACRO_NAME[kk] : MOD_NAME[page][kk], t);
+}
+
 static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page shown */
 {
     int32_t v, w;
@@ -1249,14 +2023,8 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         }
         return;
     }
-    if (page == PAGE_HOME) {                 /* the performance controls: the parameters they are, their real values */
-        b[0] = 0;
-        switch (k - (uint32_t)EN_K1) {
-        case 0:  int_text(fold_pct, b); text_cat(b, "%"); break;       /* TIMBRE: the fold (OSC's K3) */
-        case 1:  time_text(period_ms(), b); break;                     /* MOTION: the pulser's period (PULSER's K2) */
-        case 2:  int_text(rnd_tim_pct, b); text_cat(b, "%"); break;    /* RANDOM: random -> timbre (UNCERTAINTY's K3) */
-        default: int_text(rvb_amt, b); text_cat(b, "%"); break;        /* SPACE: the reverb's amount (REVERB's K1) */
-        }
+    if (module_of(page) == M_HOME) {         /* PERFORMANCE, PRESETS, SAVE AS, MACROS */
+        home_text(k - (uint32_t)EN_K1, b);
         return;
     }
     if (page == PAGE_PATCH) {                /* the cord in the slot picked: SOURCE, DEST, DEPTH, STATE */
@@ -1431,11 +2199,11 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
         }
         return 1;
     }
-    case PAGE_HOME:                          /* MOTION up: more motion, a shorter period (its cap: the period's index,
-                                              * reversed) */
-        *v = kk == 0 ? fold_pct : kk == 1 ? PERIOD_N - 1 - clamp(pulse_per_i, 0, PERIOD_N - 1) : kk == 2 ? rnd_tim_pct : rvb_amt;
-        *hi = kk == 1 ? PERIOD_N - 1 : PCT_MAX;
-        return 1;
+    case PAGE_HOME:
+    case PAGE_PRESET:
+    case PAGE_STORE:
+    case PAGE_MACRO:
+        return home_range(kk, v, lo, hi);
     case PAGE_PATCH:
         *v = kk == 0 ? pat_src[s] : kk == 1 ? pat_dst[s] : kk == 2 ? pat_depth[s] : pat_state[s];
         *lo = kk == 2 ? -100 : 0;
@@ -1459,13 +2227,9 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
 static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e detents */
 {
     char t[12];
-    if (page == PAGE_HOME) {                 /* the same variables as their modules' knobs: one value, two places */
-        switch (k - (uint32_t)EN_K1) {
-        case 0:  fold_pct = clamp(fold_pct + e, 0, PCT_MAX); break;
-        case 1:  pulse_per_i = clamp(pulse_per_i - e, 0, PERIOD_N - 1); break;   /* up: faster */
-        case 2:  rnd_tim_pct = clamp(rnd_tim_pct + e, 0, PCT_MAX); break;
-        default: rvb_amt = clamp(rvb_amt + e, 0, PCT_MAX); break;
-        }
+    if (module_of(page) == M_HOME) {         /* (its own messages) */
+        home_turn(k - (uint32_t)EN_K1, e);
+        return;
     } else if (page == PAGE_PERF) {
         switch (k - (uint32_t)EN_K1) {
         case 0:  porta_i = clamp(porta_i + e, 0, PORTA_MODES - 1); break;
@@ -1603,7 +2367,7 @@ static void octave_text(char *t)
 /* a screen reader that has just started listening (or asks) hears the whole screen */
 static void speak(void)
 {
-    char t[160], o[12];
+    char t[256], o[12];
     uint32_t k;
     if (ann_on() && ann_where()) {
         octave_text(o);
@@ -1613,6 +2377,16 @@ static void speak(void)
         text_cat(t, ". WAVE ");
         text_cat(t, WAVE_NAME[set.wave]);
         text_cat(t, ". ");
+        text_cat(t, ". PRESET ");             /* the preset in use: its bank, number, name, edited */
+        text_cat(t, PK_NAME[pr_kind]);
+        if (pr_kind != PK_INIT) {
+            int_text(pr_num + 1, o);
+            text_cat(t, " ");
+            text_cat(t, o);
+            text_cat(t, " ");
+            text_cat(t, pr_name);
+        }
+        text_cat(t, pr_mod ? ", EDITED. " : ". ");
         text_cat(t, MODULE_NAME[module_of(page)]);
         text_cat(t, ". PAGE ");
         text_cat(t, PAGE_NAME[page]);
@@ -1788,10 +2562,11 @@ static void input(void)
         } else if (k == B_PLAY) {
             drone_on ^= 1u;
             app_say("DRONE", drone_on ? "ON" : "OFF");
-        } else if (k == B_SAVE) {
+        } else if (k == B_SAVE) {                /* the settings, as before; then the preset (pr_save_button) */
             if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
                 set_dirty = 0;
                 app_say("SAVED", "");
+                pr_save_button();
             } else {
                 app_say("SAVE", "FAILED");
             }
@@ -1824,7 +2599,7 @@ static void input(void)
             btdev_choose(btdev_pick() + e);
             ble_device_say();
         } else if (k == EN_SELECT) {             /* the module: round, at its first page (HOME: just before the first) */
-            int32_t cur = page == PAGE_HOME ? (e > 0 ? -1 : 0) : (int32_t)module_of(page);
+            int32_t cur = module_of(page) == M_HOME ? (e > 0 ? -1 : 0) : (int32_t)module_of(page);
             uint32_t m = (uint32_t)((cur + e % MODULE_ROUND + MODULE_ROUND) % MODULE_ROUND);
             page = MODULE_PAGES[m][0];
             app_say(MODULE_NAME[m], MODULE_NPAGES[m] > 1 ? TAB_NAME[page] : "");
@@ -1864,7 +2639,7 @@ static void input(void)
     ui.keys = keys;
     ui.btn = btn;
     plat_glow(1);                            /* the unlit buttons glow, readable in the dark */
-    plat_leds(btn | (set_dirty ? 1u << B_SAVE : 0u), keys);
+    plat_leds(btn | (set_dirty || pr_mod ? 1u << B_SAVE : 0u), keys);   /* SAVE lit: something not saved */
 }
 
 void app_input_only(void) { input(); }
@@ -1915,6 +2690,7 @@ static struct {
     uint32_t sc_last_dec;                    /* the last picture's samples per point, its period (x 100) and trigger */
     int32_t sc_last_per100, sc_last_k0_100;
     uint32_t hm_sig[5], hm_at, n_hm, hm_px;  /* HOME: each activity cell's signature as drawn; when; how often, pixels */
+    char band[48];                           /* HOME's band: what it shows */
     int8_t pf_lamp[EASEL_MX_DST_COUNT];      /* PATCH: each destination's lamp as drawn, when the field was last drawn */
     uint32_t pf_at, lamp_at, n_pf, n_lamp, pf_px;   /* whole, lamps; how often each; their pixels */
 } scr;
@@ -3370,7 +4146,7 @@ static void pf_box(uint32_t now, int all)
 }
 
 /* HOME, the performance screen (at boot, and from anywhere with HOME): the instrument at a glance and four knobs to play
- * it. The band (rows 32..51) is the preset's place: BANK and its name, empty (--) until presets exist. The display
+ * it. The band (rows 32..51, hm_band): the preset in use, its bank, number and name, EDITED. The display
  * (10, 59, 220 x 59): five cells, what really happens, from the engine's snapshot (VIS_HOME: the pulser's lamp and
  * state; VIS_RND, VIS_SEQ, VIS_LPG as their own screens take them):
  *   PULSER   a lamp lit 0.15 s at each firing, its ramp (a bar), its state (OFF, IDLE, RAMP, CYCLE)
@@ -3378,9 +4154,9 @@ static void pf_box(uint32_t now, int all)
  *   SEQ      the stages' values (past the length: grey), the one it stands on red (outlined only: not played yet),
  *            what advances it (OFF, MANUAL, PULSE, KEYS, P+K)
  *   LPG 1, 2 the vactrol cell (how open: blue) and the channel's output (a peak meter, -48 .. 0 dB: black), the mode
- * K1..K4 the approved columns: TIMBRE the fold (OSC's K3), MOTION the pulser's period (PULSER's K2: up, faster),
- * RANDOM random -> timbre (UNCERTAINTY's K3), SPACE the reverb's amount (REVERB's K1): the same variables, so a value
- * set here is the module's, and the other way round; shown in their units. Each cell drawn alone when what it shows
+ * K1..K4 the approved columns: the preset's four macros (TIMBRE, MOTION, RANDOM, SPACE: at first the fold, the
+ * pulser's period (up: faster), random -> timbre, the reverb's amount; see the presets, above), each showing its first
+ * target's real value in its unit, its cap the macro's position. Each cell drawn alone when what it shows
  * changes (25 a second at most, all from one copy of the snapshot); the band, the names, the footer with the page. */
 #define HM_T 15                               /* a bar's top and bottom rows in the display */
 #define HM_B 41
@@ -3517,17 +4293,8 @@ static int32_t text_at_x(int32_t x, int32_t cap_y, const felucca_font_t *f, cons
     return x + text_w(f, s);
 }
 
-static void hm_static(void)                   /* a new page: the preset's band, the names, the margins */
+static void hm_static(void)                   /* a new page of HOME's: the names, the margins (the band: hm_band) */
 {
-    int32_t x;
-    cv_begin(240, 27, C_ALU);                 /* rows 32..58 */
-    cv_rect(10, 0, 220, 20, C_BLUE);
-    x = text_at_x(16, (20 - cap_h(&ES_B10)) / 2, &ES_B10, "BANK", O_LIGHT);
-    text_at(x + 6, (20 - cap_h(&ES_B14)) / 2, &ES_B14, "--", O_LIGHT, 0);   /* (no presets yet: nothing to name) */
-    cv_rect(72, 4, 1, 12, O_LIGHT);
-    x = text_at_x(80, (20 - cap_h(&ES_B10)) / 2, &ES_B10, "PRESET", O_LIGHT);
-    text_at(x + 6, (20 - cap_h(&ES_B14)) / 2, &ES_B14, "--", O_LIGHT, 0);
-    ui_blit(0, 32);
     pnl_labels_draw();
     lcd_fill(0, 59, 10, 61, C_ALU);           /* the margins (as pnl_static) */
     lcd_fill(230, 59, 10, 61, C_ALU);
@@ -3535,6 +4302,200 @@ static void hm_static(void)                   /* a new page: the preset's band, 
     lcd_fill(0, O_COL_Y, O_COL_X, O_COL_H, C_ALU);
     lcd_fill(O_COL_X + 4 * O_COL_W, O_COL_Y, 240 - O_COL_X - 4 * O_COL_W, O_COL_H, C_ALU);
     scr.px += 2u * 10u * 61u + 220u * 2u + 2u * 8u * O_COL_H;
+}
+
+/* the preset's band (rows 32..58, over HOME's four pages): its bank, its number and name, EDITED while its edits are not
+ * saved; drawn when one of them changes */
+static void hm_band(int all)
+{
+    char sig[48], n[12];
+    int32_t x, room, cy14 = (20 - cap_h(&ES_B14)) / 2, cy10 = (20 - cap_h(&ES_B10)) / 2;
+    const felucca_font_t *f = &ES_B14;
+    text_set(sig, PK_NAME[pr_kind]);
+    int_text(pr_num, n);
+    text_cat(sig, n);
+    text_cat(sig, pr_mod ? "*" : "|");
+    text_cat(sig, pr_name);
+    if (!all && text_same(sig, scr.band))
+        return;
+    text_set(scr.band, sig);
+    cv_begin(240, 27, C_ALU);                 /* rows 32..58 */
+    cv_rect(10, 0, 220, 20, C_BLUE);
+    text_at(16, cy10, &ES_B10, PK_NAME[pr_kind], O_LIGHT, 0);
+    cv_rect(74, 4, 1, 12, O_LIGHT);
+    x = 82;
+    if (pr_kind != PK_INIT) {
+        n[0] = (char)('0' + (pr_num + 1) / 10);
+        n[1] = (char)('0' + (pr_num + 1) % 10);
+        n[2] = 0;
+        x = text_at_x(x, cy14, &ES_B14, n, O_LIGHT) + 7;
+    }
+    room = 224 - x;
+    if (pr_mod) {                             /* EDITED: a light tag at the right */
+        int32_t w = text_w(&ES_B10, "EDITED") + 6;
+        cv_rect(224 - w, 4, w, 12, O_LIGHT);
+        text_at(224 - w / 2, cy10, &ES_B10, "EDITED", C_BLUE, 1);
+        room -= w + 6;
+    }
+    if (text_w(f, pr_name) > room)
+        f = text_w(&ES_B12, pr_name) <= room ? &ES_B12 : &ES_B10;
+    text_at(x, (20 - cap_h(f)) / 2, f, pr_name, O_LIGHT, 0);
+    ui_blit(0, 32);
+}
+
+/* PRESETS: the bank browsed, five slots around the one picked (framed, filled): its number, its name, or EMPTY /
+ * DAMAGED; the one in use marked (a dot; red while edited) */
+static void pp_box(uint32_t now, int all)
+{
+    uint32_t h = 2166136261u;
+    int32_t i, n = pp_count(pp_kind), first = clamp(pp_num - 2, 0, n > 5 ? n - 5 : 0);
+    for (i = first; i < first + 5 && i < n; i++) {
+        const char *nm = pp_name(pp_kind, i);
+        h = sig_mix(h, pp_state(pp_kind, i));
+        while (*nm)
+            h = sig_mix(h, *nm++);
+    }
+    h = sig_mix(h, pp_kind * 1000 + pp_num);
+    h = sig_mix(h, pr_kind * 1000 + pr_num);
+    h = sig_mix(h, pr_mod);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    for (i = first; i < first + 5 && i < n; i++) {
+        int32_t y = 2 + 11 * (i - first), st = pp_state(pp_kind, i), sel = i == pp_num;
+        int32_t cur = pr_kind == pp_kind && pr_num == i;
+        uint16_t ink = sel ? O_LIGHT : C_BLK, dim = sel ? O_LIGHT : O_TICK;
+        char t[8];
+        if (sel)
+            cv_rect(2, y, SC_W - 4, 11, C_BLUE);
+        if (pp_kind != PK_INIT) {
+            int_text(i + 1, t);
+            text_at(26, y + 2, &ES_R10, t, sel ? O_LIGHT : C_BLUE, 2);
+        }
+        if (cur)
+            cv_disk(34, y + 5, 12, pr_mod ? C_RED : ink);
+        if (st == PS_OK)
+            text_at(42, y + 2, cur ? &ES_B10 : &ES_R10, pp_name(pp_kind, i), ink, 0);
+        else
+            text_at(42, y + 2, &ES_R10, st == PS_BAD ? "DAMAGED" : pp_kind == PK_FACT ? "RESERVED" : "EMPTY",
+                    st == PS_BAD ? (sel ? O_LIGHT : C_RED) : dim, 0);
+    }
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
+/* SAVE AS: where (TO, and what is there now), the name, the letter K3 changes underlined; what SAVE will do */
+static void ps_box(uint32_t now, int all)
+{
+    uint32_t h = 2166136261u, armed = (int32_t)(ps_confirm - now) > 0;
+    int32_t i, x;
+    char t[24], n[EASEL_PR_NAME + 1];
+    for (i = 0; i < (int32_t)EASEL_PR_NAME_MAX; i++)
+        h = sig_mix(h, ps_name[i]);
+    h = sig_mix(h, ps_to * 64 + ps_cur);
+    h = sig_mix(h, pr_ust[ps_to] * 2 + (int32_t)armed);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    text_set(t, "TO U");
+    int_text(ps_to + 1, n);
+    text_cat(t, n);
+    x = text_at_x(6, 4, &ES_B10, t, C_BLUE);
+    text_at(x + 8, 4, &ES_R10, pr_ust[ps_to] == PS_OK ? pr_uname[ps_to] : pr_ust[ps_to] == PS_BAD ? "DAMAGED" : "EMPTY",
+            pr_ust[ps_to] == PS_OK ? C_BLK : pr_ust[ps_to] == PS_BAD ? C_RED : O_TICK, 0);
+    for (i = 0; i < (int32_t)EASEL_PR_NAME_MAX; i++)   /* the name, spaces kept up to the cursor */
+        n[i] = ps_name[i] ? ps_name[i] : i <= ps_cur ? ' ' : 0;
+    n[EASEL_PR_NAME_MAX] = 0;
+    cv_rect(6, 17, SC_W - 12, 22, O_LIGHT);
+    cv_rect(6, 17, SC_W - 12, 1, C_BLUE);
+    cv_rect(6, 38, SC_W - 12, 1, C_BLUE);
+    {
+        char pre[EASEL_PR_NAME + 1], c[2] = {0, 0};
+        int32_t cx;
+        for (i = 0; i < ps_cur; i++)
+            pre[i] = n[i];
+        pre[ps_cur] = 0;
+        cx = 12 + text_w(&ES_B14, pre);
+        c[0] = n[ps_cur] && n[ps_cur] != ' ' ? n[ps_cur] : 'M';
+        cv_rect(cx, 35, text_w(&ES_B14, c), 2, C_RED);   /* the letter K3 changes */
+        text_at(12, 21, &ES_B14, n, C_BLK, 0);
+    }
+    text_at(SC_W / 2, 45, &ES_B10, armed ? "ANOTHER PRESET THERE: SAVE AGAIN" : "SAVE WRITES IT",
+            armed ? C_RED : C_BLUE, 1);
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
+/* MACROS: the four macros as tabs (the one edited filled blue), then its four targets, one a row: the slot, the
+ * target's name, its depth as a bipolar bar (red +, blue -, 30 pixels a side) and in %, and the target's value now
+ * (as the engine has it, the macros included); the slot K3 / K4 edit framed */
+static void pm_box(uint32_t now, int all)
+{
+    uint32_t h = 2166136261u;
+    int32_t m, s;
+    for (m = 0; m < (int32_t)MACROS; m++) {
+        h = sig_mix(h, mac_pos[m]);
+        for (s = 0; s < (int32_t)MSLOTS; s++)
+            h = sig_mix(h, mac_as[m][s].target * 256 + mac_as[m][s].depth);
+    }
+    for (s = 0; s < (int32_t)MSLOTS; s++)     /* (the values shown move with the knobs elsewhere too) */
+        if (mac_as[pm_mac][s].target)
+            h = sig_mix(h, *PRM_T[mac_as[pm_mac][s].target - 1].v);
+    h = sig_mix(h, pm_mac * 8 + pm_slot);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    for (m = 0; m < (int32_t)MACROS; m++) {   /* the tabs */
+        int32_t x0 = 2 + 54 * m, on = m == pm_mac;
+        if (on)
+            cv_rect(x0, 2, 52, 12, C_BLUE);
+        text_at(x0 + 26, 4, &ES_B10, MACRO_NAME[m], on ? O_LIGHT : C_BLUE, 1);
+    }
+    cv_rect(2, 14, SC_W - 4, 1, C_BLUE);
+    for (s = 0; s < (int32_t)MSLOTS; s++) {   /* the macro's targets */
+        const easel_pr_assign_t *a = &mac_as[pm_mac][s];
+        int32_t y = 17 + 10 * s, d = a->depth, w = (d < 0 ? -d : d) * 30 / 100;
+        char t[12];
+        if (s == pm_slot) {
+            cv_rect(2, y - 1, SC_W - 4, 10, C_BLK);
+            cv_rect(3, y, SC_W - 6, 8, O_LIGHT);
+        }
+        int_text(s + 1, t);
+        text_at(10, y + 1, &ES_R10, t, C_BLUE, 2);
+        text_at(16, y + 1, &ES_R10, a->target ? PRM_T[a->target - 1].name : "NONE", a->target ? C_BLK : O_TICK, 0);
+        if (!a->target)
+            continue;
+        cv_rect(64, y + 4, 61, 1, O_GRID);    /* the depth: -100 .. +100 % */
+        cv_rect(94, y + 1, 1, 7, C_BLUE);
+        if (d > 0)
+            cv_rect(95, y + 2, w ? w : 1, 5, C_RED);
+        else if (d < 0)
+            cv_rect(94 - (w ? w : 1), y + 2, w ? w : 1, 5, C_NEG);
+        if (d > 0)
+            text_set(t, "+");
+        else
+            t[0] = 0;
+        {
+            char n[8];
+            int_text(d, n);
+            text_cat(t, n);
+            text_cat(t, "%");
+        }
+        text_at(162, y + 1, &ES_R10, t, C_BLK, 2);
+        prm_text(a->target - 1, t);           /* its value now */
+        text_at(214, y + 1, &ES_B10, t, C_BLUE, 2);
+    }
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
 }
 
 static void screen(uint32_t now)
@@ -3546,7 +4507,7 @@ static void screen(uint32_t now)
     char t[80];                               /* (panel: the definitive screens) */
     vis_on = m == M_ENV ? VIS_ENV : m == M_MIX ? VIS_LPG : m == M_PULSE ? (page == PAGE_PULSE ? VIS_PULSE : VIS_RND)
            : m == M_SEQ ? VIS_SEQ : m == M_RVB ? VIS_RVB : m == M_PATCH ? VIS_MX
-           : m == M_HOME ? VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG : 0u;   /* the engine's snapshot: only what is shown */
+           : page == PAGE_HOME ? VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG : 0u;   /* the engine's snapshot: only what is shown */
     if (all) {                                /* a new page: every region */
         scr.page = page;
         scr.n_full++;
@@ -3575,8 +4536,17 @@ static void screen(uint32_t now)
         pnl_sliders(all);
         if (m == M_PATCH)
             pf_box(now, all);
-        else if (m == M_HOME)
-            hm_box(now, all);
+        else if (m == M_HOME) {               /* the band; the display of the page shown */
+            hm_band(all);
+            if (page == PAGE_HOME)
+                hm_box(now, all);
+            else if (page == PAGE_PRESET)
+                pp_box(now, all);
+            else if (page == PAGE_STORE)
+                ps_box(now, all);
+            else
+                pm_box(now, all);
+        }
         else if (m == M_OSC)
             scope(now, all);
         else if (m == M_ENV)
@@ -3620,6 +4590,17 @@ void app_frame(void)
 {
     uint32_t now = plat_ms();
     input();
+    {                                        /* the presets: a page of HOME's just shown starts from the preset in use */
+        static uint8_t was = 0xFFu;
+        if (page != was && page == PAGE_PRESET) {
+            pp_kind = pr_kind;
+            pp_num = pr_num;
+        } else if (page != was && page == PAGE_STORE)
+            ps_begin();
+        was = page;
+    }
+    prm_sync();                              /* the knobs' steps into the bases, the macros onto them */
+    pr_track();                              /* EDITED */
     speak();
     if (FM1B_BLE_CENTRAL) {                  /* looking: a device found is named at once (REC connects to it) */
         static int found;
@@ -3651,6 +4632,83 @@ void app_file_changed(uint32_t obj)      /* the computer replaced the settings: 
 }
 
 #ifdef PLAT_HOST
+/* the presets' tests: damage what is stored, as a failing flash or another firmware would (the store's own CRC and
+ * A/B copies are fm1-base's: these reach past them, to the app's own checks). pr_damage_rec U BYTE: user preset U's
+ * record (1..64), one byte flipped, its CRC left; pr_newer_rec U: its version made newer (its CRC made right);
+ * pr_damage_bank B: bank B's header (0..4); pr_damage_state: the state's last byte; pr_rescan: the flash read again */
+int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
+{
+    int n;
+    (void)c, (void)d;
+    if (!strcmp(cmd, "pr_damage_rec") || !strcmp(cmd, "pr_newer_rec")) {
+        int u = atoi(a) - 1, bk = u / (int)EASEL_PR_PER_BANK;
+        uint8_t *r;
+        if (u < 0 || u >= USER_N || (n = plat_store_load(OBJ_BANK0 + (uint32_t)bk, pr_buf, sizeof pr_buf)) < 0)
+            return 1;
+        r = easel_pr_bank_rec(pr_buf, (uint32_t)(u % (int)EASEL_PR_PER_BANK));
+        if (cmd[3] == 'd')
+            r[atoi(b) % (int)EASEL_PR_REC] ^= 0x04u;
+        else {
+            uint32_t crc;
+            r[2] = (uint8_t)(EASEL_PR_VERSION + 1u);
+            crc = easel_pr_crc32(r, EASEL_PR_BODY);
+            r[256] = (uint8_t)crc, r[257] = (uint8_t)(crc >> 8), r[258] = (uint8_t)(crc >> 16), r[259] = (uint8_t)(crc >> 24);
+        }
+        plat_store_save(OBJ_BANK0 + (uint32_t)bk, pr_buf, (uint32_t)n);
+        return 1;
+    }
+    if (!strcmp(cmd, "pr_damage_bank")) {
+        int bk = atoi(a);
+        if (bk >= 0 && bk < USER_BANKS && (n = plat_store_load(OBJ_BANK0 + (uint32_t)bk, pr_buf, sizeof pr_buf)) > 0) {
+            pr_buf[5] ^= 0x40u;
+            plat_store_save(OBJ_BANK0 + (uint32_t)bk, pr_buf, (uint32_t)n);
+        }
+        return 1;
+    }
+    if (!strcmp(cmd, "pr_damage_state")) {
+        if ((n = plat_store_load(OBJ_PSTATE, pst_buf, sizeof pst_buf)) > 0) {
+            pst_buf[n - 1] ^= 0x01u;
+            plat_store_save(OBJ_PSTATE, pst_buf, (uint32_t)n);
+        }
+        return 1;
+    }
+    if (!strcmp(cmd, "pr_rescan")) {
+        pr_scan();
+        return 1;
+    }
+    return 0;
+}
+
+/* a simulated power-on: what the app's RAM held goes back to its power-on values (the flash stays: the store), then
+ * the platform runs app_init and app_ui_init again */
+void app_host_reboot(void)
+{
+    int32_t i;
+    for (i = 0; i < PRM_N && prm_booted; i++)
+        *PRM_T[i].v = prm_boot[i];
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
+        pat_src[i] = pat_dst[i] = pat_depth[i] = 0;
+        pat_state[i] = PAT_EMPTY;
+        pat_had_src[i] = pat_had_dst[i] = pat_had_depth[i] = 0;
+        pat_had_state[i] = PAT_EMPTY;
+    }
+    for (i = 0; i < (int32_t)EASEL_SEQ_STAGES; i++)
+        seq_pulse_on[i] = 1;
+    for (i = 0; i < (int32_t)MACROS; i++)
+        mac_pos[i] = 0;
+    pr_seed = RND_SEED;
+    rnd_seed_req = 0;
+    page = PAGE_HOME;
+    pat_sel = seq_sel = 0;
+    drone_on = 0;
+    voice_note = -1;
+    kev_head = kev_tail = 0;
+    memset(&ui, 0, sizeof ui);
+    pp_kind = pp_num = ps_to = ps_cur = pm_mac = pm_slot = 0;
+    pp_guard = ps_confirm = 0;
+    pr_writes = pr_last_rc = 0;
+}
+
 int app_expect(const char *what, int *got)
 {
     if (!strcmp(what, "octave"))
@@ -3868,6 +4926,47 @@ int app_expect(const char *what, int *got)
         *got = (int)scr.n_tabs;
     else if (!strcmp(what, "ui_box"))        /* ENV / LPG displays drawn */
         *got = (int)scr.n_box;
+    else if (!strcmp(what, "pr_kind"))       /* the preset in use: 0 INIT 1 FACTORY 2 USER; its number (1..); edited */
+        *got = pr_kind;
+    else if (!strcmp(what, "pr_num"))
+        *got = pr_num + 1;
+    else if (!strcmp(what, "pr_mod"))
+        *got = pr_mod;
+    else if (!strcmp(what, "pr_rc"))         /* the last store write's result (0 ok); writes made (banks, state) */
+        *got = pr_last_rc;
+    else if (!strcmp(what, "pr_writes"))
+        *got = pr_writes;
+    else if (!strcmp(what, "pr_sel_kind"))   /* PRESETS: the slot browsed */
+        *got = pp_kind;
+    else if (!strcmp(what, "pr_sel_num"))
+        *got = pp_num + 1;
+    else if (!strcmp(what, "pr_to"))         /* SAVE AS: the slot written (1..64) */
+        *got = ps_to + 1;
+    else if (!strncmp(what, "pr_user", 7))   /* pr_userN: user slot N (1..64): 0 ok, 1 empty, 2 damaged */
+        *got = pr_ust[clamp(atoi(what + 7) - 1, 0, USER_N - 1)];
+    else if (!strncmp(what, "pr_bank", 7))   /* pr_bankN: bank N (0..4): 0 never written, 1 ours, 2 unreadable */
+        *got = pr_bank_st[clamp(atoi(what + 7), 0, USER_BANKS - 1)];
+    else if (!strncmp(what, "pr_name_is_", 11))   /* the name in use is this (_ for a space): 1 */
+    {
+        char n[EASEL_PR_NAME + 1];
+        int i;
+        for (i = 0; i < (int)EASEL_PR_NAME && what[11 + i]; i++)
+            n[i] = what[11 + i] == '_' ? ' ' : what[11 + i];
+        n[i] = 0;
+        *got = !strncmp(n, pr_name, EASEL_PR_NAME);
+    }
+    else if (!strncmp(what, "mpos", 4))      /* mposN: macro N's position (0..3) */
+        *got = mac_pos[clamp(atoi(what + 4), 0, (int)MACROS - 1)];
+    else if (!strncmp(what, "mtgt", 4))      /* mtgtMS: macro M's target S: the parameter's number + 1 (0 none) */
+        *got = mac_as[clamp(what[4] - '0', 0, (int)MACROS - 1)][clamp(what[5] - '0', 0, (int)MSLOTS - 1)].target;
+    else if (!strncmp(what, "mdep", 4))      /* mdepMS: its depth, % */
+        *got = mac_as[clamp(what[4] - '0', 0, (int)MACROS - 1)][clamp(what[5] - '0', 0, (int)MSLOTS - 1)].depth;
+    else if (!strncmp(what, "pbase", 5))     /* pbaseN: parameter N's base (what the knobs set) */
+        *got = prm_base[clamp(atoi(what + 5), 0, PRM_N - 1)];
+    else if (!strncmp(what, "pval", 4))      /* pvalN: parameter N as the engine reads it */
+        *got = *PRM_T[clamp(atoi(what + 4), 0, PRM_N - 1)].v;
+    else if (!strcmp(what, "rnd_seed_low"))  /* the random generator's state, its low 16 bits (a preset's seed in) */
+        *got = (int)(rnd.s & 0xFFFFu);
     else if (!strcmp(what, "hm_cells"))      /* HOME: activity cells drawn (each alone); their pixels / 100 */
         *got = (int)scr.n_hm;
     else if (!strcmp(what, "hm_px100"))

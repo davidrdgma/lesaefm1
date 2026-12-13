@@ -1,0 +1,43 @@
+# EASEL presets: loading while the drone sounds (A3, 220 Hz). Through the knobs' own paths, nothing reset (the voice,
+# the springs, the pulser run on), the continuous values gliding PR_RAMP frames (about 130 ms). Checked by
+# tools/run_proto.sh:
+#   pr_load_rvb.wav    INIT -> TEST REVERB (the sine stays a sine: amount, decay, damping): analyse_lpg.py's click, as
+#                      a knob's (a step of the amount in one block: 2.2; glided: 1.0)
+#   pr_load_drone.wav  INIT -> TEST PLUCK -> TEST REVERB -> TEST DRONE -> TEST MACROS -> INIT, 400 ms apart (fold, PM,
+#                      LPG modes: new timbres): tools/analyse_step.py, the biggest step during each change against the
+#                      sounds' own on either side (a click stands above both); no clipping (analyse_mix.py)
+wait 600
+tap PLAY
+spin ALGO 1
+wait 300
+expect page 14
+wav pr_load_rvb.wav
+wait 400
+spin K1 1
+spin K2 7
+wait 1200
+wavstop
+expect pr_num 8
+spin K1 -1
+wait 1500
+expect pr_kind 0
+wav pr_load_drone.wav
+wait 400
+spin K1 1
+wait 400
+expect pr_num 1
+spin K2 7
+wait 400
+expect pr_num 8
+spin K2 -6
+wait 400
+expect pr_num 2
+spin K2 5
+wait 400
+expect pr_num 7
+spin K1 -1
+wait 600
+expect pr_kind 0
+wavstop
+expect drone 1
+tap PLAY

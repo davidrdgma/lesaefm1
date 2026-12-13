@@ -1,0 +1,25 @@
+# EASEL presets: a SAVE cut by a power loss (1 of 2). INIT, TIMBRE 30, SAVE: protected, SAVE AS U1; the flash dumped
+# (build/pr_old.img); TIMBRE 50, SAVE in U1 again, dumped (build/pr_new.img). tools/torn_image.py then makes images of
+# the second save cut half way (bank 0, 0xD2000: copy B half written, its header not written / written over a torn
+# payload); easel_presets_torn2.txt boots them (tools/run_proto.sh)
+wait 600
+spin K1 30
+wait 30
+tap SAVE
+wait 100
+expect page 15
+expect pr_to 1
+tap SAVE
+wait 100
+expect pr_rc 0
+expect pr_num 1
+flash_dump build/pr_old.img
+press HOME
+release HOME
+spin K1 20
+wait 30
+tap SAVE
+wait 100
+expect pr_rc 0
+expect mpos0 50
+flash_dump build/pr_new.img

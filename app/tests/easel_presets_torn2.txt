@@ -1,0 +1,29 @@
+# EASEL presets: a SAVE cut by a power loss (2 of 2, after easel_presets_torn1.txt and tools/torn_image.py). Each image
+# booted: the save cut half way leaves U1 as it was saved before (TIMBRE 30), whole, not damaged, in use, not edited
+# (the state, written after the bank, is the one before too); the complete save: TIMBRE 50
+flash_load build/pr_torn_noheader.img
+reboot
+wait 600
+expect pr_kind 2
+expect pr_num 1
+expect pr_user1 0
+expect pr_bank0 1
+expect mpos0 30
+expect pval2 30
+expect pr_mod 0
+flash_load build/pr_torn_badpayload.img
+reboot
+wait 600
+expect pr_kind 2
+expect pr_num 1
+expect pr_user1 0
+expect mpos0 30
+expect pr_mod 0
+flash_load build/pr_new.img
+reboot
+wait 600
+expect pr_kind 2
+expect pr_num 1
+expect mpos0 50
+expect pval2 50
+expect pr_mod 0

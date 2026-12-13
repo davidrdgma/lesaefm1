@@ -17,8 +17,12 @@ int template_ble_off(void);
 
 /* the store: the app's objects, the panel calibration (the platform's) and Bluetooth's address and pairing among
  * them, and their flash offsets */
-enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_BLE, OBJ_NOBJ };
-#define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u}
+enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_BLE, OBJ_PSTATE, OBJ_BANK0, OBJ_BANK1, OBJ_BANK2, OBJ_BANK3, OBJ_BANK4, OBJ_NOBJ };
+/* the presets (app.c): OBJ_PSTATE the preset in use at the last SAVE (and its edits), OBJ_BANK0..4 the 64 user presets,
+ * 13 a bank. Each an A/B pair of 4 KiB sectors (device/storage.c: CRC, torn-write safe), just under the panel's
+ * calibration, in the data area's free part (0x97000..0xDBFFF: nothing else of the platform's or the app's there;
+ * the numbers of the first three objects unchanged) */
+#define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u, 0xD0000u, 0xD2000u, 0xD4000u, 0xD6000u, 0xD8000u, 0xDA000u}
 
 /* the objects a computer may keep as files (fm1.toml companion = true: web/companion, tools/fm1_companion.py): object,
  * kind, what it may do, the file's name. Never OBJ_PANEL (the unit's own) or OBJ_BLE (this FM-1's pairings) */
@@ -38,3 +42,7 @@ void app_say(const char *a, const char *b);   /* a short message on the screen a
 /* the host simulator's checks (host/plat_host.c "expect"): octave, wave, note (-1 none), dirty, turnsN */
 #define APP_HOST_EXPECT
 int app_expect(const char *what, int *got);
+#define APP_HOST_CMD                     /* the presets' tests: damage a stored bank, record or state (app.c) */
+int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d);
+#define APP_HOST_REBOOT                  /* a simulated power-on: the app's RAM as at power-on */
+void app_host_reboot(void);
