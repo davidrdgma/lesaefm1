@@ -507,11 +507,16 @@ typedef struct {
     uint32_t pcount, p_age;                   /* firings ever; blocks since the last (saturates) */
     float rv[EASEL_RND_N], rsm[EASEL_RND_N];  /* the Source of Uncertainty: held values and smoothed copies, 0..1 */
     uint32_t rcount, r_age;                   /* draws ever; blocks since the last */
+    uint8_t sstage, sstarted;                 /* the sequencer: the stage it stands on (0..4), played or not yet */
+    uint32_t ssteps, spulses, s_adv_age, s_pls_age;   /* advances, pulses ever; blocks since the last of each */
+    float rdry, rwet;                         /* the spring reverb: its input and what it adds (peak meters, full = 1) */
+    uint8_t ractive;                          /* the springs running (amount or its ramp above 0) */
+    uint8_t valid;                            /* VIS_*: the parts published since the screen came (the rest is old) */
 } vis_t;
 /* what the screen shown needs (main loop -> interrupt): each part of the work only for its own screen, and started
  * afresh when its screen comes back (the meters from silence, the pulser's past empty, the ages unknown): nothing seen
  * on the screen happened while it was not looked at */
-enum { VIS_ENV = 1u, VIS_LPG = 2u, VIS_PULSE = 4u, VIS_RND = 8u };
+enum { VIS_ENV = 1u, VIS_LPG = 2u, VIS_PULSE = 4u, VIS_RND = 8u, VIS_SEQ = 16u, VIS_RVB = 32u };
 static volatile uint8_t vis_on;               /* VIS_*: the screen shown (0: none of these) */
 static uint8_t vis_was;                       /* interrupt only: vis_on at the last block */
 static volatile uint32_t vis_work, ph_work;   /* blocks that did snapshot work / ring work since the screen changed */
@@ -519,6 +524,10 @@ static volatile uint32_t vis_seq;
 static vis_t vis_pub;                         /* written by the interrupt inside the sequence count only */
 static float vis_pk1, vis_pk2;                /* interrupt only: the meters */
 static uint32_t vis_p_age = 100000u, vis_r_age = 100000u, vis_r_last;   /* interrupt only: the ages, the last count */
+static uint32_t vis_s_adv = 100000u, vis_s_pls = 100000u, vis_s_steps, vis_s_pulses;   /* interrupt only: the
+                                              * sequencer's ages, and its counts at the last block */
+static float vis_rdry, vis_rwet;              /* interrupt only: the reverb's meters */
+static uint8_t vis_rise, vis_valid;           /* interrupt only: the parts just started; published since the screen came */
 /* the pulser's recent past, for its screen (VIS_PULSE): one point a group of ph_dec blocks (the ramp's highest, and
  * whether it fired), PH_N of them in a ring; the main loop picks the grouping for its time scale (ph_dec_req: a change
  * starts the ring again, ph_fill). The interrupt changes the ring (a point, ph_head, ph_fill, a new start) inside its
@@ -536,9 +545,12 @@ static void vis_publish(const float *ch1, const float *ch2, uint32_t n)   /* aud
 {
     uint32_t i;
     uint8_t on = vis_on, rise = (uint8_t)(on & ~vis_was);   /* the screen shown; the one just come */
-    if (on != vis_was)
+    if (on != vis_was) {
         vis_work = ph_work = 0;
+        vis_valid = 0;
+    }
     vis_was = on;
+    vis_rise = rise;
     if (!on)
         return;
     vis_work++;
@@ -595,27 +607,98 @@ static void vis_publish(const float *ch1, const float *ch2, uint32_t n)   /* aud
         vis_r_age = rnd.count != vis_r_last ? 0u : vis_r_age < 100000u ? vis_r_age + 1u : vis_r_age;
         vis_r_last = rnd.count;
     }
+    if (on & VIS_SEQ) {                       /* SEQUENCER: how long since it advanced, since a stage's pulse */
+        if (rise & VIS_SEQ) {                 /* (by its counts: the SEQ button's steps too, as the events') */
+            vis_s_adv = vis_s_pls = 100000u;
+            vis_s_steps = seq.steps;
+            vis_s_pulses = seq.pulses;
+        }
+        vis_s_adv = seq.steps != vis_s_steps ? 0u : vis_s_adv < 100000u ? vis_s_adv + 1u : vis_s_adv;
+        vis_s_pls = seq.pulses != vis_s_pulses ? 0u : vis_s_pls < 100000u ? vis_s_pls + 1u : vis_s_pls;
+        vis_s_steps = seq.steps;
+        vis_s_pulses = seq.pulses;
+    }
+}                                             /* (published at the block's end: vis_commit) */
+
+/* SPRING REVERB: what the springs add, measured: the block before them (the mix, into mod_buf: free after the mixer)
+ * and after them; the difference is the reverb's own output (amount x wet, through its limiter), the copy its input */
+static void vis_rvb_pre(const float *x, float *copy, uint32_t n)   /* audio interrupt, before the springs */
+{
+    uint32_t i;
+    if (!(vis_was & VIS_RVB))
+        return;
+    for (i = 0; i < n; i++)
+        copy[i] = x[i];
+}
+
+static void vis_rvb_post(const float *x, const float *copy, uint32_t n)   /* audio interrupt, after them */
+{
+    uint32_t i;
+    float d = 0.0f, w = 0.0f;
+    if (!(vis_was & VIS_RVB))
+        return;
+    if (vis_rise & VIS_RVB)
+        vis_rdry = vis_rwet = 0.0f;
+    for (i = 0; i < n; i++) {
+        float a = fm_fabsf(copy[i]), b = fm_fabsf(x[i] - copy[i]);
+        d = a > d ? a : d;
+        w = b > w ? b : w;
+    }
+    vis_rdry = d > vis_rdry * VIS_REL ? d : vis_rdry * VIS_REL;
+    vis_rwet = w > vis_rwet * VIS_REL ? w : vis_rwet * VIS_REL;
+}
+
+/* the block's end: the parts the screen shown needs, inside the sequence count (vis_take: a whole copy) */
+static void vis_commit(uint32_t n)
+{
+    uint32_t i;
+    uint8_t on = vis_was;
+    if (!on)
+        return;
+    vis_valid |= on;
     vis_seq++;
     SC_FENCE();
-    vis_pub.env = env.level;
-    vis_pub.held = env.sus_n ? (float)env.held / (float)env.sus_n : 1.0f;
-    vis_pub.stage = env.stage;
-    vis_pub.gate = env.gate;
-    vis_pub.cell1 = vac.l;
-    vis_pub.cell2 = vac2.l;
-    vis_pub.pk1 = vis_pk1;
-    vis_pub.pk2 = vis_pk2;
-    vis_pub.pcv = pulse_cv[n - 1u];
-    vis_pub.pmode = pulser.mode;
-    vis_pub.pactive = pulser.active;
-    vis_pub.pcount = pulser.count;
-    vis_pub.p_age = vis_p_age;
-    for (i = 0; i < EASEL_RND_N; i++) {
-        vis_pub.rv[i] = rnd.v[i];
-        vis_pub.rsm[i] = rnd.sm[i];
+    vis_pub.valid = vis_valid;
+    if (on & VIS_ENV) {
+        vis_pub.env = env.level;
+        vis_pub.held = env.sus_n ? (float)env.held / (float)env.sus_n : 1.0f;
+        vis_pub.stage = env.stage;
+        vis_pub.gate = env.gate;
     }
-    vis_pub.rcount = rnd.count;
-    vis_pub.r_age = vis_r_age;
+    if (on & VIS_LPG) {
+        vis_pub.cell1 = vac.l;
+        vis_pub.cell2 = vac2.l;
+        vis_pub.pk1 = vis_pk1;
+        vis_pub.pk2 = vis_pk2;
+    }
+    if (on & VIS_PULSE) {
+        vis_pub.pcv = pulse_cv[n - 1u];
+        vis_pub.pmode = pulser.mode;
+        vis_pub.pactive = pulser.active;
+        vis_pub.pcount = pulser.count;
+        vis_pub.p_age = vis_p_age;
+    }
+    if (on & VIS_RND) {
+        for (i = 0; i < EASEL_RND_N; i++) {
+            vis_pub.rv[i] = rnd.v[i];
+            vis_pub.rsm[i] = rnd.sm[i];
+        }
+        vis_pub.rcount = rnd.count;
+        vis_pub.r_age = vis_r_age;
+    }
+    if (on & VIS_SEQ) {
+        vis_pub.sstage = seq.stage;
+        vis_pub.sstarted = seq.started;
+        vis_pub.ssteps = seq.steps;
+        vis_pub.spulses = seq.pulses;
+        vis_pub.s_adv_age = vis_s_adv;
+        vis_pub.s_pls_age = vis_s_pls;
+    }
+    if (on & VIS_RVB) {
+        vis_pub.rdry = vis_rdry;
+        vis_pub.rwet = vis_rwet;
+        vis_pub.ractive = spring.active;
+    }
     SC_FENCE();
     vis_seq++;
 }
@@ -886,12 +969,15 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         }
         mod_buf[i] *= lpg_level;                                 /* channel 2: the same velocity */
     }
-    vis_publish(lpg_buf, mod_buf, n);        /* (only while an ENV / LPG screen is shown: a read of the two channels) */
+    vis_publish(lpg_buf, mod_buf, n);        /* (only for the screen shown: what it needs, gathered) */
     easel_mix_set(&mixer, (float)mix1_pct * 0.01f, (float)mix2_pct * 0.01f);
     easel_mix_run(&mixer, lpg_buf, mod_buf, lpg_buf, n);        /* at 100 % / 0 %: channel 1, bit for bit */
     easel_spring_set(&spring, (float)rvb_amt * 0.01f, (float)rvb_ms() * 0.001f, (float)rvb_damp * 0.01f,
                      (float)rvb_char * 0.01f);
+    vis_rvb_pre(lpg_buf, mod_buf, n);        /* (SPRING REVERB shown: the mix kept, in mod_buf: done with) */
     easel_spring_process(&spring, lpg_buf, n);   /* off: returns at once, nothing touched */
+    vis_rvb_post(lpg_buf, mod_buf, n);
+    vis_commit(n);                           /* the screen's part of the snapshot, published */
     for (i = 0; i < n; i++) {
         float s;
         gain_now += (gain - gain_now) * 0.004f;                  /* ~5 ms: turning MASTER does not click */
@@ -1016,7 +1102,7 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
                                                {"MODE", "PERIOD", "EXT", "ENV TRIG"},
                                                {"TRIGGER", "PITCH", "TIMBRE", "SRC 1"},
-                                               {"ADVANCE", "LENGTH", "SEQ PIT", "SEQ TIM"},
+                                               {"ADVANCE", "LENGTH", "PITCH", "TIMBRE"},
                                                {"STAGE", "VALUE", "PULSE", "NOW"},
                                                {"REVERB", "DECAY", "DAMPING", "SPRING"},
                                                {"MOD WAVE", "MODE", "FREQ", "FINE"},
@@ -2136,6 +2222,8 @@ static void pnl_static(const char *title, uint16_t band)   /* a new page: the ba
     scr.px += 2u * 10u * 61u + 220u * 2u + 2u * 8u * O_COL_H;
 }
 
+static void ro_jack(int32_t x, int32_t y);
+
 static int32_t pnl_cap_y(int32_t v, int32_t lo, int32_t hi)   /* the cap's middle row: 186 (lo) .. 147 (hi) */
 {
     int32_t b = O_TR_B - 4, t = O_TR_T + 4;
@@ -2145,7 +2233,7 @@ static int32_t pnl_cap_y(int32_t v, int32_t lo, int32_t hi)   /* the cap's middl
     return b - ((v - lo) * (b - t) * 2 + (hi - lo)) / (2 * (hi - lo));
 }
 
-static void pnl_column(uint32_t i, const char *val, int32_t y)
+static void pnl_column(uint32_t i, const char *val, int32_t y, int ro)   /* ro: a value only shown (no knob of its own) */
 {
     int32_t cx = O_COL_W / 2, j, oy = O_COL_Y, top = y - 4 - O_COL_Y;
     const felucca_font_t *fv = text_w(&ES_R14, val) <= O_COL_W - 2 ? &ES_R14
@@ -2154,13 +2242,21 @@ static void pnl_column(uint32_t i, const char *val, int32_t y)
     cv_rect(cx - 1, O_TR_T - oy, 3, O_TR_B - O_TR_T + 1, C_BLK);           /* the slot */
     for (j = 0; j < 5; j++)                                                  /* its scale: quarters */
         cv_rect(cx + 10, O_TR_T - oy + j * (O_TR_B - O_TR_T) / 4, 4, 1, O_TICK);
-    cv_rect(cx - 13, top, 26, 9, C_BLK);                                     /* the cap, its index line */
-    cv_rect(cx - 12, top + 1, 24, 7, O_CAP[i]);
-    cv_rect(cx - 10, top + 4, 20, 1, O_TINT[i]);
-    text_at(cx, O_VAL_Y - oy + cap_h(&ES_R14) - cap_h(fv), fv, val, C_BLK, 1);   /* (on one baseline) */
-    cv_disk(cx, O_JACK_Y - oy, 121, C_BLK);                                  /* the banana jack: 11 pixels, */
-    cv_disk(cx, O_JACK_Y - oy, 64, O_CAP[i]);                                /* its colour ring, its hole (5) */
-    cv_disk(cx, O_JACK_Y - oy, 25, C_BLK);
+    if (ro) {                                 /* only shown: an outline where the cap would be, a neutral jack */
+        cv_rect(cx - 13, top, 26, 9, C_BLUE);
+        cv_rect(cx - 12, top + 1, 24, 7, C_ALU);
+        cv_rect(cx - 10, top + 4, 20, 1, C_BLUE);
+        text_at(cx, O_VAL_Y - oy + cap_h(&ES_R14) - cap_h(fv), fv, val, C_BLUE, 1);
+        ro_jack(cx, O_JACK_Y - oy);
+    } else {
+        cv_rect(cx - 13, top, 26, 9, C_BLK);                                 /* the cap, its index line */
+        cv_rect(cx - 12, top + 1, 24, 7, O_CAP[i]);
+        cv_rect(cx - 10, top + 4, 20, 1, O_TINT[i]);
+        text_at(cx, O_VAL_Y - oy + cap_h(&ES_R14) - cap_h(fv), fv, val, C_BLK, 1);   /* (on one baseline) */
+        cv_disk(cx, O_JACK_Y - oy, 121, C_BLK);                              /* the banana jack: 11 pixels, */
+        cv_disk(cx, O_JACK_Y - oy, 64, O_CAP[i]);                            /* its colour ring, its hole (5) */
+        cv_disk(cx, O_JACK_Y - oy, 25, C_BLK);
+    }
     ui_blit(O_COL_X + i * O_COL_W, O_COL_Y);
     scr.n_sld++;
 }
@@ -2170,19 +2266,19 @@ static void pnl_sliders(int all)
     uint32_t i;
     for (i = 0; i < 4u; i++) {
         uint32_t k = (uint32_t)EN_K1 + i;
-        int32_t v, lo, hi, y;
+        int32_t v, lo, hi, y, ro;
         char val[24];
         const char *name = mod_name(k);
-        (void)mod_range(k, &v, &lo, &hi);
+        ro = !mod_range(k, &v, &lo, &hi);
         mod_text(k, val);
         y = pnl_cap_y(v, lo, hi);
-        if (!all && scr.sld[i].name == name && scr.sld[i].y == y && text_same(scr.sld[i].val, val))
+        if (!all && scr.sld[i].name == name && scr.sld[i].y == y && scr.sld[i].ro == ro && text_same(scr.sld[i].val, val))
             continue;
         scr.sld[i].name = name;
         scr.sld[i].y = y;
-        scr.sld[i].ro = 0;
+        scr.sld[i].ro = ro;
         text_set(scr.sld[i].val, val);
-        pnl_column(i, val, y);
+        pnl_column(i, val, y, ro);
     }
 }
 
@@ -2777,20 +2873,181 @@ static void rnd_box(uint32_t now, int all)
     scr.n_box++;
 }
 
+/* FIVE STAGE SEQUENCER: the five stages as the knobs set them (STAGES: K1 the one edited, framed; K2 its value, K3 its
+ * pulse; SEQ: K2 the length, the stages past it greyed) and where the sequencer really is, from the snapshot: the stage
+ * it stands on, its number and its lamp red (a red ring: on stage 1 after a reset, not played yet), and the pulse it
+ * sent, its square red for 0.15 s. Each stage: its number, a bar of its value, its pulse switch (filled: on), the value.
+ * Read only: the knobs are below. */
+static void seq_box(uint32_t now, int all)
+{
+    vis_t v;
+    uint32_t h = 2166136261u;
+    int32_t i, st, live;
+    vis_take(&v);
+    live = (v.valid & VIS_SEQ) != 0;          /* (none yet: the stages without where it is) */
+    st = live ? (int32_t)v.sstage : -1;
+    for (i = 0; i < (int32_t)EASEL_SEQ_STAGES; i++) {
+        h = sig_mix(h, seq_val[i]);
+        h = sig_mix(h, seq_pulse_on[i]);
+    }
+    h = sig_mix(h, seq_len);
+    h = sig_mix(h, page == PAGE_STAGES ? seq_sel : -1);
+    h = sig_mix(h, st * 2 + (live && v.sstarted));
+    h = sig_mix(h, live && v.s_pls_age < LAMP_BLOCKS);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    for (i = 0; i < (int32_t)EASEL_SEQ_STAGES; i++) {
+        int32_t c = 30 + 40 * i, in = i < seq_len, f, on = i == st;
+        uint16_t ink = in ? C_BLUE : O_GRID;
+        char t[8];
+        t[0] = (char)('1' + i);
+        t[1] = 0;
+        if (page == PAGE_STAGES && i == seq_sel) {   /* the stage K2 / K3 edit */
+            cv_rect(c - 19, 1, 38, SC_H - 2, O_TICK);
+            cv_rect(c - 18, 2, 36, SC_H - 4, C_ALU);
+        }
+        text_at(c, 3, &ES_B12, t, on && v.sstarted ? C_RED : ink, 1);
+        f = (int32_t)(fm_clampf((float)seq_val[i] * 0.01f, 0.0f, 1.0f) * 20.0f + 0.5f);
+        cv_rect(c - 7, 15, 15, 22, ink);      /* its value */
+        cv_rect(c - 6, 16, 13, 20, C_ALU);
+        cv_rect(c - 6, 16 + 20 - f, 13, f, ink);
+        cv_rect(c + 10, 15, 5, 5, on && v.s_pls_age < LAMP_BLOCKS ? C_RED : ink);   /* its pulse switch */
+        if (!seq_pulse_on[i] && !(on && v.s_pls_age < LAMP_BLOCKS))
+            cv_rect(c + 11, 16, 3, 3, C_ALU);
+        int_text(seq_val[i], t);
+        text_at(c, 39, &ES_R10, t, in ? C_BLK : O_GRID, 1);
+        cv_disk(c, 51, 49, C_BLK);            /* where it stands: red; a red ring, not played yet */
+        cv_disk(c, 51, 25, on && v.sstarted ? C_RED : C_ALU);
+        if (on && !v.sstarted) {
+            cv_disk(c, 51, 49, C_RED);
+            cv_disk(c, 51, 16, C_ALU);
+        }
+    }
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
+/* SPRING REVERB: at the left the MODEL, a theoretical curve drawn light blue: the tail's level in dB against time,
+ * from the knobs: it starts at the amount (REVERB) and falls 60 dB in the decay time (DECAY, the lows: solid, LO); the
+ * highs fall sooner as DAMPING closes the springs' loop filter (dashed, HI: a one-pole at 10 kHz .. 1 kHz, 3 kHz taken,
+ * a 34 ms loop: an estimate, not a measurement). At the right what the springs really do, from the snapshot: IN (the
+ * mix into them) and WET (what they add: out - in, measured each block) as peak meters, -60 .. 0 dB of 0.5 (the mix's
+ * most), and ON / OFF (the springs running). */
+#define C_MODEL RGB(0x5F, 0x80, 0xA8)         /* the model's ink: a theory, lighter than what is measured */
+#define RV_X0 6                               /* the model's columns, and dB 0 / -60 rows */
+#define RV_X1 147
+#define RV_Y0 9
+#define RV_Y1 50
+
+static float rvb_rt_hi(float decay, float damp)   /* the model's decay time of the highs (3 kHz), s */
+{
+    float fc = 10000.0f * fm_exp2f(-3.3219281f * fm_clampf(damp, 0.0f, 1.0f)), r = 3000.0f / fc;
+    float lp_db = -3.0103f * fm_log2f(1.0f + r * r), a = -60.0f * 0.034f / decay;
+    return decay * a / (a + lp_db);
+}
+
+static int32_t rv_db_y(float db) { return RV_Y0 + (int32_t)(-db * (float)(RV_Y1 - RV_Y0) / 60.0f + 0.5f); }
+
+static int32_t rv_meter(float pk)             /* a peak on the meters: -60 .. 0 dB of 0.5, pixels of 30 */
+{
+    float db = pk > 1e-7f ? 6.0206f * fm_log2f(pk * 2.0f) : -120.0f;
+    return (int32_t)(fm_clampf((db + 60.0f) / 60.0f, 0.0f, 1.0f) * 30.0f + 0.5f);
+}
+
+static void rvb_curve(float a0, float t60, float tmax, int dashed)   /* the model's level, a 1-pixel line */
+{
+    int32_t x;
+    float pt = 0.0f, pb = 0.0f, qt = 0.0f, qb = 0.0f;
+    for (x = RV_X0; x <= RV_X1 + 1; x++) {
+        float t = (float)(x - RV_X0) / (float)(RV_X1 - RV_X0) * tmax, db = a0 - 60.0f * t / t60;
+        float y = (float)RV_Y0 + (-db) * (float)(RV_Y1 - RV_Y0) / 60.0f;
+        int end = db < -60.0f || x > RV_X1;
+        if (x > RV_X0 && !(dashed && ((x - 1) / 3) % 2)) {
+            float tt = pt, bb = pb;
+            trace_span(&tt, &bb, qt, qb, x > RV_X0 + 1, y, y, !end);
+            trace_column(x - 1, tt, bb, C_MODEL);
+        }
+        if (end)
+            break;
+        qt = pt;
+        qb = pb;
+        pt = pb = y;
+    }
+}
+
+static void rvb_box(uint32_t now, int all)
+{
+    vis_t v;
+    uint32_t h = 2166136261u;
+    float amt = (float)rvb_amt * 0.01f, dec = (float)rvb_ms() * 0.001f, damp = (float)rvb_damp * 0.01f;
+    int32_t live, md, mw;
+    vis_take(&v);
+    live = (v.valid & VIS_RVB) != 0;
+    md = live ? rv_meter(v.rdry) : 0;
+    mw = live ? rv_meter(v.rwet) : 0;
+    h = sig_mix(h, rvb_amt);
+    h = sig_mix(h, rvb_dec_i);
+    h = sig_mix(h, rvb_damp);
+    h = sig_mix(h, md);
+    h = sig_mix(h, mw);
+    h = sig_mix(h, live ? v.ractive : 2);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    cv_rect(RV_X0, rv_db_y(-20.0f), RV_X1 - RV_X0 + 1, 1, O_GRID);   /* the grid: -20, -40 dB; the decay time */
+    cv_rect(RV_X0, rv_db_y(-40.0f), RV_X1 - RV_X0 + 1, 1, O_GRID);
+    cv_rect(RV_X0 + (int32_t)((float)(RV_X1 - RV_X0) / 1.25f), 4, 1, SC_H - 8, O_GRID);
+    text_at(RV_X1, 3, &ES_R10, "MODEL", C_MODEL, 2);   /* theory: its own ink, a legend */
+    cv_rect(RV_X1 - 44, 18, 8, 1, C_MODEL);
+    text_at(RV_X1 - 33, 14, &ES_R10, "LO", C_MODEL, 0);
+    cv_rect(RV_X1 - 17, 18, 3, 1, C_MODEL);
+    cv_rect(RV_X1 - 11, 18, 3, 1, C_MODEL);
+    text_at(RV_X1, 14, &ES_R10, "HI", C_MODEL, 2);
+    if (amt > 0.0f) {
+        float a0 = 6.0206f * fm_log2f(amt);
+        rvb_curve(a0, dec, dec * 1.25f, 0);
+        rvb_curve(a0, rvb_rt_hi(dec, damp), dec * 1.25f, 1);
+    } else
+        text_at((RV_X0 + RV_X1) / 2, 26, &ES_B10, "NO REVERB", C_MODEL, 1);
+    cv_rect(RV_X1 + 5, 4, 1, SC_H - 8, O_GRID);   /* what it does: measured */
+    {
+        static const char *const NM[2] = {"IN", "WET"};
+        int32_t k;
+        for (k = 0; k < 2; k++) {
+            int32_t c = RV_X1 + 20 + 30 * k, m = k ? mw : md;
+            text_at(c, 3, &ES_B10, NM[k], C_BLUE, 1);
+            cv_rect(c - 6, 13, 13, 32, C_BLUE);
+            cv_rect(c - 5, 14, 11, 30, C_ALU);
+            cv_rect(c - 5, 14 + 30 - m, 11, m, C_BLUE);
+        }
+        text_at(RV_X1 + 35, 49, &ES_B10, !live ? "" : v.ractive ? "ON" : "OFF", C_BLK, 1);
+    }
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
 static void screen(uint32_t now)
 {
     int all = scr.page != page;
     uint32_t m = module_of(page);
-    int panel = m == M_OSC || m == M_ENV || m == M_MIX || m == M_PULSE;   /* definitive; the others provisional */
+    int panel = m == M_OSC || m == M_ENV || m == M_MIX || m == M_PULSE || m == M_SEQ || m == M_RVB;   /* definitive */
     char t[80];
     vis_on = m == M_ENV ? VIS_ENV : m == M_MIX ? VIS_LPG : m == M_PULSE ? (page == PAGE_PULSE ? VIS_PULSE : VIS_RND)
-           : 0u;                              /* the engine's snapshot: only what the screen shown needs */
+           : m == M_SEQ ? VIS_SEQ : m == M_RVB ? VIS_RVB : 0u;   /* the engine's snapshot: only what is shown */
     if (all) {                                /* a new page: every region */
         scr.page = page;
         scr.n_full++;
         if (panel)
             pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : m == M_MIX ?
-                       "DUAL LOW PASS GATE" : page == PAGE_PULSE ? "PULSER" : "SOURCE OF UNCERTAINTY",
+                       "DUAL LOW PASS GATE" : m == M_SEQ ? "FIVE STAGE SEQUENCER" : m == M_RVB ? "SPRING REVERB" :
+                       page == PAGE_PULSE ? "PULSER" : "SOURCE OF UNCERTAINTY",
                        m != M_PULSE ? C_BLUE : page == PAGE_PULSE ? C_RED : C_GREEN);
     }
     header_text(t);
@@ -2811,6 +3068,10 @@ static void screen(uint32_t now)
             env_box(now, all);
         else if (m == M_MIX)
             lpg_box(now, all);
+        else if (m == M_SEQ)
+            seq_box(now, all);
+        else if (m == M_RVB)
+            rvb_box(now, all);
         else if (page == PAGE_PULSE)
             pulse_box(now, all);
         else
@@ -3126,6 +3387,21 @@ int app_expect(const char *what, int *got)
         *got = (int)vis_work;
     else if (!strcmp(what, "ring_work"))
         *got = (int)ph_work;
+    else if (!strncmp(what, "sq_", 3) || !strncmp(what, "rv_", 3))   /* the snapshot: SEQUENCER (sq_stage 1..5, sq_started,
+                                              * sq_adv_age, sq_pls_age blocks), SPRING REVERB (rv_dry, rv_wet x 1000, rv_active) */
+    {
+        vis_t v;
+        vis_take(&v);
+        if (!strcmp(what, "sq_stage")) *got = v.sstage + 1;
+        else if (!strcmp(what, "sq_started")) *got = v.sstarted;
+        else if (!strcmp(what, "sq_adv_age")) *got = (int)v.s_adv_age;
+        else if (!strcmp(what, "sq_pls_age")) *got = (int)v.s_pls_age;
+        else if (!strcmp(what, "rv_dry")) *got = (int)(v.rdry * 1000.0f + 0.5f);
+        else if (!strcmp(what, "rv_wet")) *got = (int)(v.rwet * 1000.0f + 0.5f);
+        else if (!strcmp(what, "rv_active")) *got = v.ractive;
+        else if (!strcmp(what, "rv_rt_hi_ms")) *got = (int)(rvb_rt_hi((float)rvb_ms() * 0.001f, (float)rvb_damp * 0.01f) * 1000.0f + 0.5f);
+        else return 0;
+    }
     else if (!strcmp(what, "ph_dec"))
         *got = (int)ph_dec;
     else if (!strncmp(what, "pu_", 3) || !strncmp(what, "sou_", 4))   /* the snapshot: PULSER (pu_count, pu_active,

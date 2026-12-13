@@ -1,0 +1,115 @@
+# EASEL UI: the FIVE STAGE SEQUENCER (EDIT: SEQ, then STAGES) and SPRING REVERB (FX) screens. Their displays from the
+# engine's snapshot, only that screen's part (cap_on 16 SEQ, 32 RVB): sq_stage 1..5, sq_started, sq_adv_age / sq_pls_age
+# (blocks since an advance / a stage's pulse); rv_dry / rv_wet (the springs' input / what they add, peaks x 1000),
+# rv_active; rv_rt_hi_ms (the model's decay of the highs). Navigation as before. Screenshots: ui_sq_*, ui_rvb_*.
+wait 600
+tap EDIT
+wait 100
+expect page 5
+expect module 4
+expect cap_on 16
+expect sq_stage 1
+expect sq_started 0
+shot ui_sq_idle.png
+
+# 1. MANUAL: SEQ steps it (stage 1 played first, then 2); its pulse goes with each
+spin K1 1
+wait 30
+expect seq_adv 1
+tap SEQ
+tap SEQ
+wait 30
+expect sq_stage 2
+expect sq_started 1
+expect sq_adv_age <20
+expect sq_pls_age <20
+shot ui_sq_manual.png
+
+# 2. PULSE: the pulser cycling (250 ms) advances it; LENGTH 3 greys stages 4 and 5
+tap LFO
+spin K1 2
+tap EDIT
+wait 30
+expect page 5
+spin K1 1
+wait 700
+expect seq_adv 2
+expect sq_adv_age <50
+shot ui_sq_running.png
+spin K2 -2
+wait 600
+expect seq_len 3
+expect sq_stage <4
+shot ui_sq_len3.png
+spin K2 2
+
+# 3. STAGES: the stage edited framed (K1), its value (K2) and pulse (K3); K4 NOW only shown (no knob's cap)
+tap EDIT
+wait 30
+expect page 6
+spin K1 2
+spin K2 40
+spin K3 -1
+wait 300
+expect seq_sel 3
+expect seq_val3 90
+expect seq_pulse3 0
+shot ui_sq_stages.png
+spin K3 1
+spin K2 -40
+spin K1 -2
+
+# 4. HOME held + SEQ: back to stage 1, not played (a red ring); then the pulser off
+tap LFO
+spin K1 -2
+tap EDIT
+spin K1 -1
+wait 100
+press HOME
+tap SEQ
+release HOME
+tap EDIT
+wait 100
+expect page 5
+expect sq_stage 1
+expect sq_started 0
+shot ui_sq_reset.png
+spin K1 -1
+wait 30
+
+# 5. SPRING REVERB: off, then a drone through it, damped, its tail, silence
+tap FX
+wait 200
+expect page 7
+expect module 5
+expect cap_on 32
+expect rv_active 0
+expect rv_wet 0
+shot ui_rvb_off.png
+spin K1 60
+tap PLAY
+wait 1500
+expect rvb_amt 60
+expect rv_active 1
+expect rv_dry >100
+expect rv_wet >30
+shot ui_rvb_drone.png
+spin K2 3
+spin K3 40
+wait 800
+expect rvb_decay_ms 5000
+expect rvb_damp 90
+expect rv_rt_hi_ms <5000
+shot ui_rvb_damped.png
+tap PLAY
+wait 400
+expect drone 0
+expect rv_wet >5
+shot ui_rvb_tail.png
+wait 9000
+expect rv_wet <5
+shot ui_rvb_quiet.png
+spin K1 -60
+wait 300
+expect rv_active 0
+shot ui_rvb_off2.png
