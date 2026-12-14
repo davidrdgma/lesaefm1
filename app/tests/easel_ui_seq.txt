@@ -3,7 +3,9 @@
 # (blocks since an advance / a stage's pulse); rv_dry / rv_wet (the springs' input / what they add, peaks x 1000),
 # rv_active; rv_rt_hi_ms (the model's decay of the highs). Navigation as before. Screenshots: ui_sq_*, ui_rvb_*.
 wait 600
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 wait 100
 expect page 5
 expect module 4
@@ -28,7 +30,9 @@ shot ui_sq_manual.png
 # 2. PULSE: the pulser cycling (250 ms) advances it; LENGTH 3 greys stages 4 and 5
 tap LFO
 spin K1 2
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 wait 30
 expect page 5
 spin K1 1
@@ -44,7 +48,8 @@ shot ui_sq_len3.png
 spin K2 2
 
 # 3. STAGES: the stage edited framed (K1), its value (K2) and pulse (K3); K4 NOW only shown (no knob's cap)
-tap EDIT
+spin SELECT 1
+wait 79
 wait 30
 expect page 6
 spin K1 2
@@ -62,13 +67,18 @@ spin K1 -2
 # 4. HOME held + SEQ: back to stage 1, not played (a red ring); then the pulser off
 tap LFO
 spin K1 -2
-tap EDIT
+press SEQ
+release SEQ
+spin SELECT 1
+wait 75
 spin K1 -1
 wait 100
 press HOME
 tap SEQ
 release HOME
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 wait 100
 expect page 5
 expect sq_stage 1

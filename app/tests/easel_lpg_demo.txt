@@ -1,8 +1,9 @@
 # EASEL prototype: demonstrations of the low pass gate (BOTH): a pluck, an FM bell, a drone that opens and brightens.
 # ENV switches the page of K1..K4 (OSC: ratio, PM, fold, AM; ENV: attack, sustain, decay, LPG). See easel_lpg.txt.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 
 # 1. pluck: fold 35 %, PM 0.15; BOTH, attack 1 ms, sustain 0, decay 30 ms: the vactrol's own tail. A phrase.
 spin K2 3
@@ -51,7 +52,9 @@ wait 2500
 wavstop
 
 # 2. FM bell: ratio 3.5 (inharmonic partials), PM 0.60, no fold; BOTH, attack 1 ms, decay 2 s. Three notes.
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 spin K1 6
 spin K2 9
@@ -81,7 +84,9 @@ wait 3500
 wavstop
 
 # 3. drone: plain sine, attack 1.5 s, decay 3 s; PLAY opens it, then PM and fold brighten it; PLAY lets it go
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 spin K1 -6
 spin K2 -12
@@ -95,7 +100,9 @@ spin K3 1
 wait 30
 expect attack_ms 1500
 expect decay_ms 3000
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 wav demo_drone_lpg.wav

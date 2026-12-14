@@ -4,7 +4,7 @@
 # K3 DIV, K4 the MIDI clock's state); on the ENV page ALGO stays the envelope's mode. The pressure: "key K down VEL
 # PRESS" (PRESS 0..100 % -> touch_pressure 0..127). The MIDI clock: "midi F8" at 120 BPM (24 a quarter, 20.83 ms),
 # FA Start, FB Continue, FC Stop. Keys: 4 A3 (57, 220 Hz), 7 C4, 11 E4, 16 A4. WAVs checked by tools/run_proto.sh.
-wait 600
+wait 595
 expect porta 0
 expect glide_ms 200
 expect press_bi 0
@@ -18,13 +18,20 @@ expect arp_note -1
 # 1. the pages: SELECT opens PERF, ALGO then CLOCK, then PERF (round); on ENV it is the envelope's mode as before
 press HOME
 release HOME
-spin SELECT -2
-wait 30
+press GLO
+release GLO
+spin SELECT 1
+wait 1
+wait 26
 expect page 11
-spin ALGO 1
-wait 30
+press ARP
+release ARP
+wait 1
+wait 26
 expect page 12
-spin ALGO 1
+press GLO
+release GLO
+wait 1
 wait 30
 expect page 11
 shot perf_page.png
@@ -38,15 +45,19 @@ expect page 1
 spin ALGO -1
 wait 30
 expect env_mode 0
-tap ENV
-wait 30
+press SEL
+release SEL
+wait 76
+wait 26
 expect page 0
 
 # 2. pressure -> the matrix (slot 1: PRESSURE -> PITCH +50 %: +12 st at full pressure). UNI: none 0 st, full +12 st;
 #    BI: none -12 st. Then PRESSURE -> LPG1 -100 % (VCA): pressing closes the gate smoothly, no click
 press HOME
 release HOME
-spin SELECT -1
+press EDIT
+release EDIT
+wait 1
 wait 30
 expect page 10
 spin K1 8
@@ -67,12 +78,14 @@ wav press_up.wav
 wait 500
 wavstop
 key 4 down 100 50
-wait 400
+wait 396
 expect press_raw 64
 expect press1000 504
 press HOME
 release HOME
-spin SELECT -2
+press GLO
+release GLO
+wait 1
 wait 30
 expect page 11
 spin K3 1
@@ -82,12 +95,14 @@ key 4 down 100 0
 wait 400
 expect pitch100 11000
 spin K3 -1
-wait 400
+wait 396
 expect press_bi 0
 expect pitch100 22000
 press HOME
 release HOME
-spin SELECT -1
+press EDIT
+release EDIT
+wait 1
 wait 30
 expect page 10
 spin K2 5
@@ -116,11 +131,13 @@ wait 400
 expect cell1000 >990
 wavstop
 key 4 up
-wait 30
+wait 26
 expect press_raw 0
 press HOME
 release HOME
-spin SELECT -1
+press EDIT
+release EDIT
+wait 1
 wait 30
 spin K4 -2
 wait 300
@@ -131,15 +148,19 @@ wait 30
 spin K4 -1
 wait 300
 expect lpg 0
-tap ENV
-wait 30
+press SEL
+release SEL
+wait 76
+wait 26
 expect page 0
 
 # 3. portamento (200 ms: 95 % of the way). ON: A3 then A4, not overlapping: it glides. LEGATO: not overlapping, a jump;
 #    A4 over a held A3, a glide; A4 let go, back to A3 gliding (the note priority as before). OFF: a jump
 press HOME
 release HOME
-spin SELECT -2
+press GLO
+release GLO
+wait 1
 wait 30
 expect page 11
 spin K1 1
@@ -195,23 +216,28 @@ wait 300
 
 # 4. the sequencer's pitch: stage 1 at 30 %, 12 st of depth, on the drone's A4 (the last note played): QUANT 3.6 ->
 #    4 st (554.37 Hz), CONT 3.6 st (541.70 Hz)
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 wait 30
 expect page 5
 spin K3 12
 wait 30
 expect seq_pitch 12
-tap EDIT
+spin SELECT 1
+wait 79
 wait 30
 spin K2 30
 wait 30
 expect seq_val1 30
 tap PLAY
-wait 300
+wait 296
 expect pitch100 55437
 press HOME
 release HOME
-spin SELECT -2
+press GLO
+release GLO
+wait 1
 wait 30
 expect page 11
 spin K4 1
@@ -226,14 +252,18 @@ wait 30
 expect seq_cont 0
 tap PLAY
 wait 30
-tap EDIT
+press SEQ
+release SEQ
+spin SELECT 1
+wait 75
 wait 30
 expect page 5
 spin K3 -12
-tap EDIT
+spin SELECT 1
+wait 79
 wait 30
 spin K2 -30
-wait 30
+wait 26
 expect seq_pitch 0
 expect seq_val1 0
 
@@ -241,9 +271,13 @@ expect seq_val1 0
 #    pulser, the sequencer advanced by it. Ticks without Start: the tempo is measured, nothing fires
 press HOME
 release HOME
-spin SELECT -2
-wait 30
-spin ALGO 1
+press GLO
+release GLO
+wait 1
+wait 26
+press ARP
+release ARP
+wait 1
 wait 30
 expect page 12
 spin K2 1
@@ -255,12 +289,16 @@ expect page 3
 spin K1 2
 wait 30
 expect pulser 2
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
 spin K4 2
 wait 30
 expect lpg1_src 2
-tap EDIT
+press SEQ
+release SEQ
+spin SELECT 1
+wait 75
 wait 30
 spin K1 2
 wait 30
@@ -270,7 +308,9 @@ wait 30
 spin K4 1
 wait 30
 expect lpg 1
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 
@@ -731,15 +771,19 @@ expect pulses 20
 # Start again: back to the top (the next tick fires, the sequencer on stage 1)
 midi FA
 midi F8
-wait 19
+wait 15
 expect pulses 21
 expect seq_stage 1
 # DIV 1/8 (12 ticks): 4 firings in 48 ticks
 press HOME
 release HOME
-spin SELECT -2
-wait 30
-spin ALGO 1
+press GLO
+release GLO
+wait 1
+wait 26
+press ARP
+release ARP
+wait 1
 wait 30
 expect page 12
 spin K3 -2
@@ -846,17 +890,24 @@ expect pulses 25
 midi FC
 wait 30
 # back: the pulser off first (nothing fires on the way), the clock internal, the routes as at boot
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 wait 30
 expect page 3
 spin K1 -2
-wait 30
+wait 26
 expect pulser 0
 press HOME
 release HOME
-spin SELECT -2
-wait 30
-spin ALGO 1
+press GLO
+release GLO
+wait 1
+wait 26
+press ARP
+release ARP
+wait 1
 wait 30
 expect page 12
 spin K2 -1
@@ -866,13 +917,16 @@ expect sync 0
 expect clk_div 6
 tap LFO
 wait 30
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
 expect page 4
 spin K4 -2
 wait 30
 expect lpg1_src 0
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 wait 30
 spin K1 -2
 wait 30
@@ -883,32 +937,42 @@ spin K4 -1
 wait 300
 expect lpg 0
 expect pulses 25
-tap ENV
-wait 30
+press SEL
+release SEL
+wait 76
+wait 26
 expect page 0
 
 # 6. the arpeggiator. First, no loop: the pulser TRIG triggered by the keys (EXT KEYS), the arpeggio stepping at its
 #    firings: three keys, three firings (the arpeggio's notes do not trigger the pulser)
 press HOME
 release HOME
-spin SELECT -2
-wait 30
-spin ALGO 1
+press GLO
+release GLO
+wait 1
+wait 26
+press ARP
+release ARP
+wait 1
 wait 30
 expect page 12
 spin K1 1
 wait 30
 expect arp 1
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 wait 30
 spin K1 1
 wait 30
 expect pulser 1
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
-spin ALGO 1
+spin SELECT 1
 spin K3 1
-spin ALGO 1
+spin SELECT 1
 wait 30
 expect pulse_ext 1
 key 4 down 100
@@ -929,15 +993,20 @@ wait 100
 expect arp_note -1
 expect note -1
 expect held 0
-spin ALGO 1
+spin SELECT 1
 spin K3 -1
-spin ALGO 1
+spin SELECT 1
 wait 30
 expect pulse_ext 0
 # UP, DOWN, UPDOWN over A3 C4 E4 (0 3 7 st), the pulser CYCLE 250 ms, the LPG off (a steady tone)
-tap LFO
+press SEL
+release SEL
+wait 76
 wait 30
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 wait 30
 expect page 3
 spin K1 1
@@ -953,9 +1022,12 @@ wait 2700
 wavstop
 press HOME
 release HOME
-spin SELECT -2
-wait 30
-spin ALGO 1
+press GLO
+release GLO
+wait 23
+press ARP
+release ARP
+wait 1
 wait 30
 expect page 12
 spin K1 1
@@ -1001,11 +1073,13 @@ expect arp 0
 tap LFO
 wait 30
 spin K1 -2
-wait 30
+wait 26
 expect pulser 0
 press HOME
 release HOME
-spin SELECT -2
+press GLO
+release GLO
+wait 1
 wait 30
 expect page 11
 expect kdrop 0

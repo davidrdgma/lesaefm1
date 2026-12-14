@@ -3,8 +3,9 @@
 # 200 300 500 700 1000 1500 2000 3000 5000 7000 10000 15000 20000 30000 60000 ms (attack 5, decay 500 at boot: steps 3
 # and 15; sustain 0, then the same table). WAVs checked by tools/analyse_lpg.py (tools/run_proto.sh). Sine A3 = 220 Hz.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 expect env_mode 0
 expect env_stage 0
 expect envcv1000 0
@@ -13,10 +14,10 @@ expect envnorm1 0
 expect envnorm2 591
 
 # 1. ALGO sets the mode on the ENV page only, and stops at the ends
-spin ALGO 1
+spin SELECT 1
 wait 30
 expect env_mode 0
-expect turns1 1
+expect turns0 1
 expect page 8
 tap ENV
 wait 30
@@ -118,20 +119,27 @@ expect lpg 3
 expect env_mode 1
 tap LFO
 wait 30
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
 expect page 4
-spin ALGO 1
+spin SELECT 1
 spin K4 1
-spin ALGO 1
+spin SELECT 1
 wait 30
 expect env_trig 1
 tap PLAY
 wait 30
 expect drone 1
-tap LFO
+press SEL
+release SEL
+spin SELECT -1
+wait 75
 wait 30
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 wait 30
 expect page 3
 wav env_trans_pulse.wav
@@ -163,20 +171,24 @@ expect page 3
 spin K1 -2
 wait 30
 expect pulser 0
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
-spin ALGO 1
+spin SELECT 1
 spin K4 2
-spin ALGO 1
+spin SELECT 1
 wait 30
 expect env_trig 3
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 wait 30
 expect page 5
 spin K1 2
 wait 30
 expect seq_adv 2
-tap EDIT
+spin SELECT 1
+wait 79
 wait 30
 expect page 6
 spin K1 1
@@ -187,7 +199,10 @@ wait 30
 expect seq_pulse2 0
 expect seq_pulse4 0
 expect seq_pulse1 1
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 wait 30
 expect page 3
 wav env_seq.wav
@@ -204,19 +219,24 @@ expect seq_pulses 5
 tap PLAY
 wait 30
 expect drone 0
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
-spin ALGO 1
+spin SELECT 1
 spin K4 -3
-spin ALGO 1
+spin SELECT 1
 wait 30
 expect env_trig 0
-tap EDIT
+press SEQ
+release SEQ
+spin SELECT 1
+wait 75
 wait 30
 spin K1 -2
 wait 30
 expect seq_adv 0
-tap EDIT
+spin SELECT 1
+wait 79
 wait 30
 expect seq_sel 4
 spin K1 -2
@@ -226,7 +246,9 @@ spin K3 1
 wait 30
 expect seq_pulse2 1
 expect seq_pulse4 1
-tap EDIT
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 wait 4000
@@ -282,9 +304,13 @@ wait 8000
 expect env_stage 0
 
 # 9. the envelope's CV is its own: both LPGs on OPEN, no note: the cells open, the CV stays at 0
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 wait 30
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
 expect page 4
 spin K4 1
@@ -303,9 +329,13 @@ expect env1000 0
 spin K4 -1
 wait 30
 expect src2 0
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 wait 30
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
 spin K4 -1
 wait 30
@@ -328,7 +358,9 @@ expect sustain_ms 0
 expect decay_ms 500
 expect lpg 0
 expect lpgmix 0
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 expect kdrop 0

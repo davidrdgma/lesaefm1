@@ -1,8 +1,9 @@
 # EASEL prototype: keyboard and MIDI note following, monophonic, last-note priority.
 # Keys 0..26 = F3..G5 = MIDI 53..79 (octave 0): key 7 = 60 (C4), key 11 = 64, key 14 = 67.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 expect note -1
 expect held 0
 

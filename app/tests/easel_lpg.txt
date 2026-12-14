@@ -3,8 +3,9 @@
 # 300 500 700 1000 1500 2000 3000 5000 7000 10000 ms (attack 5, decay 500 at boot: steps 3 and 15; sustain 0, then the
 # same table). WAVs checked by tools/analyse_lpg.py (tools/run_proto.sh). Sine A3 = 220 Hz unless said.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 expect page 0
 expect lpg 0
 expect lpgmix 0
@@ -80,7 +81,9 @@ wait 1500
 wavstop
 
 # 5. the three modes on a bright source (fold 30 %, PM 0.25): a pluck, attack 1 ms, decay 50 ms
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K2 5
@@ -122,7 +125,9 @@ wait 4500
 wavstop
 
 # 6. switching while a sine sounds (the drone, the gate open): BOTH, OFF, VCA, LPF, BOTH, VCA: no click, level steady
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 spin K2 -5
 spin K3 -30
@@ -166,7 +171,9 @@ spin K4 -1
 wait 50
 expect lpg 0
 expect lpgmix 0
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 expect kdrop 0

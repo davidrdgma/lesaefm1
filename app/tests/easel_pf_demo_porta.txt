@@ -1,9 +1,13 @@
 # EASEL prototype, performance demo 2: portamento. A saw (PRESET) through LPG 1 (BOTH, attack 30 ms, decay 700 ms).
 # First ON (300 ms): a phrase of separate notes, each gliding from the last. Then LEGATO (300 ms): overlapping notes
 # glide, detached ones jump.
-wait 600
-spin PRESET 2
-wait 30
+wait 596
+press SEL
+release SEL
+spin ALGO 2
+press HOME
+release HOME
+wait 26
 expect wave 2
 tap ENV
 wait 30
@@ -14,11 +18,16 @@ wait 30
 expect attack_ms 30
 expect decay_ms 700
 expect lpg 3
-tap ENV
-wait 30
+press SEL
+release SEL
+wait 76
+wait 25
 press HOME
 release HOME
-spin SELECT -2
+press GLO
+release GLO
+spin SELECT 1
+wait 1
 wait 30
 expect page 11
 spin K1 1

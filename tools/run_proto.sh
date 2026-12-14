@@ -70,7 +70,7 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_mx_demo_organic easel_mx_demo_seqgen easel_mx_demo_drone easel_perf easel_pf_demo_press easel_pf_demo_porta
          easel_pf_demo_seqcont easel_pf_demo_arp easel_ui easel_ui_env easel_ui_pulse easel_ui_seq easel_ui_patch easel_ui_home
          easel_presets easel_presets_audio easel_experiment easel_experiment_audio easel_voltage_art
-         easel_va_audio_on easel_va_audio_off"
+         easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui"
 for t in $SCRIPTS; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log
@@ -253,6 +253,8 @@ echo "== 16/17 presets and EXPERIMENT: loads, mutations, recalls while sounding;
 python3 tools/analyse_lpg.py $H/pr_load_rvb.wav f0=220 click=0:1.1          # INIT -> TEST REVERB: glided, as a knob
 python3 tools/analyse_step.py $H/pr_load_drone.wav at=400,801,1202,1603,2004 ratio=:1.15   # 5 loads: no step of their own
 python3 tools/analyse_mix.py $H/pr_load_drone.wav full=0:0 lr=1:1
+python3 tools/analyse_step.py $H/po_browse.wav at=400,801,1202 ratio=:1.15     # 3 loads under the overlay: no step
+python3 tools/analyse_mix.py $H/po_browse.wav full=0:0 lr=1:1
 torn() {   # torn SIM: a SAVE cut by a power loss half way (the store's copy B torn two ways), booted: the save before
   $1 app/tests/easel_presets_torn1.txt $2 > build/torn1.log 2>&1 && ! grep -q FAIL build/torn1.log \
     || { cat build/torn1.log; echo "FAIL: easel_presets_torn1"; exit 1; }
@@ -272,6 +274,8 @@ python3 tools/analyse_mix.py $H/ex_mutate.wav peak=:-6 full=0:0 lr=1:1          
 python3 tools/analyse_step.py $H/ex_recall.wav at=600,1801 ratio=:1.15                  # spread (not a click's sample)
 python3 tools/analyse_mod.py $H/ex_recall_after.wav 220                                  # recalled: the sine, exactly
 python3 tools/analyse_wav.py $H/ex_recall_after.wav 220
+grep -q 'leds: buttons HOME |' build/easel_nav.log || { echo "FAIL: the lights the platform got at boot (HOME lit)"; exit 1; }
+echo "the panel: the module's button lit, as the platform got it (easel_nav: leds at boot: HOME)"
 echo "VOLTAGE ART and the sound: 42 s of TEST MATRIX, VOLTAGE ART up 10 s of it (on) or never (off): the same bytes"
 cmp $H/va_audio_on.wav $H/va_audio_off.wav || { echo "FAIL: VOLTAGE ART changed the sound"; exit 1; }
 python3 tools/analyse_mix.py $H/va_audio_on.wav full=0:0 lr=1:1

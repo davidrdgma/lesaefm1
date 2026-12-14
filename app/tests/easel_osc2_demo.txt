@@ -1,22 +1,27 @@
 # EASEL prototype: demonstrations of the oscillators' controls (see easel_osc2.txt for the pages): sub-audio
 # modulation, independent oscillators, a beating drone, complex pitch and timbre modulation.
-wait 600
+wait 596
+press SEL
+release SEL
 
 # 1. sub-audio: saw, the modulator FREE, triangle, 0.2 Hz (n -64): pitch 0.10 octave and timbre 40 % (fold 10 %);
 # the drone, reverb 30 %
-spin PRESET 2
-tap SEL
+spin ALGO 2
+spin SELECT 1
+wait 79
 wait 30
 expect page 8
 spin K1 1
 spin K2 1
 spin K3 -56
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 9
 spin K1 10
 spin K2 40
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 0
 spin K3 10
@@ -41,7 +46,9 @@ wavstop
 
 # 2. independent oscillators: a plucked melody (saw, LPG 1 BOTH, decay 300 ms) over the modulator, FREE at 110 Hz
 # (n 45, sine), heard on channel 2 through LPG 2 (VCA) held OPEN at 40 %
-tap FX
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 tap ENV
@@ -49,16 +56,21 @@ wait 30
 spin K4 3
 spin K1 -3
 spin K3 -1
-tap SEL
+press SEL
+release SEL
+spin SELECT 1
+wait 75
 wait 30
 expect page 8
 spin K1 -1
 spin K3 109
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 spin K1 -10
 spin K2 -40
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 0
 spin K3 -10
@@ -102,12 +114,14 @@ wait 300
 key 7 down 100
 wait 40
 key 7 up
-wait 1500
+wait 1496
+press SEL
+release SEL
 wavstop
 
 # 3. a beating drone: triangle at A2 (110 Hz) on channel 1, the modulator FREE at A2 + 6 cents (110.38 Hz) on
 # channel 2, both at 100 %: a slow beat (0.38 Hz); reverb 40 %, 4 s, damping 70 %
-spin PRESET -1
+spin ALGO -1
 tap ENV
 wait 30
 spin K4 -3
@@ -116,7 +130,10 @@ wait 30
 key 4 down 1
 wait 20
 key 4 up
-tap SEL
+press SEL
+release SEL
+spin SELECT 1
+wait 75
 wait 30
 expect page 8
 spin K4 6
@@ -154,22 +171,26 @@ wavstop
 tap OCT+
 wait 30
 key 4 down 1
-wait 20
+wait 16
+press SEL
+release SEL
 key 4 up
-spin PRESET 2
+spin ALGO 2
 tap SEL
 wait 30
 expect page 8
 spin K1 1
 spin K3 -52
 spin K4 -6
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 9
 spin K1 12
 spin K2 60
 spin K3 -20
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 0
 spin K2 4
@@ -192,7 +213,10 @@ expect mix2 0
 wav demo_osc_complex.wav
 tap PLAY
 wait 4000
-tap SEL
+press SEL
+release SEL
+spin SELECT 1
+wait 75
 wait 30
 expect page 8
 spin K3 57

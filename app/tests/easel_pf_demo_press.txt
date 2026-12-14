@@ -2,8 +2,9 @@
 # (ratio 2, PM 0.30, LPG 1 BOTH on the envelope): PRESSURE -> TIMBRE +60 %, PRESSURE -> PM +40 %, PRESSURE -> PITCH
 # +2 % (a slight rise: +0.48 st at full). The pressure swells and fades twice (0..100 %, in steps the matrix smooths).
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 spin K1 3
 spin K2 6
 wait 30
@@ -12,11 +13,13 @@ expect pm100 30
 tap ENV
 wait 30
 spin K4 3
-wait 30
+wait 26
 expect lpg 3
 press HOME
 release HOME
-spin SELECT -1
+press EDIT
+release EDIT
+wait 1
 wait 30
 expect page 10
 spin K1 8

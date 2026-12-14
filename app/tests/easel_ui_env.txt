@@ -72,7 +72,9 @@ spin ALGO -1
 wait 100
 
 # 5. the DUAL LOW PASS GATE: still, then a drone through both gates
-tap ENV
+press SEL
+release SEL
+wait 76
 tap GLO
 wait 200
 expect page 2
@@ -101,8 +103,11 @@ tap LFO
 spin K1 2
 spin K2 -2
 wait 30
-tap LFO
-tap LFO
+spin SELECT 1
+wait 79
+press SEL
+release SEL
+wait 76
 tap GLO
 spin K4 2
 wait 30

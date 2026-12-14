@@ -3,8 +3,9 @@
 # under a slow envelope). Pages: ENV (K1 attack, K2 sustain, K3 decay, K4 LPG 1, ALGO the mode), OSC (K1 ratio, K2 PM,
 # K3 fold, K4 AM), GLO -> MIX (K1 level 1, K2 level 2, K3 LPG 2, K4 its source: the envelope). See easel_env.txt.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 
 # 1. short percussion: TRANSIENT, attack 1 ms, sustain 0, decay 20 ms (the vactrol's tail does the rest), BOTH;
 #    ratio 1.5, PM 0.75, fold 25 %, an octave down. Two bars at 125 ms twice, accents by velocity.
@@ -240,7 +241,9 @@ spin K3 13
 wait 30
 expect sustain_ms 20
 expect decay_ms 3000
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K1 4
@@ -260,7 +263,9 @@ wait 30
 expect mix2 40
 expect lpg2 2
 expect src2 0
-tap GLO
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 wav demo_env_metal.wav
@@ -334,7 +339,9 @@ spin K3 6
 wait 30
 expect attack_ms 10000
 expect decay_ms 15000
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K1 2
@@ -349,7 +356,9 @@ wait 30
 spin K2 45
 wait 30
 expect mix2 45
-tap GLO
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 wav demo_env_drone.wav

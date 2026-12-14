@@ -33,9 +33,12 @@ wait 300
 tap LFO
 spin K1 2
 spin K4 1
-tap LFO
+spin SELECT 1
+wait 79
 spin K2 7
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 spin K1 2
 spin K3 12
 tap ENV
@@ -95,7 +98,9 @@ expect period_ms 250
 spin K4 35
 
 # 5. the sequencer's reset from its own page: HOME held + SEQ (stage 1, no step), HOME shows the main screen
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 wait 30
 expect page 5
 spin K1 -1
@@ -107,33 +112,40 @@ expect sq_stage >0
 press HOME
 tap SEQ
 release HOME
-wait 30
+wait 26
 expect seq_stage 1
 expect page 13
+press SEL
+release SEL
 
 # 6. SELECT from HOME: +1 the complex oscillator, -1 the patch; ALGO: HOME's next page (PRESETS), and back
-spin SELECT 1
+wait 1
 wait 30
 expect page 0
 expect module 0
 tap HOME
-wait 30
+wait 26
 expect page 13
-spin SELECT -1
+press EDIT
+release EDIT
+wait 1
 wait 30
 expect page 10
 tap HOME
 wait 30
-spin ALGO 1
+spin SELECT 1
 wait 30
 expect page 14
-spin ALGO -1
+spin SELECT -1
 wait 30
 expect page 13
 
 # 7. all still: the pulser off, the drone off, the tail gone: no cell drawn for a second
 tap PLAY
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 spin K1 -2
 tap HOME
 wait 2500
@@ -148,9 +160,12 @@ spin K3 -50
 spin K4 -35
 tap LFO
 spin K4 -1
-tap LFO
+spin SELECT 1
+wait 79
 spin K2 -7
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 spin K1 -1
 spin K3 -12
 tap ENV

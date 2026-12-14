@@ -13,7 +13,9 @@ expect rvb_active 0
 tap FX
 wait 30
 expect page 7
-tap FX
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 tap FX
@@ -56,7 +58,9 @@ expect seq_adv 0
 expect pulser 0
 
 # 1. a pluck (fold 30 %, LPG 1 BOTH, attack 1 ms, decay 30 ms): dry, then with the springs: the tail rings on
-tap FX
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K3 30
@@ -128,7 +132,9 @@ wavstop
 spin K3 -70
 
 # 4. every control turned while a sine drone sounds (LPG off, fold 0): no click, no clipping
-tap FX
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K3 -30
@@ -183,7 +189,9 @@ expect rvb_active 0
 # 6. clipping: MASTER full, both channels at 100 %, fold 100 %, PM 1, velocity 127, the drone, the reverb at 100 %,
 # 10 s, no damping: the wet sum is rounded off below full scale
 master 4096
-tap FX
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K2 20

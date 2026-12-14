@@ -5,8 +5,9 @@
 # wave), SEL again to OSC. WAVs checked by tools/analyse_mod.py, analyse_osc.py, analyse_mix.py, analyse_lpg.py.
 # (the screen at boot is HOME: SELECT +1 opens the complex oscillator from the start, as before (its picture captured
 #  from boot); 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 expect wave 0
 expect mod_wave 0
 expect mod_mode 0
@@ -19,36 +20,40 @@ expect tim_mod 0
 expect pw 50
 
 # PRESET: round both ways
-spin PRESET 1
+spin ALGO 1
 wait 30
 expect wave 1
-spin PRESET 1
+spin ALGO 1
 wait 30
 expect wave 2
-spin PRESET 1
+spin ALGO 1
 wait 30
 expect wave 3
-spin PRESET 1
+spin ALGO 1
 wait 30
 expect wave 0
-spin PRESET -1
+spin ALGO -1
 wait 30
 expect wave 3
-spin PRESET 1
+spin ALGO 1
 wait 30
 expect wave 0
 
 # pages: SEL -> MODOSC -> MODDST -> OSC
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 8
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 9
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 0
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 8
 
@@ -85,7 +90,8 @@ expect mod_hz1000 >5100
 expect mod_hz1000 <5200
 
 # MODDST's ends; nothing else touched
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 9
 spin K1 300
@@ -114,12 +120,13 @@ expect rvb_amt 0
 expect seq_adv 0
 expect pulser 0
 expect mix2 0
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 0
 
 # 1. the main waves: saw, pulse (50 %), pulse 25 % (every 4th harmonic missing); the drone, A3
-spin PRESET 2
+spin ALGO 2
 tap PLAY
 wait 300
 expect wave 2
@@ -127,15 +134,17 @@ expect drone 1
 wav osc_saw.wav
 wait 600
 wavstop
-spin PRESET 1
+spin ALGO 1
 wait 100
 expect wave 3
 wav osc_pulse.wav
 wait 600
 wavstop
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 9
 spin K3 -25
@@ -145,16 +154,18 @@ wav osc_pulse25.wav
 wait 600
 wavstop
 spin K3 25
-spin PRESET 1
+spin ALGO 1
 wait 30
 expect wave 0
 expect pw 50
 
 # 2. sub-audio pitch modulation: the modulator FREE at 0.514 Hz (n -48), pitch 0.08 octave (0.96 semitone)
 spin K1 8
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 8
 spin K2 1
@@ -169,12 +180,14 @@ wavstop
 
 # 3. sub-audio timbre modulation: 2.05 Hz (n -24), timbre 80 %, fold 10 %, no pitch modulation
 spin K3 24
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 9
 spin K1 -8
 spin K2 80
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 0
 spin K3 10
@@ -187,9 +200,11 @@ wav osc_timbre.wav
 wait 3000
 wavstop
 spin K3 -10
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 9
 spin K2 -80
@@ -199,10 +214,12 @@ expect fold 0
 
 # 4. independent oscillators: the modulator FREE at 329.63 Hz (n 64) heard on channel 2 (MIX: level 2 at 100 %);
 # channel 1 follows the notes (C4, then G4), channel 2 stays
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 0
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 8
 spin K3 88
@@ -288,7 +305,8 @@ spin K1 100
 spin K2 -100
 tap SEL
 wait 30
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 expect page 9
 spin K1 100
@@ -313,7 +331,10 @@ wait 30
 expect page 3
 spin K1 2
 spin K2 -8
-tap SEL
+press SEL
+release SEL
+spin SELECT -1
+wait 75
 wait 30
 expect page 8
 tap PLAY
@@ -323,85 +344,85 @@ expect period_ms 10
 expect drone 1
 wav osc_xfade_pulser_main.wav
 wait 100
-spin PRESET 1
+spin ALGO 1
 wait 23
-spin PRESET -1
+spin ALGO -1
 wait 17
-spin PRESET 1
+spin ALGO 1
 wait 31
-spin PRESET -1
+spin ALGO -1
 wait 13
-spin PRESET 1
+spin ALGO 1
 wait 29
-spin PRESET -1
+spin ALGO -1
 wait 19
-spin PRESET 1
+spin ALGO 1
 wait 37
-spin PRESET -1
+spin ALGO -1
 wait 11
-spin PRESET 1
+spin ALGO 1
 wait 23
-spin PRESET -1
+spin ALGO -1
 wait 17
-spin PRESET 1
+spin ALGO 1
 wait 31
-spin PRESET -1
+spin ALGO -1
 wait 13
-spin PRESET 1
+spin ALGO 1
 wait 29
-spin PRESET -1
+spin ALGO -1
 wait 19
-spin PRESET 1
+spin ALGO 1
 wait 37
-spin PRESET -1
+spin ALGO -1
 wait 11
-spin PRESET 1
+spin ALGO 1
 wait 23
-spin PRESET -1
+spin ALGO -1
 wait 17
-spin PRESET 1
+spin ALGO 1
 wait 31
-spin PRESET -1
+spin ALGO -1
 wait 13
-spin PRESET 1
+spin ALGO 1
 wait 29
-spin PRESET -1
+spin ALGO -1
 wait 19
-spin PRESET 1
+spin ALGO 1
 wait 37
-spin PRESET -1
+spin ALGO -1
 wait 11
-spin PRESET 1
+spin ALGO 1
 wait 23
-spin PRESET -1
+spin ALGO -1
 wait 17
-spin PRESET 1
+spin ALGO 1
 wait 31
-spin PRESET -1
+spin ALGO -1
 wait 13
-spin PRESET 1
+spin ALGO 1
 wait 29
-spin PRESET -1
+spin ALGO -1
 wait 19
-spin PRESET 1
+spin ALGO 1
 wait 37
-spin PRESET -1
+spin ALGO -1
 wait 11
-spin PRESET 1
+spin ALGO 1
 wait 23
-spin PRESET -1
+spin ALGO -1
 wait 17
-spin PRESET 1
+spin ALGO 1
 wait 31
-spin PRESET -1
+spin ALGO -1
 wait 13
-spin PRESET 1
+spin ALGO 1
 wait 29
-spin PRESET -1
+spin ALGO -1
 wait 19
-spin PRESET 1
+spin ALGO 1
 wait 37
-spin PRESET -1
+spin ALGO -1
 wait 11
 wait 150
 wavstop

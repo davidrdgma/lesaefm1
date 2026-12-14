@@ -3,8 +3,9 @@
 # (or its bypass); channel 2: the modulation oscillator's own signal through LPG 2. WAVs checked by tools/analyse_mix.py
 # and tools/analyse_lpg.py (tools/run_proto.sh). Drone on A3 = 220 Hz; the modulator at 1.5 x: channel 2 at 330 Hz.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 expect page 0
 expect mix1 100
 expect mix2 0
@@ -15,7 +16,9 @@ expect src2 0
 tap GLO
 wait 30
 expect page 2
-tap GLO
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 tap GLO
@@ -53,7 +56,9 @@ expect lpg 0
 shot mix_page.png
 
 # the modulator at 1.5 x the note; the drone
-tap GLO
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K1 2
@@ -116,7 +121,9 @@ spin K4 -1
 wait 30
 expect lpg2 2
 expect src2 0
-tap GLO
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K2 10
@@ -133,7 +140,9 @@ wav mix_ch2_ind.wav
 wait 600
 wavstop
 spin K4 -3
-tap ENV
+press SEL
+release SEL
+wait 76
 wait 30
 spin K2 -10
 spin K3 -50
@@ -190,7 +199,9 @@ expect drone 0
 
 # 8. demos: one phrase on channel 1, on channel 2, on both. Ratio 2 (channel 2 an octave up, a sine), PM 0.3,
 # fold 20 %; LPG 1 BOTH (attack 1 ms, decay 300 ms); LPG 2 BOTH on the same envelope
-tap GLO
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K1 1
@@ -279,7 +290,9 @@ wavstop
 
 # 9. clipping: MASTER full, both channels at 100 %, fold 100 %, PM 1, velocity 127, the drone: about -6 dBFS
 master 4096
-tap GLO
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K2 14

@@ -3,10 +3,12 @@
 # the destinations' lamps from the engine's snapshot (cap_on 64): pf_lampN, -8..+8 as drawn (8 = the destination's full
 # scale). pf_full: the field drawn whole; pf_lamps: a lamp's 11 x 11 box alone; pf_ago: ms since the field was drawn
 # whole. The drone holds the envelope at 1 (SUSTAINED): ENV is a steady 1. Screenshots: ui_pf_*.
-wait 600
+wait 596
 press HOME
 release HOME
-spin SELECT -1
+press EDIT
+release EDIT
+wait 1
 wait 100
 expect page 10
 expect module 7
@@ -85,13 +87,18 @@ shot ui_pf_multi.png
 
 # 4. the field still, the lamps moving: the modulator FREE (5.1 Hz) through slot 2 into PM. Only the PM lamp's box is
 #    drawn, the field never whole
-tap SEL
+press SEL
+release SEL
+spin SELECT 1
+wait 75
 wait 30
 expect page 8
 spin K2 1
-wait 30
+wait 26
+press EDIT
+release EDIT
 expect mod_mode 1
-spin SELECT -1
+wait 1
 wait 300
 expect page 10
 expect pat_sel 4

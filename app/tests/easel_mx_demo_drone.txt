@@ -6,15 +6,17 @@
 # MODFREQ +20 % (a second cord on MODFREQ: they add), ENV -> PM +50 % (the PM grows with the attack). See
 # easel_matrix.txt.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 tap OCT-
 wait 30
 expect octave -1
 spin K3 10
 wait 30
 expect fold 10
-tap SEL
+spin SELECT 1
+wait 79
 wait 30
 spin K2 1
 spin K3 41
@@ -48,12 +50,14 @@ tap FX
 wait 30
 spin K1 25
 spin K2 2
-wait 30
+wait 26
 expect rvb_amt 25
 expect rvb_decay_ms 4000
 press HOME
 release HOME
-spin SELECT -1
+press EDIT
+release EDIT
+wait 1
 wait 30
 expect page 10
 spin K2 4

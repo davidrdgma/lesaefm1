@@ -1,8 +1,9 @@
 # EASEL prototype: spring reverb demonstrations: a pluck with springs, an FM bell, a dark drone. (The generative
 # piece: easel_rvb_gen.txt.) Pages: FX reverb, ENV envelope / LPG 1, K1..K4 of OSC at boot.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 
 # 1. pluck with springs: fold 35 %, PM 0.15; LPG 1 BOTH, attack 1 ms, decay 30 ms; reverb 45 %, 3 s, damping 35 %,
 # character 70 %. A phrase, then the springs alone.
@@ -57,7 +58,9 @@ wait 3500
 wavstop
 
 # 2. FM bell with reverb: ratio 3.5, PM 0.6, no fold; LPG 1 BOTH, decay 2 s; reverb 40 %, 5 s, damping 30 %, character 40 %
-tap FX
+press SEL
+release SEL
+wait 76
 wait 30
 expect page 0
 spin K1 6
@@ -99,9 +102,11 @@ wavstop
 # 3. a dark drone: A2 (octave -1), triangle, ratio 0.5, PM 0.45, fold 15 %; LPG 1 LPF, attack 1.5 s, decay 3 s;
 # reverb 70 %, 8 s, damping 85 %, character 60 %. PLAY for 6 s, then the drone lets go into the springs.
 tap OCT-
-wait 30
-spin PRESET 1
-tap FX
+wait 26
+press SEL
+release SEL
+spin ALGO 1
+wait 80
 wait 30
 expect page 0
 spin K1 -8

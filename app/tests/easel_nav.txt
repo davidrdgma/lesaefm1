@@ -1,0 +1,355 @@
+# EASEL UX phase 1: the panel. A button a module (HOME PERFORMANCE, SEL oscillators, ENV envelope, LFO pulser / random,
+# EDIT matrix, GLO mixer and global, ARP arpeggiator, SEQ sequencer, FX reverb), opened at its last page, lit while
+# shown; SELECT the module's pages; ALGO its second control (OSC the wave, ENV the mode, EDIT the slot); PRESET the
+# presets from anywhere (INIT, factory, user; empty and damaged slots left out); SAVE short, SAVE held: SAVE AS. The
+# settings' own identity (EAS1): another firmware's record (TPL1) not read. led_NAME / led_mask: the buttons lit.
+# store_writes: the flash's writes. Screenshots: ui_nav_*.png.
+
+# 1. a first start over another firmware's settings (the template's record, TPL1: octave -2, triangle) and no EASEL
+#    state: not read: INIT, octave 0, sine, not EDITED
+set_foreign -2 1
+reboot
+wait 600
+expect settings_legacy 1
+expect octave 0
+expect wave 0
+expect pr_kind 0
+expect pr_mod 0
+expect page 13
+expect led_HOME 1
+expect led_SAVE 0
+expect store_writes 1
+shot ui_nav_boot.png
+leds
+
+# 2. each module's button: its module, its button lit (and only the module's: HOME out); again: the same page (LFO
+#    and SEQ: their own action), never OSC
+tap SEL
+wait 30
+expect page 0
+expect module 0
+expect led_SEL 1
+expect led_HOME 0
+expect led_mask 2
+shot ui_nav_osc.png
+tap SEL
+wait 30
+expect page 0
+tap ENV
+wait 30
+expect page 1
+expect led_ENV 1
+expect led_SEL 0
+shot ui_nav_env.png
+tap ENV
+wait 30
+expect page 1
+tap FX
+wait 30
+expect page 7
+expect led_FX 1
+tap FX
+wait 30
+expect page 7
+tap EDIT
+wait 30
+expect page 10
+expect module 7
+expect led_EDIT 1
+shot ui_nav_patch.png
+tap GLO
+wait 30
+expect page 2
+expect module 2
+expect led_GLO 1
+tap ARP
+wait 30
+expect page 12
+expect module 6
+expect led_ARP 1
+tap LFO
+wait 30
+expect page 3
+expect led_LFO 1
+shot ui_nav_pulser.png
+tap SEQ
+wait 30
+expect page 5
+expect led_SEQ 1
+shot ui_nav_seq.png
+tap HOME
+wait 30
+expect page 13
+expect led_HOME 1
+
+# 3. SELECT: the module's pages, round; the button comes back to the page left
+tap SEL
+spin SELECT 2
+wait 30
+expect page 9
+tap ENV
+tap SEL
+wait 30
+expect page 9
+spin SELECT 1
+wait 30
+expect page 0
+tap GLO
+spin SELECT 1
+wait 30
+expect page 11
+expect module 2
+spin SELECT 1
+wait 30
+expect page 18
+spin SELECT 1
+wait 30
+expect page 2
+tap LFO
+spin SELECT 1
+wait 30
+expect page 4
+tap SEQ
+spin SELECT 1
+wait 30
+expect page 6
+tap HOME
+spin SELECT 1
+wait 30
+expect page 14
+spin SELECT 1
+wait 30
+expect page 16
+spin SELECT 1
+wait 30
+expect page 17
+spin SELECT 1
+wait 30
+expect page 13
+spin SELECT -1
+wait 30
+expect page 17
+tap HOME
+wait 30
+expect page 13
+tap FX
+spin SELECT 1
+wait 30
+expect page 7
+
+# 4. ALGO: the oscillators' wave (round), the envelope's mode, the matrix's slot; elsewhere nothing
+tap SEL
+spin ALGO 1
+wait 30
+expect wave 1
+spin ALGO -2
+wait 30
+expect wave 3
+spin ALGO 1
+wait 30
+expect wave 0
+tap ENV
+spin ALGO 1
+wait 30
+expect env_mode 1
+spin ALGO -1
+tap EDIT
+spin ALGO 3
+wait 30
+expect pat_sel 4
+spin ALGO -3
+tap FX
+spin ALGO 2
+wait 30
+expect page 7
+expect wave 0
+expect env_mode 0
+
+# 5. the sequencer's step on SEQ again, its reset on HOME held + SEQ; the pulser's trigger on LFO again (each button
+#    back at the page it was left on, 3.: STAGES, UNCERTAINTY; SELECT to STEPS, PULSER)
+tap SEQ
+wait 30
+expect page 6
+spin SELECT 1
+spin K1 1
+wait 30
+expect seq_adv 1
+tap SEQ
+tap SEQ
+wait 30
+expect seq_steps 2
+expect seq_stage 2
+press HOME
+tap SEQ
+release HOME
+wait 30
+expect seq_stage 1
+expect seq_steps 2
+tap SEQ
+spin K1 -1
+tap LFO
+wait 30
+expect page 4
+spin SELECT 1
+spin K1 1
+wait 30
+expect pulser 1
+tap LFO
+wait 300
+expect pulses 1
+spin K1 -1
+
+# 6. PRESET from any page (here the envelope's): the presets there, round: INIT, F1..F8; the page stays
+tap ENV
+wait 30
+spin PRESET 1
+wait 300
+expect page 1
+expect pr_kind 1
+expect pr_num 1
+expect led_ENV 1
+shot ui_nav_preset.png
+spin PRESET 7
+wait 300
+expect pr_num 8
+spin PRESET 1
+wait 300
+expect pr_kind 0
+spin PRESET -1
+wait 300
+expect pr_kind 1
+expect pr_num 8
+expect store_writes 1
+
+# 7. an edit: SAVE lit (the module's light kept); the first PRESET turn only warns; left still, the next loads
+#    (the protection itself, every way round: easel_preset_ui.txt)
+spin K3 2
+wait 30
+expect pr_mod 1
+expect led_SAVE 1
+expect led_ENV 1
+spin PRESET 1
+wait 500
+expect pr_kind 1
+expect pr_num 8
+expect pr_mod 1
+expect pg_state 2
+spin PRESET 1
+wait 300
+expect pr_kind 0
+expect pr_mod 0
+expect dirty 1
+expect led_SAVE 1
+#    (SAVE still lit: the settings' wave, changed by ALGO in 4., not saved yet: SAVE lights for either)
+
+# 8. SAVE held: SAVE AS (nothing written); SAVE there: the preset written in U5; PRESET's round now has it (U1..U4,
+#    empty, left out: INIT, F1..F8, U5)
+spin K3 2
+press SAVE
+wait 700
+expect page 15
+expect store_writes 1
+release SAVE
+wait 100
+expect page 15
+shot ui_nav_saveas.png
+spin K1 4
+wait 30
+expect pr_to 5
+tap SAVE
+wait 100
+expect pr_kind 2
+expect pr_num 5
+expect pr_rc 0
+tap HOME
+spin PRESET 1
+wait 300
+expect pr_kind 0
+spin PRESET -1
+wait 300
+expect pr_kind 2
+expect pr_num 5
+expect page 13
+#    a damaged user slot is left out too (U5 damaged: from INIT, -1 goes to F8)
+pr_damage_rec 5 100
+pr_rescan
+spin PRESET 1
+wait 300
+expect pr_kind 0
+spin PRESET -1
+wait 300
+expect pr_kind 1
+expect pr_num 8
+
+# 9. the lights: the drone (PLAY, green) and SAVE are their own, over the module's
+tap PLAY
+wait 30
+expect led_PLAY 1
+expect led_HOME 1
+tap PLAY
+wait 30
+expect led_PLAY 0
+
+# 10. the former provisional pages, as the panel's: KEYBOARD (GLO, page 2) and ARP / CLOCK (ARP) with the arpeggio
+#     running on three held keys and the MIDI clock
+tap GLO
+spin SELECT 1
+wait 100
+expect page 11
+key 7 down 90 40
+wait 200
+shot ui_nav_keyboard.png
+key 7 up
+tap ARP
+spin K1 1
+wait 30
+expect arp 1
+midi FA 00 00
+clock 24 20
+key 7 down 100
+key 11 down 100
+key 14 down 100
+wait 400
+expect clk_run 1
+shot ui_nav_arp.png
+key 7 up
+key 11 up
+key 14 up
+spin K1 -1
+midi FC 00 00
+tap GLO
+spin SELECT 1
+wait 100
+expect page 18
+shot ui_nav_settings.png
+
+# 11. EASEL's own settings record from before (TPL1, with an EASEL state in the flash): kept (octave -1); a SAVE writes
+#     it as EAS1. With no EASEL state, the same record is another firmware's: not read
+tap HOME
+wait 30
+tap SAVE
+wait 100
+set_foreign -1 0
+reboot
+wait 600
+expect settings_legacy 1
+expect set_magic_easel 1
+expect octave -1
+tap OCT+
+wait 30
+tap SAVE
+wait 100
+reboot
+wait 600
+expect settings_legacy 0
+expect octave 0
+pstate_erase
+set_foreign -2 2
+reboot
+wait 600
+expect settings_legacy 1
+expect octave 0
+expect wave 0
+expect pr_mod 0
+expect kdrop 0
+expect ev_dropped 0

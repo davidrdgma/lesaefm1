@@ -3,8 +3,9 @@
 # a TRANSIENT envelope (1 ms, 200 ms) through LPG 1 (BOTH); ratio 1.5, PM 0.25, reverb 20 %. Ten seconds; at 5 s the
 # depth goes to 12 st: the same stages, wider intervals (0, 2.04, 4.92, 8.16, 12 st), still off the semitones.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 spin K1 2
 spin K2 5
 wait 30
@@ -24,21 +25,25 @@ wait 30
 spin K2 1
 wait 30
 expect period_ms 300
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
-spin ALGO 1
+spin SELECT 1
 spin K4 3
-spin ALGO 1
+spin SELECT 1
 wait 30
 expect env_trig 3
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 wait 30
 spin K1 2
 spin K3 7
 wait 30
 expect seq_adv 2
 expect seq_pitch 7
-tap EDIT
+spin SELECT 1
+wait 79
 wait 30
 spin K1 1
 spin K2 -8
@@ -53,10 +58,13 @@ expect seq_val4 68
 tap FX
 wait 30
 spin K1 20
-wait 30
+wait 25
 press HOME
 release HOME
-spin SELECT -2
+press GLO
+release GLO
+spin SELECT 1
+wait 1
 wait 30
 expect page 11
 spin K4 1
@@ -64,13 +72,19 @@ wait 30
 expect seq_cont 1
 tap PLAY
 wait 30
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 wait 30
 expect page 3
 wav demo_pf_seqcont.wav
 spin K1 2
 wait 5000
-tap EDIT
+press SEQ
+release SEQ
+spin SELECT 1
+wait 75
 wait 30
 expect page 5
 spin K3 5

@@ -36,7 +36,12 @@ static int32_t rvb_ms(void) { return RVB_MS[clamp(rvb_dec_i, 0, RVB_N - 1)]; }
 #include "easel_notes.h"               /* held-note stack, last-note priority */
 #include "easel_pitch.h"               /* MIDI note -> Hz, A4 = 440 */
 
-#define SET_MAGIC 0x54504C31u            /* "TPL1": the settings record; another magic loads defaults */
+/* The settings record (OBJ_SETTINGS, at 0xFC000): EASEL's own magic. The fm1-base template's ("TPL1", the same object,
+ * place and layout) is what any firmware made from it leaves there, an octave or a wave of its own: read only when an
+ * EASEL state is in the flash too (OBJ_PSTATE: EASEL's SAVE wrote both, before the magic changed), else the defaults.
+ * Nothing written or erased for it: the next SAVE writes EASEL's */
+#define SET_MAGIC 0x31534145u            /* "EAS1" */
+#define SET_MAGIC_TPL 0x54504C31u        /* "TPL1": the template's (and EASEL's before) */
 typedef struct {
     uint32_t magic;
     int8_t octave;                       /* -2 .. +2 */
@@ -45,6 +50,7 @@ typedef struct {
     uint8_t va;                          /* VOLTAGE ART: VA_SCOPE (0, also what older records hold here) .. VA_OFF */
 } settings_t;
 static settings_t set;
+static uint8_t settings_legacy;          /* the record found was the template's magic (TPL1) */
 enum { VA_SCOPE, VA_XY, VA_RANDOM, VA_ART, VA_OFF, VA_MODES };   /* VOLTAGE ART's visualisers, then off */
 static uint8_t set_dirty;                /* changed since the last save: SAVE is lit */
 
@@ -1113,11 +1119,21 @@ static void settings_defaults(void)
     set.va = VA_SCOPE;
 }
 
+static int settings_easel_state(void)    /* an EASEL state (OBJ_PSTATE: "EPST") in the flash */
+{
+    uint8_t h[4];
+    return plat_store_head(OBJ_PSTATE, h, 4) == 4 && h[0] == 'E' && h[1] == 'P' && h[2] == 'S' && h[3] == 'T';
+}
+
 static void settings_load(void)          /* the saved settings, or the defaults when there are none or they are wrong */
 {
-    if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || set.magic != SET_MAGIC
-        || set.octave < -2 || set.octave > 2 || set.wave >= WAVES || set.ble_off > 1u)
-        settings_defaults();
+    int n = plat_store_load(OBJ_SETTINGS, &set, sizeof set);
+    settings_legacy = n == (int)sizeof set && set.magic == SET_MAGIC_TPL;
+    if (settings_legacy && settings_easel_state())
+        set.magic = SET_MAGIC;               /* EASEL's own, from before (kept as it was; written as EAS1 at a SAVE) */
+    if (n != (int)sizeof set || set.magic != SET_MAGIC || set.octave < -2 || set.octave > 2 || set.wave >= WAVES ||
+        set.ble_off > 1u)
+        settings_defaults();                 /* (another firmware's, damaged, or none: EASEL's defaults) */
     if (set.va >= VA_MODES)                  /* (only this byte, if it alone is wrong: the rest kept) */
         set.va = VA_SCOPE;
 }
@@ -1619,6 +1635,10 @@ static struct {
     int32_t turns[NE];                   /* detents since boot, per encoder */
     uint32_t turned_at[NE];              /* when each was last turned: it shows lit for a moment */
     uint8_t redraw;
+    uint8_t save_down, save_long;        /* SAVE held; its hold went to SAVE AS */
+    uint32_t save_t;                     /* when it went down */
+    uint32_t led_mask;                   /* the buttons lit, as last handed to plat_leds */
+    uint32_t enc_acts[NE];               /* the hands' events on each encoder (acts: all of them) */
     uint32_t act_at, acts;               /* the player's hands: the last key, pressure, button or encoder, and how many
                                           * (MIDI in is not the hands: VOLTAGE ART waits for these) */
 } ui;
@@ -1647,12 +1667,10 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
     *b = 0;
 }
 
-/* K1..K4, the provisional controls, on three pages: OSC (the modulation), ENV (envelope and LPG 1: the ENV button
- * toggles it) and MIX (the two channels: the GLO button toggles it). Their names and values as shown and spoken */
+/* The pages: K1..K4's names and values as shown and spoken, page by page */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
        PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_EXPER, PAGE_SETUP,
-       PAGES };   /* RVB: FX; MODOSC, MODDST: SEL; PATCH: the SELECT
-                                                       * encoder; PERF, CLOCK: ALGO; HOME: the HOME button, and at boot */
+       PAGES };   /* (the numbers kept: the tests and the speech name them) */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSER", "UNCERTAINTY", "SEQ", "STAGES", "REVERB", "MODOSC",
                                              "MODDST", "PATCH", "PERF", "CLOCK", "HOME", "PRESETS", "SAVE AS", "MACROS",
                                              "EXPERIMENT", "SETUP"};
@@ -1666,7 +1684,7 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"MOD WAVE", "MODE", "FREQ", "FINE"},
                                                {"PITCH", "TIMBRE MOD", "PW", "WAVE"},
                                                {"SOURCE", "DEST", "DEPTH", "STATE"},
-                                               {"PORTA", "GLIDE", "PRESSURE", "SEQ PITCH"},
+                                               {"PORTA", "GLIDE", "PRESSURE", "SEQ"},   /* (SEQ: its pitch QUANT / CONT) */
                                                {"ARP", "SYNC", "DIV", "CLOCK"},
                                                {"TIMBRE", "MOTION", "RANDOM", "SPACE"},
                                                {"BANK", "NUMBER", "REVERT", "STATE"},
@@ -1676,25 +1694,36 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"VOLT ART", "PREVIEW", "AFTER", "SETTING"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
-/* The pages in modules. SELECT picks the module (round, at its first page), ALGO the page within it (round), or the
- * module's mode where it has one page: ENV the envelope's mode, PATCH the slot. HOME (the button; the screen at boot):
- * the performance screen, outside the round: SELECT from it goes on as from just before the first module (+1 the
- * complex oscillator, -1 the patch). The panel's buttons go straight to theirs (as before: ENV, GLO, LFO, SEL, FX,
- * EDIT; again, the next page, then back to OSC). */
+/* THE PANEL (phase 1 of the UX redesign): a button a module, the module's pages on SELECT, its second control on
+ * ALGO, presets on PRESET from anywhere.
+ *   HOME  PERFORMANCE (the four macros), always; SELECT: PRESETS (the list, REVERT), MACROS (their targets),
+ *         EXPERIMENT. SAVE AS (outside the round): SAVE held, or SAVE on a protected preset edited
+ *   SEL   the oscillators: MAIN, MOD OSC, MOD DEST; ALGO the main wave (round)
+ *   ENV   the envelope; ALGO its mode (SUSTAINED / TRANSIENT)
+ *   LFO   the pulser, UNCERTAINTY; LFO again: the pulser's manual trigger
+ *   EDIT  the modulation matrix; ALGO the slot
+ *   GLO   the mixer (DUAL LPG), KEYBOARD (portamento, glide, pressure, the sequencer's pitch), SETTINGS (VOLTAGE ART)
+ *   ARP   the arpeggiator and the clock
+ *   SEQ   the five-stage sequencer: STEPS, STAGES; SEQ again: a manual step; HOME held + SEQ: back to stage 1
+ *   FX    the spring reverb
+ * A module's button opens it at the page it was last on (HOME: PERFORMANCE), never anywhere else; its button stays lit
+ * while it is shown. ALGO where the module has no second control: says so. The module numbers are the ones before
+ * (M_MIX is now the mixer and the global pages, M_PERF the arpeggiator). */
 enum { M_OSC, M_ENV, M_MIX, M_PULSE, M_SEQ, M_RVB, M_PERF, M_PATCH, M_HOME, MODULES };
-#define MODULE_ROUND M_HOME                  /* the modules SELECT goes round: all but HOME */
-static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", "DUAL LPG", "PULSER / RANDOM",
-                                                 "SEQUENCER", "SPRING REVERB", "PERFORMANCE", "MODULATION PATCH", "HOME"};
-static const uint8_t MODULE_PAGES[MODULES][6] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV}, {PAGE_MIX},
-                                                 {PAGE_PULSE, PAGE_ROUTE}, {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB},
-                                                 {PAGE_PERF, PAGE_CLOCK}, {PAGE_PATCH},
-                                                 {PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_SETUP,
-                                                  PAGE_EXPER}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 1, 2, 2, 1, 2, 1, 6};
+static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", "MIX / GLOBAL", "PULSER / RANDOM",
+                                                 "SEQUENCER", "SPRING REVERB", "ARPEGGIATOR", "MODULATION PATCH", "HOME"};
+static const uint8_t MODULE_PAGES[MODULES][5] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV},
+                                                 {PAGE_MIX, PAGE_PERF, PAGE_SETUP}, {PAGE_PULSE, PAGE_ROUTE},
+                                                 {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB}, {PAGE_CLOCK}, {PAGE_PATCH},
+                                                 {PAGE_HOME, PAGE_PRESET, PAGE_MACRO, PAGE_EXPER, PAGE_STORE}};
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 2, 1, 1, 1, 5};
+static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 2, 1, 1, 1, 4};   /* the pages SELECT goes round (not SAVE AS) */
+static const uint8_t MODULE_BUTTON[MODULES] = {B_SEL, B_ENV, B_GLO, B_LFO, B_SEQ, B_FX, B_ARP, B_EDIT, B_HOME};
+static uint8_t mod_last[MODULES] = {PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_SEQ, PAGE_RVB, PAGE_CLOCK, PAGE_PATCH,
+                                    PAGE_HOME};   /* the page each module was last on */
 static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "UNCERTAINTY", "STEPS", "STAGES",
-                                            "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "PLAY", "CLOCK", "PERFORMANCE",
-                                            "PRESETS", "SAVE AS", "MACROS", "EXPERIMENT",
-                                            "SETUP"};
+                                            "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "KEYBOARD", "ARP / CLOCK",
+                                            "PERFORMANCE", "PRESETS", "SAVE AS", "MACROS", "EXPERIMENT", "SETTINGS"};
 static uint32_t module_of(uint32_t pg)
 {
     uint32_t m, i;
@@ -1775,7 +1804,68 @@ static void time_text(int32_t ms, char *b)   /* 5MS, 150MS, 1.5S, 10S */
 static void fixed_text(int32_t v, int32_t w, char *b);
 static void text_set(char *d, const char *s);
 static int32_t pp_kind, pp_num;               /* PRESETS: the slot browsed */
-static uint32_t pp_guard;                     /* until then a turn loads over edits */
+/* EDITS NOT SAVED: a preset's load (PRESET from anywhere, PRESETS' K1 / K2) asks for a deliberate second gesture.
+ * The first turn only shows the warning (ARMED), and every turn while the encoder keeps moving is taken by it (a fast
+ * spin is one gesture, not a confirmation, whatever its detents or direction). Left still PG_STILL_MS, the warning is
+ * READY: the next turn, either way, discards the edits and loads. Any other control cancels it (and does what it does);
+ * PG_WAIT_MS after the last movement it goes by itself. Nothing loaded, nothing lost, in either case */
+static void scr_again(void);                  /* (the screen: every region again at the next frame) */
+#define PG_STILL_MS 400u
+#define PG_WAIT_MS 3000u
+enum { PG_IDLE, PG_ARMED, PG_READY };
+static uint8_t pg_state;
+static uint32_t pg_last, pg_mark, pg_src;     /* the last movement; the other controls' events then; its encoders */
+
+static uint32_t acts_other(uint32_t src)      /* the hands' events on everything but the encoders in src (bits EN_*) */
+{
+    uint32_t k, n = ui.acts;
+    for (k = 0; k < NE; k++)
+        if (src >> k & 1u)
+            n -= ui.enc_acts[k];
+    return n;
+}
+
+static int pr_guard(uint32_t src)             /* a load asked for by src's encoders: 1 go on, 0 taken by the warning */
+{
+    uint32_t now = plat_ms();
+    if (!pr_mod) {
+        pg_state = PG_IDLE;
+        return 1;
+    }
+    if (pg_state == PG_READY && pg_src == src) {
+        pg_state = PG_IDLE;
+        return 1;
+    }
+    if (pg_state == PG_IDLE || pg_src != src)
+        app_say("UNSAVED EDITS", "PAUSE, TURN AGAIN");
+    pg_state = PG_ARMED;
+    pg_src = src;
+    pg_last = now;
+    pg_mark = acts_other(src);
+    return 0;
+}
+
+static void pr_guard_frame(uint32_t now)      /* each frame: READY after the stillness; cancelled; gone */
+{
+    if (pg_state == PG_IDLE)
+        return;
+    if (acts_other(pg_src) != pg_mark || !pr_mod) {   /* another control (it has acted already), or nothing to keep */
+        pg_state = PG_IDLE;
+        scr_again();
+    } else if (now - pg_last >= PG_WAIT_MS) {
+        pg_state = PG_IDLE;
+        scr_again();
+    } else if (pg_state == PG_ARMED && now - pg_last >= PG_STILL_MS)
+        pg_state = PG_READY;
+}
+
+/* PRESET's overlay: a preset loaded by PRESET, shown big over the page (its name, bank, number, its place in the
+ * round) for PO_MS after the last load; PRESET turned again: the next, the overlay kept. Any other control closes it
+ * and does what it does on the page (the page never left: `page` is not changed). Nothing drawn in the audio
+ * interrupt; nothing written to the flash */
+#define PO_MS 1500u
+static uint8_t po_on;
+static uint32_t po_until, po_mark;
 static int32_t ps_to, ps_cur;                 /* SAVE AS: the slot written, the name's letter edited */
 static char ps_name[EASEL_PR_NAME];
 static uint32_t ps_confirm;                   /* until then a second write overwrites */
@@ -1824,11 +1914,9 @@ static void pp_browse(int32_t dk, int32_t dn)   /* PRESETS: K1 / K2 turned */
 {
     int32_t k = pp_kind, n = pp_num;
     uint32_t now = plat_ms();
-    if (pr_mod && (int32_t)(pp_guard - now) <= 0) {   /* edits not saved: this turn only warns */
-        pp_guard = now + 2500u;
-        app_say("EDITED", "TURN AGAIN");
+    (void)now;
+    if (!pr_guard(1u << EN_K1 | 1u << EN_K2))   /* edits not saved: the warning (pr_guard) */
         return;
-    }
     if (dk) {
         k = clamp(k + dk, 0, PK_KINDS - 1);   /* (another bank: the same number, if it has one) */
     }
@@ -1840,7 +1928,6 @@ static void pp_browse(int32_t dk, int32_t dn)   /* PRESETS: K1 / K2 turned */
         return;
     }
     pr_load(k, n);
-    pp_guard = now;                           /* (loaded: not edited, nothing to warn of) */
     app_say("LOADED", pr_name);
 }
 
@@ -2327,7 +2414,8 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         }
         return;
     }
-    if (module_of(page) == M_HOME) {         /* PERFORMANCE, PRESETS, SAVE AS, MACROS */
+    if (module_of(page) == M_HOME || page == PAGE_SETUP) {   /* PERFORMANCE, PRESETS, SAVE AS, MACROS, EXPERIMENT,
+                                                               * SETTINGS */
         home_text(k - (uint32_t)EN_K1, b);
         return;
     }
@@ -2533,7 +2621,7 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
 static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e detents */
 {
     char t[12];
-    if (module_of(page) == M_HOME) {         /* (its own messages) */
+    if (module_of(page) == M_HOME || page == PAGE_SETUP) {   /* (their own messages) */
         home_turn(k - (uint32_t)EN_K1, e);
         return;
     } else if (page == PAGE_PERF) {
@@ -2791,11 +2879,112 @@ static void ble_device_button(void)
     app_say(ev == BTDEV_CONNECTING ? btdev_word(ev) : "BLE", ev == BTDEV_CONNECTING ? btdev_name() : btdev_word(ev));
 }
 
+#define SAVE_HOLD_MS 600u                    /* SAVE held this long: SAVE AS */
+
+/* PRESET, from any page: the presets that are there, round: INIT, the factory ones, the user ones (empty or damaged
+ * slots left out), each loaded as it comes (the knobs' paths, the glide: pr_load). Edits not saved: the first turn
+ * only says so (EDITED, TURN AGAIN), a turn within 2.5 s goes on (as PRESETS' K1 / K2). Nothing written to the flash
+ * (the preset in use is kept at SAVE: pr_state_save) */
+static int32_t pr_list(int32_t want, int32_t *kind, int32_t *num)   /* entry want's kind and number; the count */
+{
+    int32_t i, n = 0;
+    if (want == n)
+        *kind = PK_INIT, *num = 0;
+    n++;
+    for (i = 0; i < FACT_N; i++)
+        if (pp_state(PK_FACT, i) == PS_OK) {
+            if (want == n)
+                *kind = PK_FACT, *num = i;
+            n++;
+        }
+    for (i = 0; i < USER_N; i++)
+        if (pp_state(PK_USER, i) == PS_OK) {
+            if (want == n)
+                *kind = PK_USER, *num = i;
+            n++;
+        }
+    return n;
+}
+
+static int32_t pr_list_pos(void)              /* the preset in use in that list (not in it: the one before it) */
+{
+    int32_t i, k, nm, n = pr_list(-1, &k, &nm), best = 0;
+    for (i = 0; i < n; i++) {
+        pr_list(i, &k, &nm);
+        if (k == pr_kind && nm == pr_num)
+            return i;
+        if (k < pr_kind || (k == pr_kind && nm < pr_num))
+            best = i;
+    }
+    return best;
+}
+
+static void pr_preset_turn(int32_t e)
+{
+    uint32_t now = plat_ms();
+    int32_t k = PK_INIT, nm = 0, n, i;
+    char t[24], d[12];
+    if (!pr_guard(1u << EN_PRESET))          /* edits not saved: the warning (pr_guard) */
+        return;
+    n = pr_list(-1, &k, &nm);
+    i = ((pr_list_pos() + e) % n + n) % n;
+    pr_list(i, &k, &nm);
+    if (!pr_load(k, nm)) {
+        app_say("PRESET", "NOT LOADED");
+        return;
+    }
+    pp_kind = k;
+    pp_num = nm;
+    if (!po_on)
+        scr_again();                          /* (the overlay over the page: drawn whole) */
+    po_on = 1;                                /* the overlay, for PO_MS from now */
+    po_until = now + PO_MS;
+    po_mark = acts_other(1u << EN_PRESET);
+    text_set(t, k == PK_INIT ? "INIT" : k == PK_FACT ? "F" : "U");   /* (short: the header keeps it with the name) */
+    if (k != PK_INIT) {
+        int_text(nm + 1, d);
+        text_cat(t, d);
+    }
+    app_say(t, k == PK_INIT ? "" : pr_name);
+}
+static int32_t module_btn(uint32_t b)        /* the module button b opens, -1: not a module's */
+{
+    int32_t m;
+    for (m = 0; m < MODULES; m++)
+        if (MODULE_BUTTON[m] == b)
+            return m;
+    return -1;
+}
+
+static void algo_turn(int32_t e)              /* ALGO: the module's second control (shown in the footer) */
+{
+    uint32_t m = module_of(page);
+    if (m == M_OSC) {                         /* the main wave, round (as PRESET turned it before) */
+        set.wave = (uint8_t)(((int32_t)set.wave + e % (int32_t)WAVES + (int32_t)WAVES) % (int32_t)WAVES);
+        set_dirty = 1;
+        app_say("WAVE", WAVE_NAME[set.wave]);
+    } else if (m == M_ENV) {                  /* the envelope's mode */
+        env_mode_i = clamp(env_mode_i + e, 0, EASEL_ENV_MODES - 1);
+        app_say("ENV MODE", ENV_MODE_NAME[env_mode_i]);
+    } else if (m == M_PATCH) {                /* the slot */
+        char s[24], n[12];
+        pat_sel = clamp(pat_sel + e, 0, (int32_t)EASEL_MX_SLOTS - 1);
+        s[0] = 0;
+        text_cat(s, "SLOT ");
+        int_text(pat_sel + 1, n);
+        text_cat(s, n);
+        text_cat(s, " ");
+        text_cat(s, PAT_STATE_NAME[pat_state[pat_sel]]);
+        app_say("PATCH", s);
+    } else
+        app_say(MODULE_NAME[m], "NO ALGO HERE");
+}
+
 static void input(void)
 {
     uint32_t keys, btn = plat_buttons(), k;
     int32_t e;
-    int act = 0;                             /* the hands did something this pass */
+    int act = 0, act_press = 0;              /* the hands did something this pass; a key's pressure moved */
     touch_poll();                            /* the sensed keys' presses, velocities and pressure */
     keys = touch_keys();
     for (k = 0; k < NKEYS; k++) {            /* key 0 is F3 (MIDI 53) */
@@ -2816,7 +3005,7 @@ static void input(void)
         } else if ((keys & bit) && touch_pressure(k) != ui.prs[k]) {   /* pressure: poly aftertouch */
             ui.prs[k] = touch_pressure(k);
             ui.redraw = 1;
-            act = 1;
+            act = act_press = 1;
             plat_midi_send(0x0Au | 0xA0u << 8 | (uint32_t)key_note[k] << 16 | (uint32_t)ui.prs[k] << 24, TO_USB | TO_BLE);
         }
     }
@@ -2837,51 +3026,56 @@ static void input(void)
             octave_step(1);
         else if (k == B_REC && FM1B_BLE)
             ui.rec_t = plat_ms();                /* a press: on release (a hold switches Bluetooth) */
-        else if (k == B_ENV || k == B_GLO) {     /* K1..K4: ENV toggles the ENV page, GLO the MIX page (else OSC) */
-            uint8_t want = k == B_ENV ? PAGE_ENV : PAGE_MIX;
-            page = page == want ? PAGE_OSC : want;
-            app_say("PAGE", PAGE_NAME[page]);
-        } else if (k == B_LFO) {                 /* PULSE, then ROUTE, then back to OSC */
-            page = page == PAGE_PULSE ? PAGE_ROUTE : (page == PAGE_ROUTE ? PAGE_OSC : PAGE_PULSE);
-            app_say("PAGE", PAGE_NAME[page]);
-        } else if (k == B_SEL) {                 /* MODOSC, then MODDST, then back to OSC */
-            page = page == PAGE_MODOSC ? PAGE_MODDST : (page == PAGE_MODDST ? PAGE_OSC : PAGE_MODOSC);
-            app_say("PAGE", PAGE_NAME[page]);
-        } else if (k == B_FX) {                  /* K1..K4: the REVERB page (FX again: OSC) */
-            page = page == PAGE_RVB ? PAGE_OSC : PAGE_RVB;
-            app_say("PAGE", PAGE_NAME[page]);
-        } else if (k == B_EDIT) {                /* SEQ, then STAGES, then back to OSC */
-            page = page == PAGE_SEQ ? PAGE_STAGES : (page == PAGE_STAGES ? PAGE_OSC : PAGE_SEQ);
-            app_say("PAGE", PAGE_NAME[page]);
-        } else if (k == B_SEQ) {                 /* the sequencer's manual advance; with HOME held, back to stage 1 */
-            if (btn >> B_HOME & 1u) {
-                seq_reset_req = 1;
-                app_say("SEQ", "RESET");
-            } else {
+        else if (k == B_SEQ && (btn >> B_HOME & 1u)) {   /* HOME held + SEQ: the sequencer back to stage 1 */
+            seq_reset_req = 1;
+            app_say("SEQ", "RESET");
+        } else if (module_btn(k) >= 0) {        /* a module's button: the module (at its last page), or, already
+                                                  * there, its own action (LFO, SEQ) */
+            uint32_t m = (uint32_t)module_btn(k);
+            if (module_of(page) != m) {
+                page = m == M_HOME ? PAGE_HOME : mod_last[m];
+                app_say(MODULE_NAME[m], TAB_NAME[page]);
+            } else if (k == B_LFO) {             /* the pulser's manual trigger (TRIG: one cycle; CYCLE: restart) */
+                pulse_manual_req = 1;
+                app_say("PULSER", pulse_mode_i == EASEL_PULSER_OFF ? "OFF" : "TRIGGER");
+            } else if (k == B_SEQ) {             /* the sequencer's manual advance */
                 seq_step_req = 1;
                 app_say("SEQ", seq_adv_i == ADV_OFF ? "OFF" : "STEP");
-            }
-        } else if (k == B_HOME) {                /* the main screen: the performance screen, from anywhere. (On its press,
-                                                  * as before: SEQ pressed while HOME is held still resets the sequencer,
-                                                  * whatever the page; HOME then shows the main screen, as it did) */
-            page = PAGE_HOME;
-            app_say("HOME", "PERFORMANCE");
-        } else if (k == B_ARP) {                 /* the pulser's manual trigger (TRIG: one cycle; CYCLE: restart) */
-            pulse_manual_req = 1;
-            app_say("PULSER", pulse_mode_i == EASEL_PULSER_OFF ? "OFF" : "TRIGGER");
+            } else if (k == B_HOME) {            /* HOME: PERFORMANCE, from any of HOME's pages */
+                page = PAGE_HOME;
+                app_say("HOME", "PERFORMANCE");
+            } else
+                app_say(MODULE_NAME[m], TAB_NAME[page]);
         } else if (k == B_PLAY) {
             drone_on ^= 1u;
             app_say("DRONE", drone_on ? "ON" : "OFF");
-        } else if (k == B_SAVE) {                /* the settings, as before; then the preset (pr_save_button) */
-            if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
-                set_dirty = 0;
-                app_say("SAVED", "");
-                pr_save_button();
-            } else {
-                app_say("SAVE", "FAILED");
-            }
+        } else if (k == B_SAVE) {                /* SAVE: on its release (held: SAVE AS, below) */
+            ui.save_down = 1;
+            ui.save_long = 0;
+            ui.save_t = plat_ms();
         } else {
             app_say("BUTTON", BTN_NAME[k]);
+        }
+    }
+    if (ui.save_down) {                      /* SAVE: a press, the settings and the preset (pr_save_button); held
+                                              * SAVE_HOLD_MS, SAVE AS (the page: SAVE there writes) */
+        if (btn >> B_SAVE & 1u) {
+            if (!ui.save_long && plat_ms() - ui.save_t >= SAVE_HOLD_MS) {
+                ui.save_long = 1;
+                page = PAGE_STORE;
+                ps_begin();
+                app_say("SAVE HELD", "SAVE AS");
+            }
+        } else {
+            ui.save_down = 0;
+            if (!ui.save_long) {
+                if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
+                    set_dirty = 0;
+                    app_say("SAVED", "");
+                    pr_save_button();
+                } else
+                    app_say("SAVE", "FAILED");
+            }
         }
     }
     if (FM1B_BLE && ui.rec_t) {             /* REC: held a second, Bluetooth on / off; a press, a device */
@@ -2903,43 +3097,29 @@ static void input(void)
         if ((e = plat_enc((int)k)) == 0)
             continue;
         act = 1;
+        ui.acts++;                           /* (counted here, an encoder's: so "another control" can be told apart) */
+        ui.enc_acts[k]++;
         ui.turns[k] += e;
         ui.turned_at[k] = plat_ms();
         ui.redraw = 1;
         if (k == EN_ALGO && FM1B_BLE_CENTRAL && ui.looking) {
             btdev_choose(btdev_pick() + e);
             ble_device_say();
-        } else if (k == EN_SELECT) {             /* the module: round, at its first page (HOME: just before the first) */
-            int32_t cur = module_of(page) == M_HOME ? (e > 0 ? -1 : 0) : (int32_t)module_of(page);
-            uint32_t m = (uint32_t)((cur + e % MODULE_ROUND + MODULE_ROUND) % MODULE_ROUND);
-            page = MODULE_PAGES[m][0];
-            app_say(MODULE_NAME[m], MODULE_NPAGES[m] > 1 ? TAB_NAME[page] : "");
-        } else if (k == EN_ALGO && page == PAGE_ENV) {   /* ENV: the envelope's mode */
-            env_mode_i = clamp(env_mode_i + e, 0, EASEL_ENV_MODES - 1);
-            app_say("ENV MODE", ENV_MODE_NAME[env_mode_i]);
-        } else if (k == EN_ALGO && page == PAGE_PATCH) {   /* PATCH: the slot */
-            char s[24], n[12];
-            pat_sel = clamp(pat_sel + e, 0, (int32_t)EASEL_MX_SLOTS - 1);
-            s[0] = 0;
-            text_cat(s, "SLOT ");
-            int_text(pat_sel + 1, n);
-            text_cat(s, n);
-            text_cat(s, " ");
-            text_cat(s, PAT_STATE_NAME[pat_state[pat_sel]]);
-            app_say("PATCH", s);
-        } else if (k == EN_ALGO) {               /* the module's next page, round (one page: nothing to pick) */
-            uint32_t m = module_of(page), np = MODULE_NPAGES[m];
-            if (np > 1) {
-                page = MODULE_PAGES[m][((int32_t)page_index(page) + e % (int32_t)np + (int32_t)np) % (int32_t)np];
+        } else if (k == EN_SELECT) {             /* the module's pages, round (SAVE AS: from PERFORMANCE) */
+            uint32_t m = module_of(page), ring = MODULE_RING[m], i = page_index(page);
+            if (ring > 1u) {
+                if (i >= ring)
+                    i = 0;
+                page = MODULE_PAGES[m][((int32_t)i + e % (int32_t)ring + (int32_t)ring) % (int32_t)ring];
                 app_say(MODULE_NAME[m], TAB_NAME[page]);
             } else
                 app_say(MODULE_NAME[m], "ONE PAGE");
+        } else if (k == EN_ALGO) {               /* the module's second control */
+            algo_turn(e);
         } else if (is_mod_enc(k)) {
             mod_turn(k, e);
-        } else if (k == EN_PRESET) {             /* the main wave: on in turn, both ways, round */
-            set.wave = (uint8_t)(((int32_t)set.wave + e % (int32_t)WAVES + (int32_t)WAVES) % (int32_t)WAVES);
-            set_dirty = 1;
-            app_say("WAVE", WAVE_NAME[set.wave]);
+        } else if (k == EN_PRESET) {             /* the presets, from any page (pr_preset_turn) */
+            pr_preset_turn(e);
         } else {
             int_text(ui.turns[k], t);
             app_say(ENC_NAME[k], t);
@@ -2951,48 +3131,41 @@ static void input(void)
     }
     if (act) {
         ui.act_at = plat_ms();
-        ui.acts++;
+        if (keys != ui.keys || btn != ui.btn || act_press)
+            ui.acts++;                       /* (a key, a pressure, a button; the encoders counted above) */
     }
     ui.keys = keys;
     ui.btn = btn;
-    plat_glow(1);                            /* the unlit buttons glow, readable in the dark */
-    plat_leds(btn | (set_dirty || pr_mod ? 1u << B_SAVE : 0u), keys);   /* SAVE lit: something not saved */
+    mod_last[module_of(page)] = page;        /* (where the module's button comes back to) */
+    /* the lights: the buttons held; the module shown, lit for as long as it is (whatever else is lit); then what is on:
+     * SAVE while something is not saved, PLAY (green) while the drone sounds. The rest glow, readable in the dark */
+    ui.led_mask = btn | 1u << MODULE_BUTTON[module_of(page)] | (set_dirty || pr_mod ? 1u << B_SAVE : 0u) |
+                  (drone_on ? 1u << B_PLAY : 0u);
+    plat_glow(1);
+    plat_leds(ui.led_mask, keys);
 }
 
 void app_input_only(void) { input(); }
 
 /* ------------------------------------------------------------- the screen --- */
 /* EASEL's panel, after the Buchla Music Easel 208: aluminium, the silkscreen's dark blue, the slider caps' red, green,
- * yellow and black; Barlow Semi Condensed (the build's faces); no gradients. Four regions, each drawn only when what it
- * shows has changed, from the one canvas strip (APP_CANVAS_PX: 240 x 120 at most, no framebuffer):
- *   0..23    the header: EASEL, the module (or a message for a moment), the note
- *   24..103  the module's area: on OSC the oscillator's labels (24..38) and its picture (40..101, 25 a second at most,
- *            from the audio interrupt's capture, above); elsewhere a provisional status (the keys, MIDI in, the volume)
- *   104..119 the tabs: the module's pages, or its mode (ENV), or the slot (PATCH): what ALGO picks
- *   120..239 K1..K4 as sliders, a 60-pixel column each: name, graduated scale, cap, value
- * The header, the labels and the status at most 20 times a second; a slider as soon as its value moves. */
+ * yellow and black; EASEL Sans; no gradients. Every page is the panel's (below: the header, the module's band, its
+ * display, K1..K4's columns, the footer), each region drawn only when what it shows has changed, from the one canvas
+ * strip (APP_CANVAS_PX: 240 x 120 at most, no framebuffer). (The provisional pages, their tabs, sliders and status
+ * area, are gone: KEYBOARD and ARP / CLOCK are the panel's too.) */
 #define C_ALU RGB(0xC5, 0xC9, 0xCA)          /* the panel */
 #define C_BLUE RGB(0x17, 0x47, 0x7E)         /* the silkscreen: names, scales, rules */
 #define C_RED RGB(0xBD, 0x24, 0x2B)
 #define C_GREEN RGB(0x28, 0x7B, 0x49)
 #define C_YEL RGB(0xE5, 0xC5, 0x2C)
 #define C_BLK RGB(0x17, 0x19, 0x1B)          /* values, the slots, the scope's window */
-#define C_KEY RGB(0xE6, 0xE8, 0xE8)          /* the provisional status's white keys */
-#define Y_AREA 24
-#define H_AREA 80
-#define Y_TABS 104
-#define H_TABS 16
-#define Y_SLD 120
-#define H_SLD 120
-#define W_SLD 60
+#define C_KEY RGB(0xE6, 0xE8, 0xE8)          /* the jacks' rings, a lamp's face */
 #define SC_X 10                              /* the oscillator's picture (the OSC design, below) */
 #define SC_Y 59
 #define SC_W 220
 #define SC_H 59
-#define AREA_MS 50u                          /* header, labels, status: 20 a second at most */
+#define AREA_MS 50u                          /* the header: 20 a second at most */
 #define SCOPE_MS 40u                         /* the picture: 25 a second at most */
-#define SLD_YT 24                            /* a slider's travel, top and bottom row in its column */
-#define SLD_YB 86
 
 static struct {
     uint8_t page;                            /* the page drawn (0xFF: none yet: everything again) */
@@ -3083,150 +3256,7 @@ static void header_text(char *t)
         text_cat(t, plat_ble_connected() ? "|B" : "|b");
 }
 
-static void header_draw(void)
-{
-    int32_t x, xr = 234;
-    cv_begin(240, 24, C_ALU);
-    x = cv_text(6, 3, &FONT_B, "EASEL", C_BLUE);
-    cv_rect(x + 6, 5, 1, 13, C_BLUE);
-    if (ui.msg_until) {                      /* a message: what was done, and its value */
-        x = cv_text(x + 13, 5, &FONT_XS, ui.msg[0], C_BLUE);
-        cv_text(x + 7, 3, &FONT_B, ui.msg[1], C_BLK);
-    } else {
-        int32_t note = voice_note;
-        char n[12];
-        cv_text(x + 13, 5, &FONT_XS, MODULE_NAME[module_of(page)], C_BLUE);
-        if (FM1B_BLE) {                      /* Bluetooth: blue while a computer is connected */
-            xr -= 28;
-            cv_text(xr + 6, 5, &FONT_XS, "BLE", plat_ble_connected() ? C_BLUE : C_ALU);
-        }
-        if (note >= 0) {
-            note_name(note, n);
-            text_right(xr, 3, &FONT_B, n, C_BLK);
-        } else {
-            n[0] = 0;
-            text_cat(n, "OCT ");
-            octave_text(n + 4);
-            text_right(xr, 5, &FONT_XS, n, C_BLUE);
-        }
-    }
-    cv_rect(0, 22, 240, 2, C_BLUE);
-    ui_blit(0, 0);
-    scr.n_hdr++;
-}
 
-/* the tabs: what ALGO picks here */
-static void tabs_text(char *t)
-{
-    uint32_t m = module_of(page), i;
-    char n[12];
-    t[0] = 0;
-    if (page == PAGE_ENV) {
-        for (i = 0; i < EASEL_ENV_MODES; i++) {
-            text_cat(t, (int32_t)i == env_mode_i ? "*" : "");
-            text_cat(t, ENV_MODE_NAME[i]);
-            text_cat(t, "|");
-        }
-    } else if (page == PAGE_PATCH) {
-        text_cat(t, "*SLOT ");
-        int_text(pat_sel + 1, n);
-        text_cat(t, n);
-        text_cat(t, " / 16|");
-        text_cat(t, PAT_STATE_NAME[pat_state[pat_sel]]);
-        text_cat(t, "|");
-    } else {
-        for (i = 0; i < MODULE_NPAGES[m]; i++) {
-            text_cat(t, MODULE_PAGES[m][i] == page ? "*" : "");
-            text_cat(t, TAB_NAME[MODULE_PAGES[m][i]]);
-            text_cat(t, "|");
-        }
-    }
-}
-
-static void tabs_draw(const char *t)          /* "*A|B|": A picked */
-{
-    const char *p;
-    uint32_t n = 0, i = 0;
-    for (p = t; *p; p++)
-        n += *p == '|';
-    cv_begin(240, H_TABS, C_ALU);
-    for (p = t; *p && n; i++) {
-        char s[24];
-        uint32_t j = 0;
-        int on = *p == '*';
-        int32_t x0 = 4 + (int32_t)(i * 232u / n), w = (int32_t)((i + 1u) * 232u / n - i * 232u / n);
-        p += on;
-        while (*p && *p != '|' && j < sizeof s - 1u)
-            s[j++] = *p++;
-        s[j] = 0;
-        p += *p == '|';
-        if (on)
-            cv_rect(x0 + 1, 0, w - 2, H_TABS - 2, C_BLUE);
-        text_mid(x0, 0, w, &FONT_XS, s, on ? C_ALU : C_BLUE);
-    }
-    cv_rect(4, H_TABS - 1, 232, 1, C_BLUE);
-    ui_blit(0, Y_TABS);
-    scr.n_tabs++;
-}
-
-/* K1..K4: a slider each */
-static const uint16_t SLD_CAP[4] = {C_RED, C_GREEN, C_YEL, C_BLK};
-
-static int32_t slider_y(int32_t v, int32_t lo, int32_t hi)
-{
-    if (v < lo || hi <= lo)
-        return v < lo ? -1 : SLD_YB;
-    return SLD_YB - (v > hi ? hi - lo : v - lo) * (SLD_YB - SLD_YT) / (hi - lo);
-}
-
-static void slider_draw(uint32_t i, const char *name, const char *val, int32_t lo, int32_t hi, int32_t y, int ro)
-{
-    int32_t n = hi - lo + 1, ticks = n >= 2 && n <= 11 ? n : 11, j;
-    const felucca_font_t *f = text_w(&FONT_B, val) <= W_SLD - 2 ? &FONT_B : &FONT_XS;
-    cv_begin(W_SLD, H_SLD, C_ALU);
-    text_mid(0, 1, W_SLD, &FONT_XS, name, C_BLUE);
-    for (j = 0; j < ticks; j++) {            /* the scale: one tick a step (up to 11), else 0 .. 10 */
-        int32_t ty = SLD_YB - j * (SLD_YB - SLD_YT) / (ticks - 1);
-        int big = ticks == 11 ? j % 5 == 0 : (j == 0 || j == ticks - 1);
-        cv_rect(big ? 13 : 17, ty, big ? 9 : 5, 1, C_BLUE);
-        cv_rect(38, ty, big ? 9 : 5, 1, C_BLUE);
-    }
-    if (ticks == 11 && n > 11) {             /* 0 .. 10, or - 0 + for a bipolar value */
-        int bi = lo < 0 && lo == -hi;        /* (FINE, DEPTH; not FREQ's note numbers) */
-        text_right(12, SLD_YB - 6, &FONT_T, bi ? "-" : "0", C_BLUE);
-        text_right(12, (SLD_YT + SLD_YB) / 2 - 6, &FONT_T, bi ? "0" : "5", C_BLUE);
-        text_right(12, SLD_YT - 6, &FONT_T, bi ? "+" : "10", C_BLUE);
-    }
-    cv_rect(28, SLD_YT - 5, 4, SLD_YB - SLD_YT + 11, C_BLK);   /* the slot */
-    if (y >= 0) {                            /* the cap, its index line across it (blue: a value only shown) */
-        cv_rect(19, y - 5, 22, 11, ro ? C_BLUE : SLD_CAP[i]);
-        cv_rect(19, y, 22, 1, ro || i == 3u ? C_ALU : C_BLK);
-    }
-    text_mid(0, f == &FONT_B ? 97 : 98, W_SLD, f, val, ro ? C_BLUE : C_BLK);
-    ui_blit(i * W_SLD, Y_SLD);
-    scr.n_sld++;
-}
-
-static void sliders(int all)
-{
-    uint32_t i;
-    for (i = 0; i < 4u; i++) {
-        uint32_t k = (uint32_t)EN_K1 + i;
-        int32_t v, lo, hi, y;
-        int ro = !mod_range(k, &v, &lo, &hi);
-        char val[24];
-        const char *name = mod_name(k);
-        mod_text(k, val);
-        y = slider_y(v, lo, hi);
-        if (!all && scr.sld[i].name == name && scr.sld[i].y == y && scr.sld[i].ro == ro && text_same(scr.sld[i].val, val))
-            continue;
-        scr.sld[i].name = name;
-        scr.sld[i].y = y;
-        scr.sld[i].ro = ro;
-        text_set(scr.sld[i].val, val);
-        slider_draw(i, name, val, lo, hi, y, ro);
-    }
-}
 
 /* ---------------------------------------------- the Complex Oscillator's screens --- */
 /* MAIN, MOD OSC and MOD DEST: the approved design (a 240 x 240 reference), to its rows and columns:
@@ -3603,100 +3633,34 @@ static void scope(uint32_t now, int all)      /* main loop, on OSC: the capture'
     }
 }
 
-/* elsewhere, for now: the keys, MIDI in, the volume (the pages' own pictures come later) */
-static uint32_t area_sig(void)
-{
-    uint32_t s = ui.keys * 2654435761u, k;
-    for (k = 0; k < NKEYS; k++)
-        if (ui.keys >> k & 1u)
-            s = s * 31u + ui.vel[k] * 131u + ui.prs[k];
-    return s ^ (uint32_t)voice_note * 977u ^ (uint32_t)(cur_hz * 10.0f) * 7919u ^ midi_count * 104729u ^
-           plat_master() * 100u / 4096u * 15485863u ^ drone_on;
-}
 
-static void area_draw(void)
+/* rows 229..239: the page (left); what the module's other controls do here (black): ALGO's (the wave, the envelope's
+ * mode) or its button's again (LFO: TRIGGER, SEQ: STEP); where SELECT is among the module's pages (right) */
+static void pnl_footer(int all)
 {
-    static const uint8_t WK[16] = PLAT_WHITE_KEYS, BK[11] = PLAT_BLACK_KEYS;
-    static const uint8_t AT[11] = {0, 1, 2, 4, 5, 7, 8, 9, 11, 12, 14};   /* the white key each black one follows */
-    char t[24];
-    int32_t note = voice_note, x;
-    uint32_t i;
-    cv_begin(240, H_AREA, C_ALU);
-    x = cv_text(6, 2, &FONT_XS, "NOTE", C_BLUE);
-    if (note >= 0)
-        note_name(note, t);
-    else
-        int_text(last_note, t);
-    x = cv_text(x + 8, 2, &FONT_XS, t, C_BLK);
-    int_text((int32_t)(cur_hz + 0.5f), t);
-    text_cat(t, " HZ");
-    cv_text(x + 8, 2, &FONT_XS, t, C_BLK);
-    text_right(234, 2, &FONT_XS, "PROVISIONAL", C_BLUE);
-    x = cv_text(6, 18, &FONT_XS, "MIDI IN", C_BLUE);
-    if (midi_count) {                        /* the last message in, and where from */
-        static const char *const PORT[NPORTS] = {"USB", "BLE", "TRS"};
-        static const char HEX[] = "0123456789ABCDEF";
-        uint32_t m = midi_last, b;
-        for (b = 0; b < 3u; b++) {
-            uint32_t v = (m >> (8u + 8u * b)) & 0xFFu;
-            t[3 * b] = HEX[v >> 4];
-            t[3 * b + 1] = HEX[v & 15u];
-            t[3 * b + 2] = b < 2u ? ' ' : 0;
-        }
-        x = cv_text(x + 8, 18, &FONT_XS, midi_last_port < NPORTS ? PORT[midi_last_port] : "", C_BLK);
-        cv_text(x + 6, 18, &FONT_XS, t, C_BLK);
+    char t[24], n[12], c[24], sig[64];
+    uint32_t m = module_of(page), ring = MODULE_RING[m], i = page_index(page);
+    const char *left = TAB_NAME[page];
+    c[0] = t[0] = 0;
+    if (m == M_OSC) {
+        text_set(c, "ALGO ");
+        text_cat(c, WAVE_NAME[set.wave]);
+    } else if (m == M_ENV) {
+        text_set(c, "ALGO ");
+        text_cat(c, ENV_MODE_NAME[env_mode_i]);
+    } else if (m == M_PULSE)
+        text_set(c, "LFO TRIGGER");
+    else if (m == M_SEQ)
+        text_set(c, "SEQ STEP");
+    if (ring > 1u && i < ring) {
+        int_text((int32_t)i + 1, t);
+        text_cat(t, " / ");
+        int_text((int32_t)ring, n);
+        text_cat(t, n);
     }
-    int_text((int32_t)(plat_master() * 100u / 4096u), t);
-    text_cat(t, "%");
-    text_right(234, 18, &FONT_XS, t, C_BLK);
-    text_right(234 - text_w(&FONT_XS, t) - 6, 18, &FONT_XS, "VOL", C_BLUE);
-    if (drone_on)
-        cv_text(150, 18, &FONT_XS, "DRONE", C_RED);
-    for (i = 0; i < 16u; i++)                /* the keys: a held one fills to its velocity (yellow), pressure red */
-        cv_rect(8 + (int32_t)i * 14, 40, 13, 36, C_KEY);
-    for (i = 0; i < 11u; i++)
-        cv_rect(8 + (int32_t)AT[i] * 14 + 9, 40, 9, 21, C_BLK);
-    for (i = 0; i < 27u; i++) {
-        uint32_t k, w;
-        int32_t kx, ky, kw, kh, v, p;
-        if (!(ui.keys >> i & 1u))
-            continue;
-        for (k = 0, w = 99; k < 16u; k++)
-            if (WK[k] == i)
-                w = k;
-        if (w < 16u) {
-            kx = 8 + (int32_t)w * 14;
-            ky = 40;
-            kw = 13;
-            kh = 36;
-        } else {
-            for (k = 0; k < 11u && BK[k] != i; k++)
-                ;
-            kx = 8 + (int32_t)AT[k < 11u ? k : 0] * 14 + 9;
-            ky = 40;
-            kw = 9;
-            kh = 21;
-        }
-        v = (ui.vel[i] * kh + 126) / 127;
-        p = (ui.prs[i] * kh + 126) / 127;
-        cv_rect(kx, ky + kh - v, kw, v, C_YEL);
-        if (p)
-            cv_rect(kx + 2, ky + kh - p, kw - 4, p, C_RED);
-    }
-    ui_blit(0, Y_AREA);
-    scr.n_area++;
-}
-
-static void pnl_footer(int all)                /* rows 229..239: what ALGO picks (the page, or ENV's mode), its number */
-{
-    char t[24], n[12], sig[40];
-    const char *left = page == PAGE_ENV ? ENV_MODE_NAME[env_mode_i] : TAB_NAME[page];
-    uint32_t m = module_of(page);
-    int_text((int32_t)page_index(page) + 1, t);
-    text_cat(t, " / ");
-    int_text(MODULE_NPAGES[m], n);
-    text_cat(t, n);
     text_set(sig, left);
+    text_cat(sig, "|");
+    text_cat(sig, c);
     text_cat(sig, "|");
     text_cat(sig, t);
     if (!all && text_same(sig, scr.foot))
@@ -3706,6 +3670,7 @@ static void pnl_footer(int all)                /* rows 229..239: what ALGO picks
     cv_rect(10, 0, 220, 1, C_BLUE);
     text_at(10, 10 - cap_h(&ES_B10), &ES_B10, left, C_BLUE, 0);
     text_at(230, 10 - cap_h(&ES_B10), &ES_B10, t, C_BLUE, 2);
+    text_at(230 - (t[0] ? text_w(&ES_B10, t) + 12 : 0), 10 - cap_h(&ES_B10), &ES_B10, c, C_BLK, 2);
     ui_blit(0, O_FOOT_Y);
 }
 
@@ -5387,95 +5352,291 @@ static void st_box(uint32_t now, int all)
     scr.n_box++;
 }
 
+/* KEYBOARD (GLO, its second page) and ARP / CLOCK (ARP): the former provisional pages, as the panel's. Three cells
+ * each, from the engine's own state as the main loop reads it (single words: a new value at the next frame at worst):
+ *   KEYBOARD   PRESSURE (the smoothed pressure the matrix gets, UNI / BI), GLIDE (the portamento's mode and time, the
+ *              distance the pitch has left to glide), NOTE (the note sounding, the notes held)
+ *   ARP/CLOCK  ARP (its mode, its note, the notes held), CLOCK (MIDI clock: a lamp while running, the tempo, INT / MIDI),
+ *              PULSE (the pulser's firings, which the clock drives in MIDI sync: a lamp; the division) */
+static void cell3(const char *const *title)  /* three cells' titles and rules, on a new canvas */
+{
+    int32_t i;
+    cv_begin(SC_W, SC_H, C_ALU);
+    for (i = 0; i < 3; i++) {
+        if (i)
+            cv_rect(73 * i, 4, 1, SC_H - 8, O_GRID);
+        text_at(73 * i + 36, 4, &ES_B10, title[i], C_BLUE, 1);
+    }
+}
+
+static void kb_box(uint32_t now, int all)
+{
+    static const char *const T[3] = {"PRESSURE", "GLIDE", "NOTE"};
+    uint32_t h = 2166136261u;
+    int32_t pf = (int32_t)(fm_clampf(press_sm, 0.0f, 1.0f) * 26.0f + 0.5f), note = voice_note, held = notes.n;
+    float dist = glide.cur - glide.tgt;
+    int32_t gw = (int32_t)(fm_clampf(dist < 0.0f ? -dist : dist, 0.0f, 12.0f) * 50.0f / 12.0f + 0.5f);
+    char t[16];
+    h = sig_mix(h, pf);
+    h = sig_mix(h, press_bi * 16 + porta_i * 4 + seq_cont);
+    h = sig_mix(h, glide_i * 64 + gw);
+    h = sig_mix(h, note * 64 + held);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cell3(T);
+    cv_rect(31, 16, 12, 28, C_BLUE);          /* the pressure */
+    cv_rect(32, 17, 10, 26, C_ALU);
+    cv_rect(32, 43 - pf, 10, pf, C_RED);
+    text_at(36, 47, &ES_R10, press_bi ? "BI" : "UNI", C_BLK, 1);
+    text_at(109, 17, &ES_B10, PORTA_NAME[clamp(porta_i, 0, PORTA_MODES - 1)], C_BLK, 1);   /* the glide */
+    t[0] = 0;
+    time_text(GLIDE_MS[clamp(glide_i, 0, GLIDE_N - 1)], t);
+    text_at(109, 30, &ES_R10, t, C_BLUE, 1);
+    cv_rect(84, 44, 52, 6, C_BLUE);
+    cv_rect(85, 45, 50, 4, C_ALU);
+    cv_rect(85, 45, gw, 4, C_BLUE);
+    if (note >= 0)                            /* the note */
+        note_name(note, t);
+    else
+        text_set(t, "--");
+    text_at(182, 17, &ES_B14, t, note >= 0 ? C_BLK : O_TICK, 1);
+    int_text(held, t);
+    text_at(182, 35, &ES_R10, held == 1 ? "1 HELD" : held ? "HELD" : "NONE HELD", C_BLUE, 1);
+    if (held > 1)
+        text_at(158, 35, &ES_R10, t, C_BLUE, 1);
+    text_at(182, 47, &ES_R10, seq_cont ? "SEQ CONT" : "SEQ QUANT", O_TICK, 1);
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
+static void ck_box(uint32_t now, int all)
+{
+    static const char *const T[3] = {"ARP", "CLOCK", "PULSE"};
+    uint32_t h = 2166136261u;
+    vis_t v;
+    int32_t an = arp_note, run = clk.running, bpm = clk.per > 0.0f ?
+            (int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f) : 0, lamp;
+    char t[16];
+    vis_take(&v);
+    lamp = (v.valid & VIS_HOME) && v.p_age < LAMP_BLOCKS;
+    h = sig_mix(h, arp_i * 256 + an);
+    h = sig_mix(h, notes.n);
+    h = sig_mix(h, run * 1000 + bpm);
+    h = sig_mix(h, sync_i * 64 + div_i * 2 + lamp);
+    h = sig_mix(h, pulse_mode_i);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cell3(T);
+    text_at(36, 17, &ES_B10, ARP_NAME[clamp(arp_i, 0, EASEL_ARP_MODES - 1)], C_BLK, 1);   /* the arpeggiator */
+    if (an >= 0)
+        note_name(an, t);
+    else
+        text_set(t, "--");
+    text_at(36, 31, &ES_B12, t, an >= 0 ? C_BLK : O_TICK, 1);
+    int_text(notes.n, t);
+    text_cat(t, " HELD");
+    text_at(36, 47, &ES_R10, t, C_BLUE, 1);
+    cv_disk(88, 22, 64, C_BLK);               /* the clock */
+    cv_disk(88, 22, 36, run ? C_GREEN : C_ALU);
+    text_at(98, 18, &ES_B10, run ? "RUN" : "STOP", run ? C_BLK : O_TICK, 0);
+    if (bpm > 0)
+        int_text(bpm, t);
+    else
+        text_set(t, "--");
+    text_cat(t, " BPM");
+    text_at(109, 33, &ES_R10, t, C_BLUE, 1);
+    text_at(109, 47, &ES_R10, SYNC_NAME[clamp(sync_i, 0, SYNC_COUNT - 1)], O_TICK, 1);
+    cv_disk(161, 22, 64, C_BLK);              /* the pulser */
+    cv_disk(161, 22, 36, lamp ? C_RED : C_ALU);
+    text_at(171, 18, &ES_B10, PULSE_NAME[clamp(pulse_mode_i, 0, EASEL_PULSER_COUNT - 1)], C_BLK, 0);
+    text_at(182, 33, &ES_R10, CLK_DIV_NAME[clamp(div_i, 0, CLK_DIV_N - 1)], C_BLUE, 1);
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
+static void scr_again(void) { scr.page = 0xFFu; }
+
+/* the overlays (PRESET's, the edits' warning): the panel's parts over the whole screen. The header (EASEL, what this
+ * is), a band (blue: a preset; red: the warning), the display framed with the name in the big face (ES_B21) and what
+ * it is, what the hands can do, a bar of the time left; drawn whole when what they show changes, the bar alone as it
+ * runs down. ov_sig: what was drawn */
+static uint32_t ov_sig, ov_bar;
+static void ov_line(int32_t y, const felucca_font_t *f, const char *t, uint16_t c)   /* centred, its capitals at y */
+{
+    text_at(120, y, f, t, c, 1);
+}
+
+static void ov_draw(int warn, uint32_t left_ms, uint32_t total_ms, uint32_t now)
+{
+    char t[40], n[12];
+    int32_t pos = pr_list_pos() + 1, cnt, k, nm, bar;
+    const felucca_font_t *big;
+    uint32_t h = 2166136261u, i;
+    cnt = pr_list(-1, &k, &nm);
+    h = sig_mix(h, warn * 4 + (warn ? pg_state : 0));
+    h = sig_mix(h, pr_kind * 1000 + pr_num);
+    h = sig_mix(h, pos * 1000 + cnt);
+    for (i = 0; pr_name[i]; i++)
+        h = sig_mix(h, pr_name[i]);
+    bar = (int32_t)(left_ms > total_ms ? 218u : left_ms * 218u / total_ms);
+    if (h != ov_sig || scr.page != 0xFEu) {   /* (0xFE: an overlay drawn; a page's change brings it back whole) */
+        ov_sig = h;
+        ov_bar = 0xFFFFu;
+        scr.page = 0xFEu;
+        cv_begin(240, 59, C_ALU);             /* rows 0..58: EASEL, what this is; the band */
+        text_at(10, 7, &ES_B21, "EASEL", C_BLUE, 0);
+        text_at(230, 12, &ES_B14, warn ? "EDITED" : "PRESET", warn ? C_RED : C_BLUE, 2);
+        cv_rect(10, 32, 220, 20, warn ? C_RED : C_BLUE);
+        if (warn)
+            text_set(t, "UNSAVED EDITS");
+        else {
+            text_set(t, pr_kind == PK_INIT ? "INIT" : PK_NAME[pr_kind]);
+            if (pr_kind != PK_INIT) {
+                int_text(pr_num + 1, n);
+                text_cat(t, " ");
+                text_cat(t, n);
+            }
+        }
+        text_at(120, 32 + (20 - cap_h(&ES_B14)) / 2, &ES_B14, t, O_LIGHT, 1);
+        ui_blit(0, 0);
+        cv_begin(240, 120, C_ALU);            /* rows 59..178: the display, the name big */
+        cv_rect(10, 0, 220, 1, C_BLUE);
+        cv_rect(10, 59, 220, 1, C_BLUE);
+        cv_rect(10, 0, 1, 60, C_BLUE);
+        cv_rect(229, 0, 1, 60, C_BLUE);
+        if (warn) {
+            ov_line(9, &ES_B10, "THE SOUND NOW, NOT SAVED:", C_RED);
+        } else {
+            text_set(t, pr_kind == PK_INIT ? "THE STARTING SOUND" : pr_kind == PK_FACT ? "FACTORY" : "USER");
+            if (pr_kind != PK_INIT) {
+                int_text(pr_num + 1, n);
+                text_cat(t, " ");
+                text_cat(t, n);
+            }
+            ov_line(9, &ES_B10, t, C_BLUE);
+        }
+        big = text_w(&ES_B21, pr_name) <= 210 ? &ES_B21 : &ES_B14;
+        ov_line(big == &ES_B21 ? 27 : 30, big, pr_name, C_BLK);
+        int_text(pos, t);
+        text_cat(t, " OF ");
+        int_text(cnt, n);
+        text_cat(t, n);
+        ov_line(48, &ES_R10, t, O_TICK);
+        if (warn) {                           /* what the hands can do now */
+            ov_line(72, &ES_B12, pg_state == PG_READY ? "TURN AGAIN: DISCARD AND LOAD" : "LET GO OF THE KNOB...",
+                    pg_state == PG_READY ? C_RED : C_BLK);
+            ov_line(90, &ES_R10, "SAVE KEEPS THE EDITS", C_BLUE);
+            ov_line(104, &ES_R10, "ANY OTHER CONTROL: CANCEL", C_BLUE);
+        } else {
+            ov_line(72, &ES_B12, "TURN PRESET: NEXT, PREVIOUS", C_BLUE);
+            ov_line(90, &ES_R10, "ANY OTHER CONTROL: BACK TO THE PAGE", C_BLUE);
+        }
+        ui_blit(0, 59);
+        cv_begin(240, 61, C_ALU);             /* rows 179..239: the time left; the footer */
+        cv_rect(10, 50, 220, 1, C_BLUE);
+        text_at(10, 60 - cap_h(&ES_B10), &ES_B10, warn ? "PRESET: EDITED" : "PRESET", C_BLUE, 0);
+        text_at(230, 60 - cap_h(&ES_B10), &ES_B10, warn ? "3 S" : "1.5 S", C_BLUE, 2);
+        ui_blit(0, 179);
+        scr.n_full++;
+    }
+    if ((uint32_t)bar != ov_bar) {            /* the bar: the time left */
+        ov_bar = (uint32_t)bar;
+        cv_begin(220, 6, C_ALU);
+        cv_rect(0, 0, 220, 6, warn ? C_RED : C_BLUE);
+        cv_rect(1, 1, 218, 4, C_ALU);
+        cv_rect(1, 1, bar, 4, warn ? C_RED : C_BLUE);
+        ui_blit(10, 190);
+    }
+    (void)now;
+}
+
 static void screen(uint32_t now)
 {
     int all;
+    uint32_t m;
+    char t[80];
     if (va_on) {                              /* VOLTAGE ART: what the visualisers need from the engine, its screen */
         vis_on = VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG | VIS_ENV | VIS_MX;
         va_screen(now);
         return;
     }
+    if (pg_state != PG_IDLE || po_on) {       /* an overlay over the page: the warning first, then PRESET's */
+        vis_on = 0;
+        if (pg_state != PG_IDLE)
+            ov_draw(1, PG_WAIT_MS - (now - pg_last < PG_WAIT_MS ? now - pg_last : PG_WAIT_MS), PG_WAIT_MS, now);
+        else
+            ov_draw(0, (int32_t)(po_until - now) > 0 ? po_until - now : 0, PO_MS, now);
+        return;
+    }
     all = scr.page != page;
-    uint32_t m = module_of(page);
-    int panel = m == M_OSC || m == M_ENV || m == M_MIX || m == M_PULSE || m == M_SEQ || m == M_RVB || m == M_PATCH ||
-                m == M_HOME;
-    char t[80];                               /* (panel: the definitive screens) */
-    vis_on = m == M_ENV ? VIS_ENV : m == M_MIX ? VIS_LPG : m == M_PULSE ? (page == PAGE_PULSE ? VIS_PULSE : VIS_RND)
-           : m == M_SEQ ? VIS_SEQ : m == M_RVB ? VIS_RVB : m == M_PATCH ? VIS_MX
-           : page == PAGE_HOME ? VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG : page == PAGE_EXPER ? VIS_RND : 0u;   /* the engine's snapshot: only what is shown */
-    if (all) {                                /* a new page: every region */
+    m = module_of(page);
+    vis_on = m == M_ENV ? VIS_ENV : page == PAGE_MIX ? VIS_LPG : m == M_PULSE ? (page == PAGE_PULSE ? VIS_PULSE : VIS_RND)
+           : m == M_SEQ ? VIS_SEQ : m == M_RVB ? VIS_RVB : m == M_PATCH ? VIS_MX : m == M_PERF ? VIS_HOME
+           : page == PAGE_HOME ? VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG : page == PAGE_EXPER ? VIS_RND : 0u;
+                                              /* (the engine's snapshot: only what is shown) */
+    if (all) {                                /* a new page: every region (every page the panel's now) */
         scr.page = page;
         scr.n_full++;
         if (m == M_HOME)
             hm_static();
         else if (m == M_PATCH)
             pf_static();
-        else if (panel)
-            pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : m == M_MIX ?
-                       "DUAL LOW PASS GATE" : m == M_SEQ ? "FIVE STAGE SEQUENCER" : m == M_RVB ? "SPRING REVERB" :
-                       page == PAGE_PULSE ? "PULSER" : "SOURCE OF UNCERTAINTY",
+        else
+            pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : page == PAGE_MIX ?
+                       "DUAL LOW PASS GATE" : page == PAGE_PERF ? "KEYBOARD" : page == PAGE_SETUP ? "SETTINGS" :
+                       m == M_PERF ? "ARPEGGIATOR / CLOCK" : m == M_SEQ ? "FIVE STAGE SEQUENCER" : m == M_RVB ?
+                       "SPRING REVERB" : page == PAGE_PULSE ? "PULSER" : "SOURCE OF UNCERTAINTY",
                        m != M_PULSE ? C_BLUE : page == PAGE_PULSE ? C_RED : C_GREEN);
     }
     header_text(t);
     if (all || (!text_same(t, scr.hdr) && now - scr.hdr_at >= AREA_MS)) {
         text_set(scr.hdr, t);
         scr.hdr_at = now;
-        if (panel)
-            pnl_header_draw();
+        pnl_header_draw();
+    }
+    if (m != M_PATCH)
+        pnl_footer(all);
+    pnl_sliders(all);
+    if (m == M_PATCH)
+        pf_box(now, all);
+    else if (m == M_HOME) {                   /* the band; the display of the page shown */
+        hm_band(all);
+        if (page == PAGE_HOME)
+            hm_box(now, all);
+        else if (page == PAGE_PRESET)
+            pp_box(now, all);
+        else if (page == PAGE_STORE)
+            ps_box(now, all);
+        else if (page == PAGE_MACRO)
+            pm_box(now, all);
         else
-            header_draw();
-    }
-    if (panel) {
-        if (m != M_PATCH)
-            pnl_footer(all);
-        pnl_sliders(all);
-        if (m == M_PATCH)
-            pf_box(now, all);
-        else if (m == M_HOME) {               /* the band; the display of the page shown */
-            hm_band(all);
-            if (page == PAGE_HOME)
-                hm_box(now, all);
-            else if (page == PAGE_PRESET)
-                pp_box(now, all);
-            else if (page == PAGE_STORE)
-                ps_box(now, all);
-            else if (page == PAGE_MACRO)
-                pm_box(now, all);
-            else if (page == PAGE_SETUP)
-                st_box(now, all);
-            else
-                ex_box(now, all);
-        }
-        else if (m == M_OSC)
-            scope(now, all);
-        else if (m == M_ENV)
-            env_box(now, all);
-        else if (m == M_MIX)
-            lpg_box(now, all);
-        else if (m == M_SEQ)
-            seq_box(now, all);
-        else if (m == M_RVB)
-            rvb_box(now, all);
-        else if (page == PAGE_PULSE)
-            pulse_box(now, all);
-        else
-            rnd_box(now, all);
-        return;
-    }
-    tabs_text(t);                             /* the other modules: provisional */
-    if (all || !text_same(t, scr.tabs)) {
-        text_set(scr.tabs, t);
-        tabs_draw(t);
-    }
-    sliders(all);
-    {
-        uint32_t sg = area_sig();
-        if (all || (sg != scr.area && now - scr.area_at >= AREA_MS)) {
-            scr.area = sg;
-            scr.area_at = now;
-            area_draw();
-        }
-    }
+            ex_box(now, all);
+    } else if (m == M_OSC)
+        scope(now, all);
+    else if (m == M_ENV)
+        env_box(now, all);
+    else if (page == PAGE_MIX)
+        lpg_box(now, all);
+    else if (page == PAGE_PERF)
+        kb_box(now, all);
+    else if (page == PAGE_SETUP)
+        st_box(now, all);
+    else if (m == M_PERF)
+        ck_box(now, all);
+    else if (m == M_SEQ)
+        seq_box(now, all);
+    else if (m == M_RVB)
+        rvb_box(now, all);
+    else if (page == PAGE_PULSE)
+        pulse_box(now, all);
+    else
+        rnd_box(now, all);
 }
 
 void app_ui_init(void)
@@ -5501,6 +5662,11 @@ void app_frame(void)
     }
     prm_sync();                              /* the knobs' steps into the bases, the macros onto them */
     pr_track();                              /* EDITED */
+    pr_guard_frame(now);                     /* the edits' warning: ready, cancelled, gone */
+    if (po_on && (acts_other(1u << EN_PRESET) != po_mark || (int32_t)(po_until - now) <= 0)) {
+        po_on = 0;                           /* PRESET's overlay: another control (it has acted), or its time out */
+        scr_again();
+    }
     va_frame(now);                           /* VOLTAGE ART: comes after 30 s of hands off, goes at the hands' first */
     speak();
     if (FM1B_BLE_CENTRAL) {                  /* looking: a device found is named at once (REC connects to it) */
@@ -5574,6 +5740,19 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         }
         return 1;
     }
+    if (!strcmp(cmd, "set_foreign")) {       /* set_foreign OCT WAVE: another firmware's settings record (the
+                                              * template's magic, TPL1) in the flash, as an earlier firmware leaves it */
+        settings_t f = set;
+        f.magic = SET_MAGIC_TPL;
+        f.octave = (int8_t)atoi(a);
+        f.wave = (uint8_t)atoi(b);
+        plat_store_save(OBJ_SETTINGS, &f, sizeof f);
+        return 1;
+    }
+    if (!strcmp(cmd, "pstate_erase")) {       /* pstate_erase: no EASEL state in the flash (as before any SAVE) */
+        plat_store_save(OBJ_PSTATE, pst_buf, 0);
+        return 1;
+    }
     if (!strcmp(cmd, "pr_rescan")) {
         pr_scan();
         return 1;
@@ -5619,8 +5798,17 @@ void app_host_reboot(void)
     kev_head = kev_tail = 0;
     memset(&ui, 0, sizeof ui);
     pp_kind = pp_num = ps_to = ps_cur = pm_mac = pm_slot = 0;
-    pp_guard = ps_confirm = 0;
+    ps_confirm = 0;
+    pg_state = PG_IDLE;
+    po_on = 0;
     pr_writes = pr_last_rc = 0;
+    {                                         /* each module's button: its first page again */
+        static const uint8_t FIRST[MODULES] = {PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_SEQ, PAGE_RVB, PAGE_CLOCK,
+                                               PAGE_PATCH, PAGE_HOME};
+        int32_t m;
+        for (m = 0; m < MODULES; m++)
+            mod_last[m] = FIRST[m];
+    }
     va_on = va_live = va_preview_req = 0;    /* VOLTAGE ART: down, its capture idle */
     va_state = VA_IDLE;
     ex_have = ex_arm = 0;                     /* EXPERIMENT: RAM only, gone at power-off */
@@ -5848,6 +6036,25 @@ int app_expect(const char *what, int *got)
         *got = (int)scr.n_tabs;
     else if (!strcmp(what, "ui_box"))        /* ENV / LPG displays drawn */
         *got = (int)scr.n_box;
+    else if (!strcmp(what, "po_on"))         /* PRESET's overlay up; the edits' warning: 0 none, 1 ARMED, 2 READY */
+        *got = po_on;
+    else if (!strcmp(what, "pg_state"))
+        *got = pg_state;
+    else if (!strcmp(what, "led_mask"))      /* the buttons lit (bit B_*), as handed to plat_leds; led_NAME: one of them */
+        *got = (int)ui.led_mask;
+    else if (!strncmp(what, "led_", 4))
+    {
+        int b;
+        for (b = 0; b < NB && strcmp(what + 4, BTN_NAME[b]); b++)
+            ;
+        if (b >= NB)
+            return 0;
+        *got = (int)(ui.led_mask >> b & 1u);
+    }
+    else if (!strcmp(what, "settings_legacy"))   /* the record found at boot was the template's magic (TPL1) */
+        *got = settings_legacy;
+    else if (!strcmp(what, "set_magic_easel"))   /* the settings in RAM are EASEL's (EAS1) */
+        *got = set.magic == SET_MAGIC;
     else if (!strcmp(what, "va_on"))         /* VOLTAGE ART: up; the visualiser set (0 SCOPE 1 XY 2 RANDOM 3 ART 4 OFF);
                                               * times up, plots drawn, their pixels / 100 (the header, caption too),
                                               * pixels the shapes tested / 1000; draws seen; ms since the hands */

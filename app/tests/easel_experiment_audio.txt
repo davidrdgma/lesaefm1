@@ -12,14 +12,17 @@ wait 600
 tap LFO
 spin K1 2
 spin K2 1
-tap LFO
+spin SELECT 1
+wait 79
 spin K2 12
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 spin K1 2
 tap PLAY
 press HOME
 release HOME
-spin ALGO -1
+spin SELECT -1
 wait 400
 expect page 17
 expect pulser 2
@@ -52,12 +55,18 @@ expect pulses_since >3
 expect steps_since >3
 spin K4 -1
 tap PLAY
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 spin K1 -2
 spin K2 -1
-tap LFO
+spin SELECT 1
+wait 79
 spin K2 -12
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 spin K1 -2
 wait 100
 expect pulser 0
@@ -67,12 +76,12 @@ expect seq_adv 0
 # MUTATE and RECALL on TEST DRONE
 press HOME
 release HOME
-spin ALGO 1
+spin SELECT 1
 spin K1 1
 spin K2 1
 wait 300
 expect pr_name_is_TEST_DRONE 1
-spin ALGO 4
+spin SELECT 2
 tap PLAY
 wait 1500
 expect page 17
@@ -102,11 +111,11 @@ tap PLAY
 wait 1500
 
 # RECALL to a sine
-spin ALGO -4
+spin SELECT 2
 spin K1 -1
 wait 300
 expect pr_kind 0
-spin ALGO 4
+spin SELECT 2
 tap PLAY
 wait 600
 spin K1 1

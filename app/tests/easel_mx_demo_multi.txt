@@ -3,8 +3,9 @@
 # them on the same destination (PM): PULSER -> PM +60 %, RND3 -> PM -30 %, RND1 -> PITCH +21 % (+-5 st),
 # RND2 -> TIMBRE +30 %, SEQ -> MODFREQ +25 % (0..1 octave by stage). Ratio 2, PM 0.30, fold 15 %. See easel_matrix.txt.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
-spin SELECT 1
-wait 599
+press SEL
+release SEL
+wait 596
 spin K1 3
 spin K2 6
 spin K3 15
@@ -23,19 +24,24 @@ spin K2 2
 wait 30
 expect page 3
 expect period_ms 400
-tap LFO
+spin SELECT 1
+wait 79
 wait 30
 spin K4 2
 wait 30
 expect lpg1_src 2
-tap EDIT
+press SEQ
+release SEQ
+wait 76
 wait 30
 spin K1 2
-wait 30
+wait 26
 expect seq_adv 2
 press HOME
 release HOME
-spin SELECT -1
+press EDIT
+release EDIT
+wait 1
 wait 30
 expect page 10
 spin K1 2
@@ -62,7 +68,10 @@ expect pat_src 7
 expect pat_dst 4
 expect pat_depth 25
 expect mx_used 5
-tap LFO
+press LFO
+release LFO
+spin SELECT 1
+wait 75
 wait 30
 expect page 3
 wav demo_mx_multi.wav
