@@ -3897,6 +3897,7 @@ static struct {
     char band[48];                           /* HOME's band: what it shows */
     int8_t pf_lamp[EASEL_MX_DST_COUNT];      /* PATCH: each destination's lamp as drawn, when the field was last drawn */
     uint32_t pf_at, lamp_at, n_pf, n_lamp, pf_px;   /* whole, lamps; how often each; their pixels */
+    uint32_t n_pfa;                          /* PATCH: the moving cords' rows drawn (an animation's frames) */
 } scr;
 
 static int text_same(const char *a, const char *b)   /* (the FM-1's libc has no strcmp) */
@@ -4883,18 +4884,20 @@ static void rvb_box(uint32_t now, int all)
 /* MODULATION PATCH: the virtual patch field. The matrix's sixteen cords as the PATCH page holds them (pat_*: the table
  * the audio interrupt brings the matrix in line with at each block), from the nine sources' jacks (left) to the eight
  * destinations' (right). Nine names need nine rows that can be read: here the band and the display are one field,
- * 220 x 86 (rows 32..117); the module's name goes to the footer. Every cord a straight 1-pixel line, quiet: its
- * polarity's colour (red +, blue -) as strong as its depth (0 % faint, 100 % full); switched off, or a duplicate (its
- * pair held by a lower slot: it adds nothing), dashed grey. The cord in the slot ALGO picks over them all as a cable: a
- * black sheath, its polarity's core (dashed, a light core, when it is off or a duplicate), its jacks ringed in its
- * colour, its two names in black, a tag at its middle: its depth, OFF or DUP. An empty slot: EMPTY in the middle. A
+ * 220 x 86 (rows 32..117); the module's name goes to the footer. Every cord a sagging cable in its source's colour
+ * (THE CABLES, below), as strong as its depth (0 % faint, 100 % full), striped light when negative; switched off, or a
+ * duplicate (its pair held by a lower slot: it adds nothing), dashed and faint. The cord in the slot ALGO picks over
+ * them all, thicker: a dark sheath, its colour inside, its jacks ringed in its colour, the others dimmed, its two names
+ * in black, a tag at its middle: its depth, OFF or DUP. An empty slot: EMPTY in the middle. A
  * jack with a cord in it shows the plug; a destination's face is a lamp: what the matrix sends it now (the engine's
  * snapshot, VIS_MX), red +, blue -, in 8 steps a side. The footer: the slot picked and the sixteen in a row (filled: on,
  * its polarity's colour; outlined: off or duplicate; faint: empty; the one picked framed). Read only: K1 SOURCE, K2
  * DEST, K3 DEPTH, K4 EMPTY / OFF / ON edit the cord below, as before.
  * Cost: the table copied once a frame (pf_take; the field, the footer and the knobs drawn from what the main loop holds
- * in that frame); the field whole only when the table or the slot changes (25 a second at most); otherwise only a
- * lamp that moved a step, its 11 x 11 pixels (the same drawing, clipped to them: the same pixels as a whole redraw). */
+ * in that frame); the field whole only when the table or the slot changes (25 a second at most); while cords move (a
+ * drop, a pull: half a second at most) only the rows they cover between the names, 25 times a second; otherwise only a
+ * lamp that moved a step, its 11 x 11 pixels (the same drawing, clipped to them: the same pixels as a whole redraw).
+ * All in the main loop, from fixed arrays; the audio interrupt does nothing for it. */
 #define PF_X 10                               /* the field on the screen, and its size */
 #define PF_Y 32
 #define PF_W 220
@@ -4960,67 +4963,184 @@ static void pf_col(int32_t x, float t, float b, uint16_t c, int32_t a)   /* trac
     }
 }
 
-static void pf_cord(int32_t s, int32_t d, float wpx, uint16_t c, int32_t a, int dashed)
-{                                             /* a straight cord wpx wide (x-major: 86 across, 72 down at most) */
-    int32_t x, xa = pf_ox > PF_SJ ? pf_ox : PF_SJ, xb = pf_ox + (int32_t)cv_w - 1;
-    float y0 = (float)pf_sy(s), m = ((float)pf_dy(d) - y0) / (float)(PF_DJ - PF_SJ);
-    float h = 0.5f * (wpx * fm_sqrtf(1.0f + m * m) - 1.0f);   /* a column's span beyond its one pixel, each side */
-    if (xb > PF_DJ)
-        xb = PF_DJ;
-    for (x = xa; x <= xb; x++) {              /* (only the columns on the canvas: a lamp's box draws 11 of them) */
-        float y = y0 + m * (float)(x - PF_SJ);
-        if (!dashed || !(((x - PF_SJ) / 4) & 1))
-            pf_col(x, y - h, y + h, c, a);
+/* THE CABLES (the visual refinement): each cord a quadratic Bezier from its source's jack to its destination's, with a
+ * natural sag (less when it falls steeply; a little more for each slot of four, so cords between the same jacks part),
+ * kept inside the field and between the names. Its colour is its source's (MOD OSC blue, ENV red, PULSER yellow,
+ * RANDOM 1..4 green, SEQ orange, PRESSURE black); its strength its depth; a negative one striped light; off or a
+ * duplicate, dashed and faint. A soft shadow under each (two rows down, a pixel right). The plugs: a collar in the
+ * cord's colour (a destination with several: the one on top). The cord ALGO picks: a thicker cable (a dark sheath, its
+ * colour inside), its jacks ringed, the others dimmed while one is picked. A cord just made drops into place and swings
+ * to rest (PF_DROP_MS, damped); one taken out pulls back to its source (PF_PULL_MS); then everything is still: nothing
+ * moves, nothing is drawn, until the table changes. x(t) is linear in t (the control point at the middle column), so
+ * each column holds one point of a cord: drawn column by column, only the columns on the canvas. */
+#define PF_DROP_MS 420u
+#define PF_PULL_MS 220u
+#define PF_FLOOR (PF_H - 5)                   /* the lowest row a cord may reach */
+static const uint16_t PF_SRC_C[EASEL_MX_SRC_COUNT] = {
+    RGB(0x24, 0x5A, 0x98), RGB(0xBD, 0x24, 0x2B), RGB(0xD3, 0xA5, 0x1C), RGB(0x28, 0x7B, 0x49), RGB(0x28, 0x7B, 0x49),
+    RGB(0x28, 0x7B, 0x49), RGB(0x28, 0x7B, 0x49), RGB(0xD6, 0x7C, 0x32), RGB(0x30, 0x32, 0x36)};
+typedef struct { float x0, y0, x1, y1, yc; } pf_curve_t;
+
+static float pf_cy(const pf_curve_t *c, float x, float *slope)   /* the curve's row at column x, and its slope */
+{
+    float t = (x - c->x0) / (c->x1 - c->x0), u = 1.0f - t;
+    *slope = (2.0f * u * (c->yc - c->y0) + 2.0f * t * (c->y1 - c->yc)) / (c->x1 - c->x0);
+    return u * u * c->y0 + 2.0f * t * u * c->yc + t * t * c->y1;
+}
+
+static float pf_low(float y0, float yc, float y1)   /* the curve's lowest point (its largest row) */
+{
+    float den = y0 - 2.0f * yc + y1, lo = y0 > y1 ? y0 : y1, t, u, y;
+    if (den > -1e-6f && den < 1e-6f)          /* (a straight line) */
+        return lo;
+    t = (y0 - yc) / den;
+    if (t <= 0.0f || t >= 1.0f)
+        return lo;
+    u = 1.0f - t;
+    y = u * u * y0 + 2.0f * t * u * yc + t * t * y1;
+    return y > lo ? y : lo;
+}
+
+/* slot k's cord from source s to destination d, its sag times m (1 at rest; 0 taut: a drop's start) */
+static void pf_curve(int32_t k, int32_t s, int32_t d, float m, pf_curve_t *c)
+{
+    float dy, sag, mid, f = 1.0f;
+    int it;
+    c->x0 = (float)PF_SJ;
+    c->x1 = (float)PF_DJ;
+    c->y0 = (float)pf_sy(s);
+    c->y1 = (float)pf_dy(d);
+    dy = fm_fabsf(c->y1 - c->y0);
+    sag = 11.0f - 0.1f * dy + 1.25f * (float)(k & 3);
+    sag = (sag < 3.0f ? 3.0f : sag) * m;
+    mid = 0.5f * (c->y0 + c->y1);
+    for (it = 0; it < 8; it++) {              /* never below the field's floor: less sag where it would be */
+        c->yc = mid + 2.0f * sag * f;
+        if (pf_low(c->y0, c->yc, c->y1) <= (float)PF_FLOOR)
+            break;
+        f *= 0.7f;
+    }
+    if (it == 8)
+        c->yc = mid;
+}
+
+/* a cord drawn from its source up to column xe (a cord pulled back: short of its destination), wpx wide, shifted dy
+ * rows (its shadow); dash: 0 whole, 4 dashed (4 on, 4 off), 3 a stripe's dashes */
+static void pf_bez(const pf_curve_t *c, float xe, float wpx, float dy, uint16_t col, int32_t a, int32_t dash)
+{
+    int32_t x, xa = pf_ox > (int32_t)c->x0 ? pf_ox : (int32_t)c->x0, xb = pf_ox + (int32_t)cv_w - 1;
+    if ((float)xb > xe)
+        xb = (int32_t)xe;
+    for (x = xa; x <= xb; x++) {
+        float m, y = pf_cy(c, (float)x, &m) + dy, h;
+        if (dash && ((x - (int32_t)c->x0) / dash) & 1)
+            continue;
+        h = 0.5f * (wpx * fm_sqrtf(1.0f + m * m) - 1.0f);
+        pf_col(x + (dy > 0.0f ? 1 : 0), y - h, y + h, col, a);
     }
 }
 
-static void pf_jack(int32_t cx, int32_t cy, int halo, uint16_t hc, uint16_t face, int plug)
+/* one cord, at its look: live (sounding) or not, its depth, picked, dimmed (another is picked), alpha scale q / 256 */
+static void pf_cable(const pf_curve_t *c, float xe, uint16_t col, int32_t depth, int live, int picked, int32_t q)
 {
-    cx -= pf_ox;
-    if (halo)                                 /* the picked cord's ends: a ring in its colour */
-        cv_disk(cx, cy, 100, hc);
-    cv_disk(cx, cy, 49, C_BLK);               /* the jack's nut, its face, the hole or the plug in it */
-    cv_disk(cx, cy, 25, face);
-    cv_disk(cx, cy, plug ? 9 : 2, C_BLK);       /* (a plug: 3 x 3; the hole: a pixel) */
+    int32_t a = live ? 120 + (depth < 0 ? -depth : depth) * 136 / 100 : 110;
+    a = a * q / 256;
+    if (picked) {
+        pf_bez(c, xe, 4.0f, 2.0f, C_BLK, 46 * q / 256, 0);   /* the shadow, the sheath, the colour, the stripes */
+        pf_bez(c, xe, 5.0f, 0.0f, C_BLK, 256 * q / 256, live ? 0 : 4);
+        pf_bez(c, xe, 3.0f, 0.0f, live ? col : rgb_mix(col, O_LIGHT, 128), 256 * q / 256, live ? 0 : 4);
+        if (depth < 0)
+            pf_bez(c, xe, 1.0f, 0.0f, O_LIGHT, 200 * q / 256, 3);
+        return;
+    }
+    pf_bez(c, xe, 2.0f, 2.0f, C_BLK, 34 * q / 256, live ? 0 : 4);
+    pf_bez(c, xe, 2.0f, 0.0f, col, a, live ? 0 : 4);
+    if (depth < 0 && live)
+        pf_bez(c, xe, 1.0f, 0.0f, O_LIGHT, a * 150 / 256, 3);
 }
 
-static void pf_render(int32_t ox, int32_t oy, int32_t w, int32_t h, const pf_t *p, const int8_t *lamp)
+static void pf_jack(int32_t cx, int32_t cy, int halo, uint16_t hc, uint16_t face, int plug, uint16_t pc)
+{
+    cx -= pf_ox;
+    cv_disk(cx + 1, cy + 1, 49, rgb_mix(C_ALU, C_BLK, 70));   /* its shadow */
+    if (halo) {                               /* the picked cord's ends: a ring in its colour, outlined */
+        cv_disk(cx, cy, 144, C_BLK);
+        cv_disk(cx, cy, 110, hc);
+    }
+    if (plug)                                 /* a plug in it: its collar in the cord's colour */
+        cv_disk(cx, cy, 81, pc);
+    cv_disk(cx, cy, 49, C_BLK);               /* the jack's nut, its face (a destination's: its lamp), the hole or the
+                                               * plug's tip (its colour) */
+    cv_disk(cx, cy, 25, face);
+    cv_disk(cx, cy, plug ? 9 : 2, plug ? pc : C_BLK);
+}
+
+/* the cables' motion: each slot's drop (since t0) and the pull of the cord it held (since g0, from gsrc to gdst) */
+static struct {
+    uint32_t t0, g0;
+    int8_t gsrc, gdst, gdep;
+    uint8_t drop, pull, glive;
+} pf_an[EASEL_MX_SLOTS];
+
+static float pf_drop_m(uint32_t dt)           /* the sag's multiple dt ms into a drop: 0 taut, over and back, 1 */
+{
+    float t = (float)dt;
+    if (dt >= PF_DROP_MS)
+        return 1.0f;
+    return 1.0f - fm_expf(-t * (1.0f / 85.0f)) * fm_cosf(t * (6.2831853f / 240.0f));
+}
+
+static void pf_render(int32_t ox, int32_t oy, int32_t w, int32_t h, const pf_t *p, const int8_t *lamp, uint32_t now)
 {                                             /* the field's pixels ox..ox+w-1, oy..oy+h-1 onto the canvas */
     int32_t i, pass, sel = p->sel, has = p->state[sel] != PAT_EMPTY;
     int32_t ss = p->src[sel], sd = p->dst[sel];
     uint8_t s_in[EASEL_MX_SRC_COUNT], d_in[EASEL_MX_DST_COUNT];
-    uint16_t core = pf_live(p, sel) ? (p->depth[sel] ? pf_pol(p->depth[sel]) : O_TICK) : O_LIGHT;
-    uint16_t ring = pf_live(p, sel) ? (p->depth[sel] ? pf_pol(p->depth[sel]) : C_BLK) : O_TICK;
+    uint16_t d_col[EASEL_MX_DST_COUNT];
+    uint16_t ring = PF_SRC_C[ss];
+    pf_curve_t c, csel;
     cv_begin((uint32_t)w, (uint32_t)h, C_ALU);
     cv_oy = -oy;
     pf_ox = ox;
     for (i = 0; i < (int32_t)EASEL_MX_SRC_COUNT; i++)
         s_in[i] = 0;
-    for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++)
+    for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++) {
         d_in[i] = 0;
+        d_col[i] = C_BLK;
+    }
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++)   /* the cords being pulled out, under the rest, fading */
+        if (pf_an[i].pull && now - pf_an[i].g0 < PF_PULL_MS) {
+            float k = (float)(now - pf_an[i].g0) / (float)PF_PULL_MS, e = k * (2.0f - k);   /* (eased out) */
+            pf_curve(i, pf_an[i].gsrc, pf_an[i].gdst, 1.0f - 0.6f * e, &c);
+            pf_cable(&c, c.x0 + (c.x1 - c.x0) * (1.0f - e), PF_SRC_C[pf_an[i].gsrc], pf_an[i].gdep, pf_an[i].glive, 0,
+                     (int32_t)(256.0f * (1.0f - e)));
+            s_in[pf_an[i].gsrc] = 1;
+        }
     for (pass = 0; pass < 2; pass++)          /* the other cords: the silent ones under the sounding ones */
         for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
-            int32_t dp = p->depth[i];
             if (p->state[i] == PAT_EMPTY)
                 continue;
-            s_in[p->src[i]] = d_in[p->dst[i]] = 1;
+            if (!pass) {
+                s_in[p->src[i]] = d_in[p->dst[i]] = 1;
+                if (!pf_live(p, i))
+                    d_col[p->dst[i]] = PF_SRC_C[p->src[i]];
+            } else if (pf_live(p, i))
+                d_col[p->dst[i]] = PF_SRC_C[p->src[i]];
             if (i == sel || pf_live(p, i) != pass)
                 continue;
-            if (pass)
-                pf_cord(p->src[i], p->dst[i], 1.0f, pf_pol(dp), 72 + (dp < 0 ? -dp : dp) * 184 / 100, 0);
-            else
-                pf_cord(p->src[i], p->dst[i], 1.0f, C_BLK, 96, 1);
+            pf_curve(i, p->src[i], p->dst[i], pf_an[i].drop ? pf_drop_m(now - pf_an[i].t0) : 1.0f, &c);
+            pf_cable(&c, c.x1, PF_SRC_C[p->src[i]], p->depth[i], pass, 0, has ? 190 : 256);
         }
     if (has) {                                /* the one picked: a cable over them */
-        pf_cord(ss, sd, 4.0f, C_BLK, 256, !pf_live(p, sel));
-        pf_cord(ss, sd, 2.0f, core, 256, !pf_live(p, sel));
+        pf_curve(sel, ss, sd, pf_an[sel].drop ? pf_drop_m(now - pf_an[sel].t0) : 1.0f, &csel);
+        pf_cable(&csel, csel.x1, PF_SRC_C[ss], p->depth[sel], pf_live(p, sel), 1, 256);
+        d_col[sd] = PF_SRC_C[ss];
     }
     for (i = 0; i < (int32_t)EASEL_MX_SRC_COUNT; i++)   /* the jacks over the cords' ends */
-        pf_jack(PF_SJ, pf_sy(i), has && i == ss, ring, C_KEY, s_in[i]);
+        pf_jack(PF_SJ, pf_sy(i), has && i == ss, ring, C_KEY, s_in[i], PF_SRC_C[i]);
     for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++) {
         int32_t l = lamp[i] < 0 ? -lamp[i] : lamp[i];
         uint16_t face = l ? rgb_mix(C_KEY, lamp[i] > 0 ? C_RED : C_NEG, 64 + l * 192 / PF_LAMP) : C_KEY;
-        pf_jack(PF_DJ, pf_dy(i), has && i == sd, ring, face, d_in[i]);
+        pf_jack(PF_DJ, pf_dy(i), has && i == sd, ring, face, d_in[i], d_col[i]);
     }
     if (ox < PF_SN + 1)                       /* the names (not in a lamp's box) */
         for (i = 0; i < (int32_t)EASEL_MX_SRC_COUNT; i++) {
@@ -5034,9 +5154,11 @@ static void pf_render(int32_t ox, int32_t oy, int32_t w, int32_t h, const pf_t *
             text_at(PF_DN - pf_ox, pf_dy(i) - cap_h(f) / 2, f, easel_mx_dst_info((uint32_t)i)->name,
                     has && i == sd ? C_BLK : C_BLUE, 0);
         }
-    {                                         /* the tag: the picked cord's depth (OFF, DUP), or EMPTY */
+    {                                         /* the tag, at the picked cable's middle: its depth (OFF, DUP), or EMPTY */
         char t[24], n[12];
-        int32_t cx = (PF_SJ + PF_DJ) / 2, cy = has ? (pf_sy(ss) + pf_dy(sd)) / 2 : PF_H / 2, tw, th = cap_h(&ES_B10) + 6;
+        int32_t cx = (PF_SJ + PF_DJ) / 2, cy, tw, th = cap_h(&ES_B10) + 6;
+        cy = has ? (int32_t)(0.25f * (csel.y0 + 2.0f * csel.yc + csel.y1) + 0.5f) : PF_H / 2;
+        cy = clamp(cy, th / 2 + 1, PF_H - 2 - th / 2);
         if (!has) {
             text_set(t, "SLOT ");
             int_text(sel + 1, n);
@@ -5111,13 +5233,61 @@ static void pf_footer(const pf_t *p, int all) /* rows 229..239: the module, the 
     ui_blit(0, O_FOOT_Y);
 }
 
+/* the cords' motion: a slot's cord made (or moved to other jacks) drops; one taken out (or moved) pulls back. Found by
+ * the table against the last frame's (pf_prev); a new page shows the field as it is, still */
+static pf_t pf_prev;
+static uint32_t pf_anim_at;                   /* when the moving cords were last drawn */
+static uint8_t pf_moving;                     /* drawn moving last time: once more at rest */
+static int pf_motion(const pf_t *p, uint32_t now, int all)   /* 1: something moves now */
+{
+    int32_t i, any = 0;
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
+        int was = pf_prev.state[i] != PAT_EMPTY, is = p->state[i] != PAT_EMPTY;
+        int moved = was && is && (pf_prev.src[i] != p->src[i] || pf_prev.dst[i] != p->dst[i]);
+        if (all) {
+            pf_an[i].drop = pf_an[i].pull = 0;
+        } else {
+            if ((!was && is) || moved) {
+                pf_an[i].drop = 1;
+                pf_an[i].t0 = now;
+            }
+            if ((was && !is) || moved) {
+                pf_an[i].pull = 1;
+                pf_an[i].g0 = now;
+                pf_an[i].gsrc = pf_prev.src[i];
+                pf_an[i].gdst = pf_prev.dst[i];
+                pf_an[i].gdep = pf_prev.depth[i];
+                pf_an[i].glive = (uint8_t)pf_live(&pf_prev, i);
+            }
+        }
+        if (pf_an[i].drop && now - pf_an[i].t0 >= PF_DROP_MS)
+            pf_an[i].drop = 0;
+        if (pf_an[i].pull && now - pf_an[i].g0 >= PF_PULL_MS)
+            pf_an[i].pull = 0;
+        any |= pf_an[i].drop | pf_an[i].pull;
+    }
+    pf_prev = *p;
+    return any;
+}
+
+static void pf_span(int32_t k, int32_t s, int32_t d, int32_t *y0, int32_t *y1)   /* the rows a moving cord may cover */
+{
+    pf_curve_t c;
+    int32_t lo, hi;
+    pf_curve(k, s, d, 1.3f, &c);              /* (its swing's furthest: 1.3 times its sag at most) */
+    lo = pf_sy(s) < pf_dy(d) ? pf_sy(s) : pf_dy(d);
+    hi = (int32_t)pf_low(c.y0, c.yc, c.y1) + 1;
+    *y0 = lo - 8 < *y0 ? lo - 8 : *y0;        /* (8: a ringed jack, the tag) */
+    *y1 = hi + 8 > *y1 ? hi + 8 : *y1;
+}
+
 static void pf_box(uint32_t now, int all)
 {
     pf_t p;
     vis_t v;
     int8_t lamp[EASEL_MX_DST_COUNT];
     uint32_t h = 2166136261u;
-    int32_t i, moved = 0;
+    int32_t i, moved = 0, moving;
     pf_take(&p);
     vis_take(&v);
     for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++) {   /* the lamps: the snapshot's sums, in steps (none yet: dark) */
@@ -5130,10 +5300,11 @@ static void pf_box(uint32_t now, int all)
     if (all || h != scr.box) {                /* the table or the slot changed: the field whole */
         if (!all && now - scr.pf_at < SCOPE_MS)
             return;                           /* (soon: no lamp meanwhile, it would show the table ahead of the rest) */
+        pf_moving = (uint8_t)pf_motion(&p, now, all);
         scr.box = h;
-        scr.pf_at = scr.lamp_at = now;
+        scr.pf_at = scr.lamp_at = pf_anim_at = now;
         pf_footer(&p, all);                   /* (the footer with the field: they show one table) */
-        pf_render(0, 0, PF_W, PF_H, &p, lamp);
+        pf_render(0, 0, PF_W, PF_H, &p, lamp, now);
         ui_blit(PF_X, PF_Y);
         for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++)
             scr.pf_lamp[i] = lamp[i];
@@ -5142,12 +5313,38 @@ static void pf_box(uint32_t now, int all)
         scr.n_box++;
         return;
     }
+    moving = pf_motion(&p, now, 0);
+    if ((moving || pf_moving) && now - pf_anim_at >= SCOPE_MS) {   /* cords moving (or just come to rest): only the
+                                                                  * rows they cover, 25 times a second at most */
+        int32_t y0 = PF_H, y1 = -1, oy, hh;
+        for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
+            if (pf_an[i].drop || (!moving && p.state[i] != PAT_EMPTY))
+                pf_span(i, p.src[i], p.dst[i], &y0, &y1);
+            if (pf_an[i].pull || !moving)
+                pf_span(i, pf_an[i].gsrc, pf_an[i].gdst, &y0, &y1);
+        }
+        if (!moving)                          /* (at rest: the whole field once, as a still page draws it) */
+            y0 = 0, y1 = PF_H - 1;
+        oy = clamp(y0, 0, PF_H - 1);
+        hh = clamp(y1, 0, PF_H - 1) - oy + 1;
+        pf_render(PF_SJ - 9, oy, PF_DJ - PF_SJ + 19, hh, &p, lamp, now);   /* (between the names: the jacks, the cords,
+                                                                              * the tag) */
+        ui_blit(PF_X + PF_SJ - 9, PF_Y + (uint32_t)oy);
+        scr.pf_px += (PF_DJ - PF_SJ + 19) * (uint32_t)hh;
+        scr.n_pfa++;
+        pf_anim_at = now;
+        pf_moving = (uint8_t)moving;
+        if (!moving)
+            for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++)
+                scr.pf_lamp[i] = lamp[i];
+        return;
+    }
     if (now - scr.lamp_at < SCOPE_MS)
         return;
     for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++) {   /* a lamp that moved: its box alone */
         if (lamp[i] == scr.pf_lamp[i])
             continue;
-        pf_render(PF_DJ - PF_LB, pf_dy(i) - PF_LB, 2 * PF_LB + 1, 2 * PF_LB + 1, &p, lamp);
+        pf_render(PF_DJ - PF_LB, pf_dy(i) - PF_LB, 2 * PF_LB + 1, 2 * PF_LB + 1, &p, lamp, now);
         ui_blit(PF_X + PF_DJ - PF_LB, PF_Y + (uint32_t)pf_dy(i) - PF_LB);
         scr.pf_lamp[i] = lamp[i];
         scr.pf_px += (2 * PF_LB + 1) * (2 * PF_LB + 1);
@@ -7161,6 +7358,10 @@ int app_expect(const char *what, int *got)
         *got = (int)(plat_ms() - scr.hm_at);
     else if (!strcmp(what, "pf_full"))       /* PATCH: the field drawn whole; a lamp's box alone; their pixels / 100 */
         *got = (int)scr.n_pf;
+    else if (!strcmp(what, "pf_anim"))       /* PATCH: the moving cords' frames drawn (rows only), since boot */
+        *got = (int)scr.n_pfa;
+    else if (!strcmp(what, "pf_moving"))     /* PATCH: cords moving now (a drop or a pull) */
+        *got = (int)pf_moving;
     else if (!strcmp(what, "pf_lamps"))
         *got = (int)scr.n_lamp;
     else if (!strcmp(what, "pf_px100"))

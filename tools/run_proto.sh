@@ -74,7 +74,7 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_pf_demo_seqcont easel_pf_demo_arp easel_ui easel_ui_env easel_ui_pulse easel_ui_seq easel_ui_patch easel_ui_home
          easel_presets easel_presets_audio easel_experiment easel_experiment_audio easel_voltage_art
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
-         easel_pattern_demo easel_pattern_edge"
+         easel_pattern_demo easel_pattern_edge easel_pf_visual"
 for t in $SCRIPTS; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log

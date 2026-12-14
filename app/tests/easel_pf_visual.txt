@@ -1,0 +1,137 @@
+# EASEL: the patch field's cables (the visual refinement). Coloured by source, sagging; a cord made drops and swings
+# to rest (420 ms), one taken out pulls back (220 ms); then still: nothing drawn. pf_moving: cords moving now;
+# pf_anim: the moving cords' frames drawn; pf_full: the field drawn whole. Screenshots: ui_pfv_*.png.
+wait 600
+tap EDIT
+wait 100
+expect page 10
+expect pf_moving 0
+
+# 1. one cord: ENV -> PITCH +60 %, its drop: just made, 60, 120, 200, 300 ms, at rest
+spin K1 1
+wait 8
+expect pf_moving 1
+shot ui_pfv_drop_000.png
+wait 52
+shot ui_pfv_drop_060.png
+wait 60
+shot ui_pfv_drop_120.png
+wait 80
+shot ui_pfv_drop_200.png
+wait 100
+shot ui_pfv_drop_300.png
+wait 200
+expect pf_moving 0
+expect pf_anim <14
+spin K3 60
+wait 100
+shot ui_pfv_one.png
+
+#    still: two seconds, nothing drawn
+mark
+wait 2000
+expect pf_moving 0
+expect pf_anim <15
+
+# 2. taken out (K4 to EMPTY): it pulls back to ENV, 100 ms in; then gone
+spin K4 -2
+wait 100
+expect pf_moving 1
+shot ui_pfv_pull_100.png
+wait 300
+expect pf_moving 0
+expect pat_state 0
+shot ui_pfv_gone.png
+
+# 3. four: MODOSC -> PM +40, PULSER -> LPG1 +70, RND1 -> TIMBRE -35 (striped: negative), SEQ -> PERIOD +25
+spin K3 40
+spin K2 1
+spin ALGO 1
+spin K1 2
+spin K3 70
+spin K2 5
+spin ALGO 1
+spin K1 3
+spin K3 -35
+spin K2 2
+spin ALGO 1
+spin K1 7
+spin K3 25
+spin K2 7
+wait 600
+expect pf_moving 0
+expect mx_used 4
+shot ui_pfv_four.png
+
+# 4. sixteen, the most the matrix holds (slots 5..16 added): every source, every destination, both polarities
+spin ALGO 1
+spin K1 1
+spin K3 50
+spin ALGO 1
+spin K1 4
+spin K3 -60
+spin K2 3
+spin ALGO 1
+spin K1 5
+spin K3 45
+spin K2 6
+spin ALGO 1
+spin K1 6
+spin K3 -30
+spin K2 4
+spin ALGO 1
+spin K1 8
+spin K3 80
+spin K2 1
+spin ALGO 1
+spin K1 1
+spin K3 -40
+spin K2 6
+spin ALGO 1
+spin K1 2
+spin K3 20
+spin ALGO 1
+spin K1 3
+spin K3 65
+spin K2 7
+spin ALGO 1
+spin K3 -55
+spin K2 4
+spin ALGO 1
+spin K1 5
+spin K3 35
+spin K2 2
+spin ALGO 1
+spin K1 7
+spin K3 -70
+spin K2 3
+spin ALGO 1
+spin K1 8
+spin K3 90
+spin K2 5
+wait 600
+expect pat_sel 16
+expect mx_used 16
+expect pf_moving 0
+shot ui_pfv_sixteen.png
+
+# 5. the cable picked among the sixteen: slot 4 (SEQ -> PERIOD), the others dimmed
+spin ALGO -12
+wait 600
+expect pat_sel 4
+shot ui_pfv_selected.png
+
+# 6. a cord moved to another destination among the sixteen: the old one pulls back as the new one drops
+spin K2 -2
+wait 90
+expect pf_moving 1
+shot ui_pfv_move_090.png
+wait 500
+expect pf_moving 0
+
+# 7. the field still with sixteen cords: two seconds, the field not drawn whole, no moving frame
+wait 100
+expect pf_ago >0
+wait 2000
+expect pf_ago >1999
+expect pf_moving 0
