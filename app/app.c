@@ -1629,8 +1629,29 @@ static const char *const PK_NAME[PK_KINDS] = {"INIT", "FACTORY", "USER"};
 #define FACT_N 32
 #define USER_N 64
 #define USER_BANKS 5
-static const char *const FACT_NAME[FACT_N] = {"TEST PLUCK", "TEST DRONE", "TEST PULSER", "TEST RANDOM", "TEST SEQ",
-                                              "TEST MATRIX", "TEST MACROS", "TEST REVERB"};   /* the rest: reserved */
+/* the factory slots: FACTORY COLLECTION 01 (app/easel_factory.h), 32 sounds. The host simulator's tests keep their
+ * eight TEST presets in the factory slots instead (fixtures: what the tests and their WAVs were made with), unless a
+ * script asks for the collection ("factory collection"); the device firmware holds no TEST preset */
+#include "easel_factory.h"
+typedef char fc_fits[(int32_t)(sizeof FC / sizeof FC[0]) == FACT_N && Q_COUNT == 48 ? 1 : -1];
+#ifdef PLAT_HOST
+#define FIX_N 8
+static const char *const FIX_NAME[FIX_N] = {"TEST PLUCK", "TEST DRONE", "TEST PULSER", "TEST RANDOM", "TEST SEQ",
+                                            "TEST MATRIX", "TEST MACROS", "TEST REVERB"};
+static uint8_t pr_fixtures = 1;               /* 1: the TEST fixtures in the factory slots (the tests' default) */
+#else
+#define pr_fixtures 0
+#endif
+static const char *fact_name(int32_t n)       /* factory slot n's name, 0: none there */
+{
+    if (n < 0 || n >= FACT_N)
+        return 0;
+#ifdef PLAT_HOST
+    if (pr_fixtures)
+        return n < FIX_N ? FIX_NAME[n] : 0;
+#endif
+    return FC[n].name;
+}
 enum { PS_EMPTY = EASEL_PR_EMPTY, PS_OK = EASEL_PR_OK, PS_BAD = EASEL_PR_BAD };
 static uint8_t pr_kind, pr_mod;               /* the preset in use; its edit buffer differs from its stored form */
 static int32_t pr_num;
@@ -1682,13 +1703,41 @@ static void pr_set_cord(easel_preset_t *p, int k, int s, int d, int depth)
     p->cord[k].src = (uint8_t)s, p->cord[k].dst = (uint8_t)d, p->cord[k].state = PAT_ON, p->cord[k].depth = (int8_t)depth;
 }
 
-/* the factory slots: technical presets for the tests, named TEST (not the instrument's sounds: those come later) */
+/* a collection's preset: INIT, then what it changes; its own macros (INIT's replaced), cords, seed */
+static void pr_fc_preset(int32_t n, easel_preset_t *p)
+{
+    const fc_t *f = &FC[n];
+    uint32_t i, j;
+    pr_init_preset(p);
+    pr_name_set(p->name, f->name);
+    p->wave = f->wave;
+    p->seq_pulses = f->pulses;
+    p->seed = f->seed;
+    for (i = 0; i < sizeof f->p / sizeof f->p[0] && f->p[i].q; i++)
+        p->p[f->p[i].q - 1u] = f->p[i].v;
+    for (i = 0; i < sizeof f->c / sizeof f->c[0] && f->c[i].s; i++)
+        pr_set_cord(p, (int)i, f->c[i].s - 1, f->c[i].d, f->c[i].depth);
+    for (i = 0; i < MACROS; i++) {
+        for (j = 0; j < MSLOTS; j++) {
+            p->as[i][j].target = f->m[i][j].q;   /* (a number + 1: the record's own way) */
+            p->as[i][j].depth = f->m[i][j].q ? f->m[i][j].depth : 0;
+        }
+        p->mpos[i] = f->pos[i];
+    }
+}
+
 static int pr_fact_preset(int32_t n, easel_preset_t *p)   /* 1: a preset there */
 {
-    if (n < 0 || n >= FACT_N || !FACT_NAME[n])
+    if (!fact_name(n))
         return 0;
+    if (!pr_fixtures) {
+        pr_fc_preset(n, p);
+        return 1;
+    }
+#ifdef PLAT_HOST
+    /* the TEST fixtures: technical presets for the tests (the host's only) */
     pr_init_preset(p);
-    pr_name_set(p->name, FACT_NAME[n]);
+    pr_name_set(p->name, FIX_NAME[n]);
     p->seed = 0x7E570000u + (uint32_t)n;
     switch (n) {
     case 0:  p->p[14] = LPG_BOTH; p->p[13] = 13; break;                                /* PLUCK: LPG 1 both, 200 ms */
@@ -1704,6 +1753,7 @@ static int pr_fact_preset(int32_t n, easel_preset_t *p)   /* 1: a preset there *
              p->as[3][1].target = 38 + 1; p->as[3][1].depth = 60; p->mpos[0] = 50; break;
     default: p->p[37] = 60; p->p[38] = 10; p->p[39] = 30; break;                         /* REVERB */
     }
+#endif
     return 1;
 }
 
@@ -2325,7 +2375,7 @@ static int pp_state(int32_t kind, int32_t num)   /* a slot: PS_OK, PS_EMPTY, PS_
     if (kind == PK_INIT)
         return PS_OK;
     if (kind == PK_FACT)
-        return num >= 0 && num < FACT_N && FACT_NAME[num] ? PS_OK : PS_EMPTY;
+        return fact_name(num) ? PS_OK : PS_EMPTY;
     return num >= 0 && num < USER_N ? pr_ust[num] : PS_EMPTY;
 }
 static const char *pp_name(int32_t kind, int32_t num)
@@ -2333,7 +2383,7 @@ static const char *pp_name(int32_t kind, int32_t num)
     if (kind == PK_INIT)
         return "INIT";
     if (kind == PK_FACT)
-        return num >= 0 && num < FACT_N && FACT_NAME[num] ? FACT_NAME[num] : "";
+        return fact_name(num) ? fact_name(num) : "";
     return num >= 0 && num < USER_N ? pr_uname[num] : "";
 }
 
@@ -6804,6 +6854,116 @@ void app_file_changed(uint32_t obj)      /* the computer replaced the settings: 
 }
 
 #ifdef PLAT_HOST
+/* FACTORY COLLECTION 01's checks (the host's): preset n as the collection stores it, against the instrument's rules.
+ * Each issue counted: a name not 1..12 of the faces' characters, or another preset's; a parameter past its range; a cord
+ * out of the matrix; a macro's target that is not a macro's, a depth of 0; an assignment with nothing to move (its
+ * module off in that preset: the pulser's PERIOD with the pulser off, random amounts with nothing drawing, the stages'
+ * amounts with the stages still, GLIDE with portamento off, the spring's DECAY / DAMP with no reverb anywhere, the
+ * envelope's times with nothing following it, PW without the pulse wave, PITMOD without a slow free modulator, LEVEL2
+ * with channel 2 below hearing, RATIO with nothing tracking it); one whose last fifth of travel moves nothing (the
+ * target at its end before 80 %). fc_why: the last issue's preset and kind (tests: what failed) */
+static int32_t fc_why;
+static int fc_v(const easel_preset_t *p, int32_t q) { return p->p[q]; }
+static int fc_has_cord(const easel_preset_t *p, int src, int dst)   /* (-1: any) */
+{
+    int32_t i;
+    for (i = 0; i < (int32_t)EASEL_PR_CORDS; i++)
+        if (p->cord[i].state == PAT_ON && (src < 0 || p->cord[i].src == src) && (dst < 0 || p->cord[i].dst == dst))
+            return 1;
+    return 0;
+}
+static int fc_macro_on(const easel_preset_t *p, int32_t q)   /* a macro moves q */
+{
+    int32_t m, k;
+    for (m = 0; m < (int32_t)MACROS; m++)
+        for (k = 0; k < (int32_t)MSLOTS; k++)
+            if (p->as[m][k].target == q + 1)
+                return 1;
+    return 0;
+}
+static int fc_alive(const easel_preset_t *p, int32_t q)   /* 1: moving q is heard in this preset */
+{
+    int pulser = fc_v(p, Q_PULSE) != EASEL_PULSER_OFF, seq = fc_v(p, Q_SADV) != ADV_OFF;
+    int rt = fc_v(p, Q_RTRIG), draws = rt == TRIG_KEYS || rt == TRIG_BOTH || (rt == TRIG_PULSE && pulser) ||
+                                       (rt == TRIG_SEQ && seq);
+    int freeslow = fc_v(p, Q_MMODE) == MODE_FREE && fc_v(p, Q_MNOTE) < 20;   /* (under ~ 26 Hz) */
+    int env = (fc_v(p, Q_LPG1) != LPG_OFF && fc_v(p, Q_SRC1) == SRC_ENV) ||
+              (fc_v(p, Q_LEV2) > 0 && fc_v(p, Q_SRC2) == SRC_ENV) || fc_has_cord(p, EASEL_MX_SRC_ENV, -1);
+    switch (q) {
+    case Q_PER:    return pulser;
+    case Q_RPIT:
+    case Q_RTIM:   return draws;
+    case Q_SPIT:
+    case Q_STIM:   return seq;
+    case Q_GLIDE:  return fc_v(p, Q_PORTA) != PORTA_OFF;
+    case Q_RDEC:
+    case Q_DAMP:   return fc_v(p, Q_RVB) > 0 || fc_macro_on(p, Q_RVB);
+    case Q_ATK:
+    case Q_DEC:    return env;
+    case Q_PW:     return p->wave == EASEL_WAVE_PULSE;
+    case Q_PITMOD: return freeslow;
+    case Q_LEV2:   return !freeslow;
+    case Q_RATIO:  return fc_v(p, Q_MMODE) == MODE_TRACK && (fc_v(p, Q_PM) > 0 || fc_v(p, Q_AM) > 0 || fc_v(p, Q_LEV2) > 0 ||
+                          fc_v(p, Q_TIMMOD) > 0 || fc_macro_on(p, Q_PM) || fc_macro_on(p, Q_AM) ||
+                          fc_has_cord(p, -1, EASEL_MX_DST_PM) || fc_has_cord(p, -1, EASEL_MX_DST_AM));
+    default:       return 1;
+    }
+}
+static int32_t fc_audit(int32_t n)
+{
+    static easel_preset_t a, b;
+    int32_t i, j, k, bad = 0, len = 0;
+    if (n < 0 || n >= FACT_N)
+        return 1;
+    pr_fc_preset(n, &a);
+    for (i = 0; FC[n].name[i]; i++, len++)
+        if (!((FC[n].name[i] >= 'A' && FC[n].name[i] <= 'Z') || (FC[n].name[i] >= '0' && FC[n].name[i] <= '9') ||
+              FC[n].name[i] == ' '))
+            bad++, fc_why = n * 100 + 1;
+    if (len < 1 || len > (int32_t)EASEL_PR_NAME_MAX || FC[n].name[0] == ' ' || FC[n].name[len - 1] == ' ')
+        bad++, fc_why = n * 100 + 1;
+    for (j = 0; j < FACT_N; j++)
+        if (j != n && text_same(FC[j].name, FC[n].name))
+            bad++, fc_why = n * 100 + 2;
+    for (i = 0; i < (int32_t)(sizeof FC[n].p / sizeof FC[n].p[0]) && FC[n].p[i].q; i++) {
+        int32_t q = FC[n].p[i].q - 1, v = FC[n].p[i].v;
+        if (q >= PRM_N || v < prm_lo(q) || v > prm_hi(q))
+            bad++, fc_why = n * 100 + 3;
+    }
+    if (FC[n].wave >= WAVES)
+        bad++, fc_why = n * 100 + 3;
+    for (i = 0; i < (int32_t)(sizeof FC[n].c / sizeof FC[n].c[0]) && FC[n].c[i].s; i++)
+        if (FC[n].c[i].s - 1 >= EASEL_MX_SRC_COUNT || FC[n].c[i].d >= EASEL_MX_DST_COUNT || !FC[n].c[i].depth ||
+            FC[n].c[i].depth < -100 || FC[n].c[i].depth > 100)
+            bad++, fc_why = n * 100 + 4;
+    for (i = 0; i < (int32_t)MACROS; i++) {
+        int any = 0;
+        for (k = 0; k < (int32_t)MSLOTS; k++) {
+            int32_t t = a.as[i][k].target, d = a.as[i][k].depth, q, span, base, end;
+            if (!t)
+                continue;
+            any = 1;
+            q = t - 1;
+            if (q >= PRM_N || !PRM_T[q].name || !d || d < -100 || d > 100) {
+                bad++, fc_why = n * 100 + 5;
+                continue;
+            }
+            if (!fc_alive(&a, q))
+                bad++, fc_why = n * 100 + 6;
+            span = prm_hi(q) - prm_lo(q);
+            base = prm_clamp(q, a.p[q]);
+            end = base + d * span * 80 / 10000;   /* at 80 % */
+            if ((d > 0 && end >= prm_hi(q) && base + d * span / 100 > prm_hi(q)) ||
+                (d < 0 && end <= prm_lo(q) && base + d * span / 100 < prm_lo(q)))
+                bad++, fc_why = n * 100 + 7;
+        }
+        if (!any || a.mpos[i] > 100)
+            bad++, fc_why = n * 100 + 8;
+    }
+    (void)b;
+    return bad;
+}
+
 /* the presets' tests: damage what is stored, as a failing flash or another firmware would (the store's own CRC and
  * A/B copies are fm1-base's: these reach past them, to the app's own checks). pr_damage_rec U BYTE: user preset U's
  * record (1..64), one byte flipped, its CRC left; pr_newer_rec U: its version made newer (its CRC made right);
@@ -6836,6 +6996,16 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
             pr_buf[5] ^= 0x40u;
             plat_store_save(OBJ_BANK0 + (uint32_t)bk, pr_buf, (uint32_t)n);
         }
+        return 1;
+    }
+    if (!strcmp(cmd, "factory")) {              /* factory collection | fixtures: what the factory slots hold (the
+                                                 * TEST fixtures: the tests' default); the preset in use stays as it is */
+        if (!strcmp(a, "collection"))
+            pr_fixtures = 0;
+        else if (!strcmp(a, "fixtures"))
+            pr_fixtures = 1;
+        else
+            return 0;
         return 1;
     }
     if (!strcmp(cmd, "panic")) {                /* app_panic, as the platform calls it (before an update, a restart, a
@@ -7358,7 +7528,31 @@ int app_expect(const char *what, int *got)
         *got = (int)(plat_ms() - scr.hm_at);
     else if (!strcmp(what, "pf_full"))       /* PATCH: the field drawn whole; a lamp's box alone; their pixels / 100 */
         *got = (int)scr.n_pf;
-    else if (!strcmp(what, "pf_anim"))       /* PATCH: the moving cords' frames drawn (rows only), since boot */
+    else if (!strcmp(what, "fc_audit"))      /* FACTORY COLLECTION 01: the issues found in all 32 (fc_audit) */
+    {
+        int32_t i, n = 0;
+        for (i = 0; i < FACT_N; i++)
+            n += fc_audit(i);
+        *got = n;
+    } else if (!strncmp(what, "fc_audit", 8))   /* fc_auditN: preset N's (1..32) */
+        *got = fc_audit(atoi(what + 8) - 1);
+    else if (!strcmp(what, "fc_why"))        /* the last issue: preset x 100 + kind */
+        *got = fc_why;
+    else if (!strcmp(what, "fc_fixtures"))   /* 1: the TEST fixtures in the factory slots */
+        *got = pr_fixtures;
+    else if (!strcmp(what, "fc_finite"))     /* 1: the engine's state all finite numbers (the voice, the envelope, the
+                                               * cells, the matrix, random, the oscillator's pitch) */
+    {
+        int32_t i, ok = 1;
+        float f[8] = {cur_hz, voice_level, gain_now, lpg_level, env.level, press_sm, seq_sm, tail_vel};
+        for (i = 0; i < 8; i++)
+            ok &= f[i] == f[i] && f[i] < 1e30f && f[i] > -1e30f;
+        for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++)
+            ok &= mx.out[i] == mx.out[i] && mx.out[i] <= 1.0f && mx.out[i] >= -1.0f;
+        for (i = 0; i < (int32_t)EASEL_RND_N; i++)
+            ok &= rnd.v[i] == rnd.v[i] && rnd.sm[i] == rnd.sm[i];
+        *got = ok;
+    } else if (!strcmp(what, "pf_anim"))       /* PATCH: the moving cords' frames drawn (rows only), since boot */
         *got = (int)scr.n_pfa;
     else if (!strcmp(what, "pf_moving"))     /* PATCH: cords moving now (a drop or a pull) */
         *got = (int)pf_moving;

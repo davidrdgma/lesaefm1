@@ -74,7 +74,9 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_pf_demo_seqcont easel_pf_demo_arp easel_ui easel_ui_env easel_ui_pulse easel_ui_seq easel_ui_patch easel_ui_home
          easel_presets easel_presets_audio easel_experiment easel_experiment_audio easel_voltage_art
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
-         easel_pattern_demo easel_pattern_edge easel_pf_visual"
+         easel_pattern_demo easel_pattern_edge easel_pf_visual
+         easel_factory easel_factory_demo"
+mkdir -p app/build/host/factory                                     # (FACTORY COLLECTION 01's demonstrations)
 for t in $SCRIPTS; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log
@@ -259,6 +261,8 @@ python3 tools/analyse_step.py $H/pr_load_drone.wav at=400,801,1202,1603,2004 rat
 python3 tools/analyse_mix.py $H/pr_load_drone.wav full=0:0 lr=1:1
 python3 tools/analyse_step.py $H/po_browse.wav at=400,801,1202 ratio=:1.15     # 3 loads under the overlay: no step
 python3 tools/analyse_mix.py $H/po_browse.wav full=0:0 lr=1:1
+echo "FACTORY COLLECTION 01: the 32 demonstrations (levels, peaks, DC, clips, silences, the macros heard, all different)"
+python3 tools/analyse_factory.py app/build/host/factory --check
 echo "the pattern sequencer: a LIVE take and a STEP one heard at their times; nothing left sounding after a stop; the demos"
 python3 tools/analyse_lpg.py $H/ptn_live_play.wav onsets=7:7 onset_min_gap_ms=244:256 onset_max_gap_ms=495:515   # 250 .. 505
 python3 tools/analyse_lpg.py $H/ptn_step_play.wav onsets=8:8 onset_min_gap_ms=120:131 onset_max_gap_ms=369:381   # 125 .. 375
@@ -325,7 +329,7 @@ SAN_EXTRA=-fno-sanitize=shift-base CC="$ROOT/tools/cc_san.sh" python3 "$BASE/too
   || { cat build/host_build_san.out; echo "FAIL: sanitized host build"; exit 1; }
 mv app/build/host/easelproto_host build/easelproto_host_san
 mv build/easelproto_host.plain app/build/host/easelproto_host
-mkdir -p build/san
+mkdir -p build/san build/san/factory
 for t in $SCRIPTS; do
   build/easelproto_host_san app/tests/$t.txt build/san > build/san_$t.log 2>&1 || { tail -30 build/san_$t.log; echo "FAIL: san $t"; exit 1; }
   ! grep -q FAIL build/san_$t.log
