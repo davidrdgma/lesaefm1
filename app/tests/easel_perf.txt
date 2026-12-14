@@ -209,7 +209,9 @@ spin K1 -2
 wait 30
 expect porta 0
 key 16 down 100
-wait 20
+wait 4
+press PLAY
+wait 14
 expect pitch100 44000
 key 16 up
 wait 300
@@ -230,7 +232,9 @@ wait 30
 spin K2 30
 wait 30
 expect seq_val1 30
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 296
 expect pitch100 55437
 press HOME
@@ -245,16 +249,20 @@ wait 100
 expect seq_cont 1
 expect pitch100 54170
 wav seq_cont.wav
-wait 600
+wait 31
+press PLAY
+wait 567
 wavstop
 spin K4 -1
 wait 30
 expect seq_cont 0
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 30
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 expect page 5
@@ -297,7 +305,7 @@ wait 30
 expect lpg1_src 2
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 spin K1 2

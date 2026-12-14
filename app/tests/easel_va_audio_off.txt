@@ -3,7 +3,9 @@
 # pulses) on the drone, 42 s recorded: VOLTAGE ART (on: the OSCILLOSCOPE, its capture running) up after 30 s of hands
 # off, then a knob (OSC's FOLD) takes it away and acts. tools/run_proto.sh: va_audio_on.wav and va_audio_off.wav are
 # the same bytes (VOLTAGE ART changes nothing of the sound, the sequences or the modulations)
-wait 592
+wait 9
+press PLAY
+wait 581
 press HOME
 release HOME
 press GLO
@@ -15,7 +17,9 @@ release HOME
 spin SELECT 1
 spin K1 1
 spin K2 5
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect pr_num 6
 expect va_mode 4
@@ -31,10 +35,14 @@ press SEL
 release SEL
 wait 1
 spin K3 25
-wait 2000
+wait 1400
+press PLAY
+wait 598
 wavstop
 expect va_on 0
 expect fold 25
-tap PLAY
+wait 38
+release PLAY
+wait 40
 expect kdrop 0
 expect ev_dropped 0

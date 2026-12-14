@@ -52,7 +52,9 @@ wav t4_both_e4.wav
 wait 400
 wavstop
 key 11 up
-wait 50
+wait 40
+press PLAY
+wait 8
 expect held 1
 expect note 60
 expect velq 40
@@ -80,13 +82,17 @@ wait 50
 expect note -1
 
 # 5. PLAY is independent of the keyboard
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 30
 expect drone 1
 expect note -1
 expect pitch100 39200
 wav t5_drone_g4.wav
-wait 400
+wait 304
+press PLAY
+wait 94
 wavstop
 key 7 down
 wait 50
@@ -100,7 +106,9 @@ expect pitch100 26163
 wav t5_drone_after_key.wav
 wait 400
 wavstop
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 0
 wav t5_off.wav
@@ -108,10 +116,15 @@ wait 200
 wavstop
 key 11 down
 wait 30
-tap PLAY
+# (PLAY is held for the drone since the pattern sequencer: two holds, the times after them later by 1.2 s)
+press PLAY
+wait 600
+release PLAY
 wait 30
 expect drone 1
-tap PLAY
+press PLAY
+wait 600
+release PLAY
 wait 30
 expect drone 0
 expect note 64

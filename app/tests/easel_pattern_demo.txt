@@ -1,0 +1,223 @@
+# EASEL phase 2: the pattern sequencer's four demonstrations (the factory pluck, F1 TEST PLUCK), each a WAV checked by
+# tools/run_proto.sh:
+#   demo_ptn_live.wav    a LIVE take played back twice: ten notes of their own lengths, loudness and silences
+#   demo_ptn_step.wav    a STEP take, 1/8: C4 E4 G4 . C5 . G4 E4 D4 F4 A4 . D5 . A4 F4, twice
+#   demo_ptn_vseq.wav    the STEP pattern with the five-stage sequencer on the pulser (CYCLE 400 ms against the 250 ms
+#                        steps): its stages move the timbre (fold) across the notes, a cross-rhythm
+#   demo_ptn_manual.wav  a LIVE bass line (two octaves down) playing, a tune played over it on the keys: the hands
+#                        first, the bass back when they let go
+wait 600
+spin PRESET 1
+wait 1600
+expect pr_kind 1
+expect pr_num 1
+
+# 1. LIVE: REC, ten notes as they come, REC; PLAY: two loops (16 steps, 2 s)
+tap REC
+wait 30
+key 7 down 110
+wait 178
+key 7 up
+wait 60
+key 11 down 70
+wait 98
+key 11 up
+key 14 down 90
+wait 238
+key 14 up
+wait 120
+key 16 down 127
+wait 58
+key 16 up
+wait 60
+key 14 down 50
+wait 58
+key 14 up
+wait 60
+key 11 down 80
+wait 228
+key 11 up
+wait 100
+key 12 down 100
+wait 118
+key 12 up
+key 9 down 60
+wait 118
+key 9 up
+wait 50
+key 7 down 120
+wait 140
+key 4 down 90
+wait 58
+key 7 up
+wait 178
+key 4 up
+wait 64
+tap REC
+wait 30
+expect ptn_n 10
+expect ptn_steps 16
+tap PLAY
+wav demo_ptn_live.wav
+wait 4000
+wavstop
+tap PLAY
+wait 600
+
+# 2. STEP at 1/8: sixteen steps, two with silences between, each note 3/4 of its step (187 ms)
+tap SEQ
+spin SELECT -1
+spin K1 1
+spin K3 -2
+wait 30
+expect page 19
+expect ptn_mode 1
+expect ptn_div 1
+tap REC
+wait 30
+tapkey 7 100
+tapkey 11 90
+tapkey 14 80
+spin ALGO 1
+tapkey 19 110
+spin ALGO 1
+tapkey 14 80
+tapkey 11 90
+tapkey 9 100
+tapkey 12 90
+tapkey 16 80
+spin ALGO 1
+tapkey 21 110
+spin ALGO 1
+tapkey 16 80
+tapkey 12 90
+wait 30
+expect ptn_cur 16
+tap REC
+wait 30
+expect ptn_n 12
+expect ptn_steps 16
+tap PLAY
+wav demo_ptn_step.wav
+wait 8000
+wavstop
+tap PLAY
+wait 600
+
+# 3. with the five-stage sequencer: the pulser CYCLE 400 ms advances it (ADVANCE PULSE), its value onto the fold
+#    (TIMBRE 70 %); the pattern as in 2
+tap LFO
+spin K1 2
+spin K2 2
+wait 30
+expect pulser 2
+expect period_ms 400
+tap SEQ
+spin SELECT 1
+wait 30
+expect page 5
+spin K1 2
+spin K4 70
+wait 30
+expect seq_adv 2
+expect seq_tim 70
+tap PLAY
+wav demo_ptn_vseq.wav
+wait 8000
+wavstop
+tap PLAY
+wait 30
+spin K1 -2
+spin K4 -70
+tap LFO
+spin K1 -2
+spin K2 -2
+wait 600
+
+# 4. a LIVE bass two octaves down: A1 0..0.6 s, D2 0.7..1.1, G1 1.2..1.6, E2 1.6..1.9 (a 2 s loop), then played over:
+#    a tune on the keys (p: the pattern's time), its notes over the bass's (theirs not heard, not struck) and between
+#    them; the bass back each time the hands let go while a bass note lasts (A1 at 0.52 s, G1 at 1.46, D2 at 2.77)
+tap SEQ
+spin SELECT -1
+spin K1 -1
+spin K3 2
+wait 30
+expect page 19
+expect ptn_mode 0
+expect ptn_div 3
+tap OCT-
+tap OCT-
+wait 30
+expect octave -2
+tap REC
+wait 30
+key 4 down 100
+wait 598
+key 4 up
+wait 98
+key 9 down 90
+wait 398
+key 9 up
+wait 98
+key 2 down 100
+wait 398
+key 2 up
+key 11 down 80
+wait 298
+key 11 up
+wait 50
+tap REC
+wait 30
+expect ptn_n 4
+expect ptn_steps 16
+tap OCT+
+tap OCT+
+wait 30
+expect octave 0
+tap PLAY
+wav demo_ptn_manual.wav
+wait 300
+key 16 down 100
+wait 150
+expect note 69
+key 16 up
+wait 30
+expect note 33
+wait 300
+key 19 down 90
+wait 200
+key 19 up
+key 21 down 110
+wait 400
+expect note 74
+expect ptn_note 31
+key 21 up
+wait 30
+expect note 31
+wait 500
+key 14 down 80
+wait 200
+key 14 up
+key 16 down 100
+wait 600
+key 16 up
+wait 30
+expect note 38
+wait 800
+key 12 down 90
+wait 150
+key 12 up
+key 11 down 90
+wait 150
+key 11 up
+key 9 down 100
+wait 500
+key 9 up
+wait 700
+wavstop
+tap PLAY
+wait 30
+expect ptn_state 0
+expect note -1
+expect store_writes 0
+expect kdrop 0

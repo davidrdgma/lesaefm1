@@ -1,6 +1,7 @@
 # EASEL prototype: boot state, PLAY drone, K1..K4 (modulation: ratio, PM, fold, AM) start at zero and do not pitch
 # (keyboard tests: easel_keys.txt; the modulation's sound: easel_mod.txt)
-wait 595
+press PLAY
+wait 593
 shot boot.png
 press SEL
 release SEL
@@ -15,7 +16,9 @@ expect ratio1000 1000
 expect pm100 0
 expect fold 0
 expect am 0
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 30
 expect drone 1
 peakreset
@@ -41,7 +44,9 @@ expect pm100 0
 expect fold 0
 expect am 0
 wav a220_after_k.wav
-wait 500
+wait 28
+press PLAY
+wait 470
 wavstop
 spin K1 -100
 wait 30
@@ -64,7 +69,9 @@ expect pm100 0
 expect fold 0
 expect am 0
 expect pitch100 22000
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 0
 expect kdrop 0

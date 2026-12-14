@@ -96,7 +96,9 @@ wait 1300
 key 11 down 110
 wait 30
 key 11 up
-wait 5000
+wait 4975
+press PLAY
+wait 23
 wavstop
 
 # 3. a dark drone: A2 (octave -1), triangle, ratio 0.5, PM 0.45, fold 15 %; LPG 1 LPF, attack 1.5 s, decay 3 s;
@@ -141,9 +143,15 @@ expect rvb_decay_ms 8000
 expect rvb_damp 85
 expect rvb_char 60
 wav demo_rvb_drone.wav
-tap PLAY
-wait 6000
-tap PLAY
+wait 38
+release PLAY
+wait 40
+wait 5400
+press PLAY
+wait 598
+wait 38
+release PLAY
+wait 40
 wait 7000
 wavstop
 expect drone 0

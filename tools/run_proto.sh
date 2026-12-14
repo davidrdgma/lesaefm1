@@ -54,8 +54,11 @@ tail -1 build/test_preset.log
 $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_mutate core/tests/test_mutate.c core/easel_mutate.c -lm
 build/test_mutate > build/test_mutate.log || { cat build/test_mutate.log; echo "FAIL: test_mutate"; exit 1; }
 tail -1 build/test_mutate.log
+$CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_pattern core/tests/test_pattern.c core/easel_pattern.c -lm
+build/test_pattern > build/test_pattern.log || { cat build/test_pattern.log; echo "FAIL: test_pattern"; exit 1; }
+tail -2 build/test_pattern.log
 echo "== 2/17 core has no undefined symbols (no libm, no libc calls)"
-for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring easel_matrix easel_glide easel_arp easel_clock easel_preset easel_mutate; do
+for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring easel_matrix easel_glide easel_arp easel_clock easel_preset easel_mutate easel_pattern; do
   $CC -std=c99 -O2 -c core/$f.c -o build/$f.o
   if nm build/$f.o | grep -q " U "; then echo "FAIL: $f.o needs: $(nm build/$f.o | grep ' U ')"; exit 1; fi
 done
@@ -70,7 +73,8 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_mx_demo_organic easel_mx_demo_seqgen easel_mx_demo_drone easel_perf easel_pf_demo_press easel_pf_demo_porta
          easel_pf_demo_seqcont easel_pf_demo_arp easel_ui easel_ui_env easel_ui_pulse easel_ui_seq easel_ui_patch easel_ui_home
          easel_presets easel_presets_audio easel_experiment easel_experiment_audio easel_voltage_art
-         easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui"
+         easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
+         easel_pattern_demo easel_pattern_edge"
 for t in $SCRIPTS; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log
@@ -255,6 +259,16 @@ python3 tools/analyse_step.py $H/pr_load_drone.wav at=400,801,1202,1603,2004 rat
 python3 tools/analyse_mix.py $H/pr_load_drone.wav full=0:0 lr=1:1
 python3 tools/analyse_step.py $H/po_browse.wav at=400,801,1202 ratio=:1.15     # 3 loads under the overlay: no step
 python3 tools/analyse_mix.py $H/po_browse.wav full=0:0 lr=1:1
+echo "the pattern sequencer: a LIVE take and a STEP one heard at their times; nothing left sounding after a stop; the demos"
+python3 tools/analyse_lpg.py $H/ptn_live_play.wav onsets=7:7 onset_min_gap_ms=244:256 onset_max_gap_ms=495:515   # 250 .. 505
+python3 tools/analyse_lpg.py $H/ptn_step_play.wav onsets=8:8 onset_min_gap_ms=120:131 onset_max_gap_ms=369:381   # 125 .. 375
+python3 tools/analyse_lpg.py $H/ptn_stopped.wav silent_ms=1400: peak=:0                   # stopped: digital silence
+python3 tools/analyse_rnd.py $H/demo_ptn_step.wav steps 220 3,7,10,15,10,7,5,8,12,17,12,8 cyclic plateaus=20: match=1:1
+python3 tools/analyse_rnd.py $H/demo_ptn_step.wav timbre spread=:11               # the pluck alone ...
+python3 tools/analyse_rnd.py $H/demo_ptn_vseq.wav timbre spread=13:               # ... and the five-stage sequencer on its fold
+python3 tools/analyse_lpg.py $H/demo_ptn_live.wav onsets=12:                       # (legato and quick notes: fewer onsets heard)
+python3 tools/analyse_lpg.py $H/demo_ptn_manual.wav onsets=24:
+for w in demo_ptn_live demo_ptn_step demo_ptn_vseq demo_ptn_manual; do python3 tools/analyse_mix.py $H/$w.wav peak=:-6 full=0:0 lr=1:1; done
 torn() {   # torn SIM: a SAVE cut by a power loss half way (the store's copy B torn two ways), booted: the save before
   $1 app/tests/easel_presets_torn1.txt $2 > build/torn1.log 2>&1 && ! grep -q FAIL build/torn1.log \
     || { cat build/torn1.log; echo "FAIL: easel_presets_torn1"; exit 1; }
@@ -300,6 +314,7 @@ san test_matrix core/easel_matrix.c core/easel_cx.c core/easel_wave.c core/easel
 san test_perf core/easel_glide.c core/easel_arp.c core/easel_clock.c core/easel_matrix.c
 san test_preset core/easel_preset.c
 san test_mutate core/easel_mutate.c
+san test_pattern core/easel_pattern.c
 echo "core tests: ok"
 chmod +x tools/cc_san.sh                                            # (an editor may drop the bit)
 cp app/build/host/easelproto_host build/easelproto_host.plain      # the plain simulator stays where it was
@@ -318,4 +333,5 @@ done
 torn build/easelproto_host_san build/san > /dev/null
 cmp build/san/va_audio_on.wav build/san/va_audio_off.wav || { echo "FAIL: san: VOLTAGE ART changed the sound"; exit 1; }
 echo "scripted runs: ok"
-echo "all ok. Listen: explorer.exe app/build/host  (demo_pf_press, demo_pf_porta, demo_pf_seqcont, demo_pf_arp .wav)"
+echo "all ok. Listen: explorer.exe app/build/host  (demo_pf_press, demo_pf_porta, demo_pf_seqcont, demo_pf_arp .wav;"
+echo "  the pattern sequencer: demo_ptn_live, demo_ptn_step, demo_ptn_vseq, demo_ptn_manual .wav)"

@@ -8,7 +8,9 @@
 #                        clipping, the level within -6 dBFS (analyse_mix.py)
 #   ex_recall.wav        INIT (a sine): a mutation at 80 %, then RECALL; ex_recall_after.wav: a sine again (analyse_mod,
 #                        analyse_wav), the transitions without a click (analyse_step)
-wait 600
+wait 244
+press PLAY
+wait 354
 tap LFO
 spin K1 2
 spin K2 1
@@ -19,7 +21,9 @@ press SEQ
 release SEQ
 wait 76
 spin K1 2
-tap PLAY
+wait 38
+release PLAY
+wait 40
 press HOME
 release HOME
 spin SELECT -1
@@ -48,17 +52,23 @@ spin K4 1
 wait 300
 mark
 wav ex_freeze_held.wav
-wait 1500
+wait 901
+press PLAY
+wait 597
 wavstop
 expect rnd_since 0
 expect pulses_since >3
 expect steps_since >3
 spin K4 -1
-tap PLAY
+wait 38
+release PLAY
+wait 40
 press LFO
 release LFO
 spin SELECT 1
-wait 75
+wait 47
+press PLAY
+wait 26
 spin K1 -2
 spin K2 -1
 spin SELECT 1
@@ -82,7 +92,9 @@ spin K2 1
 wait 300
 expect pr_name_is_TEST_DRONE 1
 spin SELECT 2
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 1500
 expect page 17
 spin K1 1
@@ -103,12 +115,18 @@ spin K3 1
 wait 800
 spin K1 -1
 spin K1 -1
-wait 1200
+wait 600
+press PLAY
+wait 598
 wavstop
 expect ex_same 1
 expect ex_recalls 1
-tap PLAY
-wait 1500
+wait 38
+release PLAY
+wait 40
+wait 1203
+press PLAY
+wait 295
 
 # RECALL to a sine
 spin SELECT 2
@@ -116,7 +134,9 @@ spin K1 -1
 wait 300
 expect pr_kind 0
 spin SELECT 2
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 600
 spin K1 1
 spin K1 1
@@ -137,9 +157,12 @@ wait 1500
 wavstop
 expect ex_same 1
 wav ex_recall_after.wav
-wait 600
+press PLAY
+wait 598
 wavstop
-tap PLAY
+wait 38
+release PLAY
+wait 40
 expect store_writes 0
 expect pr_writes 0
 expect kdrop 0

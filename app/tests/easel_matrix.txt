@@ -6,7 +6,9 @@
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
 press SEL
 release SEL
-wait 592
+wait 155
+press PLAY
+wait 435
 expect page 0
 expect mx_busy 0
 expect mx_used 0
@@ -38,7 +40,9 @@ expect mx_used 0
 expect mx_busy 0
 
 # 2. polarity, in semitones: ENV (1) -> PITCH at +50 %: +12 st (440 Hz); at -50 %: -12 st (110 Hz)
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 1
 expect pitch100 22000
@@ -272,7 +276,9 @@ expect pat_src 7
 expect pat_dst 7
 expect mxv7 1000
 wav mx_period.wav
-wait 2600
+wait 2301
+press PLAY
+wait 297
 wavstop
 spin K4 -2
 wait 300
@@ -280,7 +286,9 @@ expect mx_used 0
 expect mx_busy 0
 
 # 7. back to boot: the drone, the pulser, LPG 1's source, the stage value, the LPG off, the OSC page
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 30
 expect drone 0
 press LFO
@@ -299,7 +307,7 @@ expect pulser 0
 expect lpg1_src 0
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 spin SELECT 1

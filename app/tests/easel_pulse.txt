@@ -39,7 +39,9 @@ expect page 3
 
 # the PULSER page's ends; nothing else touched
 spin K1 9
-wait 30
+wait 3
+press PLAY
+wait 25
 expect pulser 2
 spin K1 -9
 wait 30
@@ -123,15 +125,20 @@ spin SELECT 1
 wait 75
 wait 30
 spin K1 2
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect pulser 2
 expect drone 1
 wav pulse_unrouted.wav
-wait 600
+press PLAY
+wait 598
 wavstop
 expect pulses >3
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 0
 
@@ -227,7 +234,9 @@ expect decay_ms 100
 expect pulser 2
 expect period_ms 250
 wav pulse_env.wav
-wait 2050
+wait 1675
+press PLAY
+wait 373
 wavstop
 
 # 5. random -> pitch, +-12 semitones, a new value at each firing (CYCLE 300 ms); LPG 1 off (bypass), the drone
@@ -241,7 +250,9 @@ spin K2 1
 spin SELECT 1
 spin K2 12
 spin SELECT 1
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 400
 expect lpg 0
 expect rnd_pitch 12
@@ -272,9 +283,12 @@ spin K3 -80
 spin SELECT 1
 wait 300
 wav rnd_off.wav
-wait 600
+press PLAY
+wait 598
 wavstop
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 0
 

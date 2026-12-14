@@ -1,6 +1,8 @@
 # EASEL prototype: demonstrations of the oscillators' controls (see easel_osc2.txt for the pages): sub-audio
 # modulation, independent oscillators, a beating drone, complex pitch and timbre modulation.
-wait 596
+wait 478
+press PLAY
+wait 116
 press SEL
 release SEL
 
@@ -25,7 +27,10 @@ wait 79
 wait 30
 expect page 0
 spin K3 10
-tap FX
+press FX
+wait 38
+release FX
+wait 38
 wait 30
 spin K1 30
 wait 30
@@ -38,9 +43,15 @@ expect tim_mod 40
 expect fold 10
 expect rvb_amt 30
 wav demo_osc_subsonic.wav
-tap PLAY
-wait 10000
-tap PLAY
+wait 38
+release PLAY
+wait 40
+wait 9400
+press PLAY
+wait 598
+wait 38
+release PLAY
+wait 40
 wait 1500
 wavstop
 
@@ -51,7 +62,10 @@ release SEL
 wait 76
 wait 30
 expect page 0
-tap ENV
+press ENV
+wait 38
+release ENV
+wait 38
 wait 30
 spin K4 3
 spin K1 -3
@@ -74,7 +88,10 @@ wait 79
 wait 30
 expect page 0
 spin K3 -10
-tap GLO
+press GLO
+wait 38
+release GLO
+wait 38
 wait 30
 expect page 2
 spin K2 40
@@ -122,10 +139,18 @@ wavstop
 # 3. a beating drone: triangle at A2 (110 Hz) on channel 1, the modulator FREE at A2 + 6 cents (110.38 Hz) on
 # channel 2, both at 100 %: a slow beat (0.38 Hz); reverb 40 %, 4 s, damping 70 %
 spin ALGO -1
-tap ENV
+press ENV
+wait 9
+press PLAY
+wait 27
+release ENV
+wait 38
 wait 30
 spin K4 -3
-tap OCT-
+press OCT-
+wait 38
+release OCT-
+wait 38
 wait 30
 key 4 down 1
 wait 20
@@ -137,12 +162,18 @@ wait 75
 wait 30
 expect page 8
 spin K4 6
-tap GLO
+press GLO
+wait 38
+release GLO
+wait 38
 wait 30
 expect page 2
 spin K2 60
 spin K4 -1
-tap FX
+press FX
+wait 38
+release FX
+wait 38
 wait 30
 expect page 7
 spin K1 10
@@ -159,16 +190,27 @@ expect rvb_amt 40
 expect rvb_decay_ms 4000
 expect rvb_damp 70
 wav demo_osc_beating.wav
-tap PLAY
-wait 10000
-tap PLAY
+wait 38
+release PLAY
+wait 40
+wait 9400
+press PLAY
+wait 598
+wait 38
+release PLAY
+wait 40
 wait 3000
 wavstop
 
 # 4. complex pitch and timbre modulation: pulse 30 % at A3; the modulator FREE, triangle, 5.45 Hz (n -7): pitch
 # 0.12 octave, timbre 60 %, PM 0.2, fold 15 %; after 4 s the modulator jumps to audio rate (146.8 Hz, n 50: PM and
 # timbre, the pitch modulation fades), its fine is swept, then back to 5.45 Hz; channel 2 off; reverb 40 %
-tap OCT+
+press OCT+
+wait 12
+press PLAY
+wait 24
+release OCT+
+wait 38
 wait 30
 key 4 down 1
 wait 16
@@ -176,7 +218,10 @@ press SEL
 release SEL
 key 4 up
 spin ALGO 2
-tap SEL
+press SEL
+wait 38
+release SEL
+wait 38
 wait 30
 expect page 8
 spin K1 1
@@ -195,7 +240,10 @@ wait 30
 expect page 0
 spin K2 4
 spin K3 15
-tap GLO
+press GLO
+wait 38
+release GLO
+wait 38
 wait 30
 spin K2 -100
 wait 30
@@ -211,7 +259,9 @@ expect pm100 20
 expect fold 15
 expect mix2 0
 wav demo_osc_complex.wav
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 4000
 press SEL
 release SEL
@@ -224,8 +274,12 @@ wait 3000
 spin K4 30
 wait 1500
 spin K3 -57
-wait 2000
-tap PLAY
+wait 1400
+press PLAY
+wait 598
+wait 38
+release PLAY
+wait 40
 wait 2000
 wavstop
 expect mod_note -7

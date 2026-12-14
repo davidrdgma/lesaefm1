@@ -49,7 +49,9 @@ wait 79
 wait 30
 expect page 9
 spin SELECT 1
-wait 79
+wait 37
+press PLAY
+wait 40
 wait 30
 expect page 0
 spin SELECT 1
@@ -127,7 +129,9 @@ expect page 0
 
 # 1. the main waves: saw, pulse (50 %), pulse 25 % (every 4th harmonic missing); the drone, A3
 spin ALGO 2
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect wave 2
 expect drone 1
@@ -315,10 +319,16 @@ expect mix1 100
 expect mix2 0
 expect pitch_mod 100
 wav osc_fastmod.wav
-wait 600
+wait 1
+press PLAY
+wait 597
 wavstop
 spin K1 -100
-tap PLAY
+wait 1
+release PLAY
+# (the drone back on below: PLAY held again at once, its toggle 1 ms later than the tap gave it)
+press PLAY
+wait 75
 wait 300
 expect drone 0
 expect pitch_mod 0
@@ -337,7 +347,9 @@ spin SELECT -1
 wait 75
 wait 30
 expect page 8
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect pulser 2
 expect period_ms 10
@@ -481,7 +493,9 @@ wait 31
 spin K1 -1
 wait 13
 spin K1 1
-wait 29
+wait 25
+press PLAY
+wait 2
 spin K1 -1
 wait 19
 spin K1 1
@@ -524,7 +538,9 @@ wait 150
 wavstop
 expect mod_wave 0
 expect pulses >50
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 tap GLO
 wait 30

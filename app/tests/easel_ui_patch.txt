@@ -3,7 +3,9 @@
 # the destinations' lamps from the engine's snapshot (cap_on 64): pf_lampN, -8..+8 as drawn (8 = the destination's full
 # scale). pf_full: the field drawn whole; pf_lamps: a lamp's 11 x 11 box alone; pf_ago: ms since the field was drawn
 # whole. The drone holds the envelope at 1 (SUSTAINED): ENV is a steady 1. Screenshots: ui_pf_*.
-wait 596
+wait 105
+press PLAY
+wait 489
 press HOME
 release HOME
 press EDIT
@@ -21,7 +23,9 @@ expect pf_lamp0 0
 shot ui_pf_empty.png
 
 # 1. one positive cord: slot 1 ENV -> PITCH +50 % (+12 st): its cable red, PITCH's lamp half lit, red
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 spin K1 1
 spin K3 50
@@ -119,7 +123,9 @@ expect pf_lamp0 0
 expect pitch100 22000
 shot ui_pf_off.png
 spin K4 1
-wait 300
+wait 254
+press PLAY
+wait 44
 expect pat_state 2
 expect mxv0 6000
 
@@ -148,7 +154,9 @@ wait 30
 spin K2 -1
 wait 30
 expect mod_mode 0
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 30
 expect drone 0
 press HOME

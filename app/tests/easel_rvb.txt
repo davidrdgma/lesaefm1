@@ -127,7 +127,9 @@ wav rvb_dark.wav
 key 4 down 127
 wait 30
 key 4 up
-wait 2000
+wait 1733
+press PLAY
+wait 265
 wavstop
 spin K3 -70
 
@@ -144,7 +146,9 @@ spin K4 -3
 tap FX
 wait 30
 expect page 7
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 1
 expect lpg 0
@@ -162,7 +166,9 @@ wait 150
 spin K4 100
 wait 150
 spin K2 -5
-wait 150
+wait 53
+press PLAY
+wait 95
 spin K1 -60
 wait 150
 spin K3 -80
@@ -176,12 +182,16 @@ expect rvb_damp 0
 expect rvb_char 100
 
 # 5. the amount to 0 while the tail rings (the drone stopped): a smooth end, then exact silence, the springs idle
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 30
 wav rvb_off_tail.wav
 wait 400
 spin K1 -60
-wait 1500
+wait 1305
+press PLAY
+wait 193
 wavstop
 expect rvb_amt 0
 expect rvb_active 0
@@ -211,14 +221,20 @@ expect rvb_decay_ms 10000
 expect fold 100
 expect pm100 100
 expect mix2 100
-tap PLAY
+wait 38
+release PLAY
+wait 40
 key 4 down 127
 wait 300
 wav rvb_clip.wav
-wait 3000
+wait 2402
+press PLAY
+wait 596
 wavstop
 key 4 up
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 spin K1 -100
 wait 50

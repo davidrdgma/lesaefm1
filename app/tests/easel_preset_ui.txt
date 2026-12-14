@@ -82,13 +82,17 @@ expect va_on 0
 expect po_on 1
 expect pr_num 4
 shot ui_po_from_va.png
-wait 1600
+wait 1000
+press PLAY
+wait 598
 expect po_on 0
 expect va_on 0
 expect page 7
 
 # 4. the drone through presets with the overlay up (the sound goes on: analyse_step at each load)
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 600
 wav po_browse.wav
 wait 400
@@ -97,9 +101,12 @@ wait 400
 spin PRESET 1
 wait 400
 spin PRESET 1
-wait 600
+press PLAY
+wait 598
 wavstop
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 1600
 
 # 5. the protection. An edit (DECAY); a fast spin forward, 20 turns 30 ms apart: the warning (ARMED), nothing loaded,

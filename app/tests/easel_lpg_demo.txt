@@ -80,7 +80,9 @@ wait 1300
 key 11 down 110
 wait 30
 key 11 up
-wait 3500
+wait 3294
+press PLAY
+wait 204
 wavstop
 
 # 3. drone: plain sine, attack 1.5 s, decay 3 s; PLAY opens it, then PM and fold brighten it; PLAY lets it go
@@ -106,7 +108,9 @@ wait 76
 wait 30
 expect page 0
 wav demo_drone_lpg.wav
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 1800
 spin K2 2
 spin K3 4
@@ -125,10 +129,14 @@ spin K3 4
 wait 300
 spin K2 2
 spin K3 4
-wait 1000
+wait 400
+press PLAY
+wait 598
 expect pm100 60
 expect fold 24
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 7500
 wavstop
 expect drone 0

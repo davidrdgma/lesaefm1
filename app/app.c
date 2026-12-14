@@ -19,6 +19,7 @@
 #include "easel_glide.h"               /* portamento */
 #include "easel_arp.h"                 /* the arpeggiator */
 #include "easel_clock.h"               /* MIDI clock in */
+#include "easel_pattern.h"             /* the pattern sequencer */
 #include "easel_font.h"                /* EASEL Sans: the Complex Oscillator's faces (TeX Gyre Heros, fonts/NOTICE.md) */
 
 /* The spring reverb (core/easel_spring) after the mixer, before MASTER; off at boot (the output bit for bit). The
@@ -373,13 +374,84 @@ static void glide_to(int32_t note, int legato)   /* audio: the pitch's target ch
     easel_glide_set(&glide, (float)note, porta_i == PORTA_ON || (porta_i == PORTA_LEGATO && legato));
 }
 
-static void voice_update(void)           /* audio interrupt: the stack's top is the note that sounds */
+/* THE PATTERN SEQUENCER (core/easel_pattern): one pattern of up to 64 steps and 64 notes, played in a loop, recorded
+ * LIVE (the notes as played: their times, lengths, velocities and the silences between, to 1/512 of a step: no
+ * quantisation, only the loop's end on a step) or in STEP (a note a step, ALGO a silence). Its own tempo (40..240 BPM)
+ * and division (1/4 .. 1/32), or the MIDI clock (ARP / CLOCK's SYNC MIDI: Start from the top, Stop holds, Continue);
+ * the SEQ module's third page (PATTERN): K1 MODE, K2 LENGTH, K3 DIVISION, K4 TEMPO. REC: a take (held: clear, asked);
+ * PLAY: play / stop (held: the drone, as before); during a take REC ends it, PLAY ends it and plays.
+ * The engine runs in the audio interrupt, at each block's start (after the keys and MIDI, before the arpeggiator):
+ * the transport (the main loop's requests, ptn_req), the position (ptn_clock), the player and the recorder. The
+ * pattern's note is not in the held-note stack: the voice plays the stack's top (the keys, MIDI) when there is one,
+ * else the pattern's note (voice_update), so the hands always come first and their release gives the pattern's note
+ * back if it still sounds (no new strike: as the note below coming back). The arpeggiator, playing held keys, comes
+ * first the same way. A pattern note that sounds is a note-on as a key's: it strikes the envelope, draws random values
+ * (KEYS), triggers the pulser (EXT KEYS), advances the five-stage sequencer (ADVANCE KEYS); one that the hands cover
+ * does none of it (no double strike). Nothing it plays reaches the pattern again (it is clocked by its own tempo or
+ * MIDI's, never by the pulser or a note), and it sends nothing out over MIDI: no loop. A stop, a clear, a take, a MIDI
+ * Stop, the MIDI clock lost (running, no tick for three ticks' time: the position still follows the clock, short of
+ * its next tick, silent until the ticks come back), app_panic: its note ends at once. The clear (REC held) asks first
+ * and clears only on REC again with nothing else touched or held since the question. Ownership: `pat` is written by the audio interrupt (a take's end, a clear),
+ * by the main loop only before the engine starts (the store) and for LENGTH (one byte); the take (ptn_take) by the
+ * recorder during a LIVE take, by the main loop during a STEP take. The store is written only at SAVE with the
+ * transport stopped: nothing written to the flash while a pattern plays or records. */
+enum { PS_STOP, PS_PLAY, PS_ARM, PS_REC };   /* the transport (audio writes it): ARM a LIVE take before its first note */
+enum { PQ_NONE, PQ_PLAY, PQ_STOP, PQ_REC, PQ_REC_END, PQ_REC_END_PLAY, PQ_STEP, PQ_STEP_END, PQ_STEP_END_PLAY,
+       PQ_CLEAR };                   /* main loop -> audio */
+enum { PF_NONE, PF_TAKE, PF_EMPTY, PF_FULL };   /* audio -> main loop: how a take ended */
+enum { PAT_LIVE, PAT_STEPM, PAT_MODES };
+static const char *const PAT_MODE_NAME[PAT_MODES] = {"LIVE", "STEP"};
+#define PAT_BPM_MIN 40
+#define PAT_BPM_MAX 240
+#define PAT_STEPS_DEFAULT 16u
+static easel_pattern_t pat, ptn_take;
+static easel_pat_rec_t ptn_rec;
+static easel_pat_player_t ptn_pl;
+static volatile uint8_t ptn_state = PS_STOP, ptn_req, ptn_flag, ptn_panic;
+static volatile int32_t ptn_mode_i = PAT_LIVE;   /* K1 */
+static volatile int32_t ptn_div_i = 3;           /* K3: CLK_DIV index: 1/16 */
+static volatile int32_t ptn_bpm = 120;           /* K4 */
+static volatile int16_t ptn_note = -1;           /* the pattern's note sounding (-1 none): audio writes */
+static uint8_t ptn_vel;
+static volatile uint32_t ptn_pos;                /* where the player (or a take) is, for the screen */
+static volatile uint32_t ptn_arev;               /* the audio's changes to the pattern (a take, a clear) */
+static uint32_t ptn_rec_at;                      /* a take's running time (position units) */
+static uint32_t ptn_rem;                         /* the internal clock's remainder (exact: no drift) */
+static uint32_t ptn_msince;                      /* MIDI: samples since the clock's last tick */
+static volatile uint8_t ptn_mlost;               /* MIDI: running, but no tick for too long (the note ended) */
+static uint32_t ptn_mf;                          /* MIDI: the units of the clock's current tick already gone */
+static volatile uint32_t ptn_mticks;             /* MIDI clock ticks since the last block (midi_in) */
+static volatile uint8_t ptn_mstart;              /* a MIDI Start came */
+static volatile uint8_t ptn_cued;                /* the player waits for the clock's next tick (MIDI) */
+static uint32_t man_ons, ptn_rec_ons;            /* the hands' note-ons (keys, MIDI); the recorder's last look */
+static int16_t ptn_rec_top = -1;
+static uint8_t ptn_strike;                       /* a pattern note struck in this block */
+static volatile uint32_t ptn_strikes;            /* and how many, ever (the tests: one strike a note) */
+static uint8_t ptn_pend;                         /* main loop: a request waiting for ptn_req to be free */
+enum { PC_NONE, PC_HELD, PC_ASK, PC_SURE };   /* the clear's question: REC still held; asked; REC pressed again (the
+                                               * clear done at the end of that pass, if REC alone did anything) */
+static uint8_t ptn_clr;
+static uint8_t ptn_defer;                     /* REC / PLAY pressed while a request still waited: done next pass */
+static uint8_t ptn_stepping;                     /* main loop: a STEP take (its own: the audio is stopped) */
+static uint32_t ptn_cur;                         /* the STEP take's cursor: the step the next key fills */
+static int ptn_taking(void) { return ptn_stepping || ptn_state == PS_ARM || ptn_state == PS_REC; }
+static int ptn_busy(void)                        /* the transport not stopped (or about to change): no flash */
+{
+    return ptn_state != PS_STOP || ptn_stepping || ptn_req != PQ_NONE || ptn_pend != PQ_NONE;
+}
+
+static void voice_update(void)           /* audio interrupt: the stack's top is the note that sounds, else the
+                                          * pattern's (the hands first) */
 {
     uint8_t n, v;
     if (easel_notes_top(&notes, &n, &v)) {
         voice_vel = (float)v / 127.0f;
         voice_note = n;
         last_note = n;
+    } else if (ptn_note >= 0) {
+        voice_vel = (float)ptn_vel / 127.0f;
+        voice_note = ptn_note;
+        last_note = ptn_note;
     } else {
         voice_note = -1;
     }
@@ -389,6 +461,7 @@ static void note_on(uint8_t src, int32_t note, uint32_t vel)     /* audio interr
     easel_notes_on(&notes, src, (uint8_t)(note & 0x7F), (uint8_t)(vel < 1u ? 1u : vel > 127u ? 127u : vel));
     voice_update();
     env_trig = 1;                        /* every note-on strikes the envelope again (legato too) */
+    man_ons++;                           /* (a take records a new press of the same note too) */
 }
 static void note_off(uint8_t src, int32_t note)                  /* audio interrupt only */
 {
@@ -447,8 +520,12 @@ static void midi_in(void)                    /* audio interrupt: the packets tha
         else if (st == 0xF8u) {              /* the clock: always followed (its tempo); it fires only with SYNC MIDI */
             if (easel_clock_tick(&clk, blk_t))
                 clk_fire = 1;
+            if (clk.running)                 /* (the pattern's clock under SYNC MIDI: ptn_clock) */
+                ptn_mticks++;
         } else if (st == 0xFAu) {            /* Start: from the top; synced, the sequencer and the arpeggio too */
             easel_clock_start(&clk);
+            ptn_mstart = 1;                  /* (and the pattern: ptn_block; its ticks count from here) */
+            ptn_mticks = 0;
             if (sync_i == SYNC_MIDI) {
                 seq_reset_req = 1;
                 easel_arp_reset(&arp);
@@ -457,6 +534,282 @@ static void midi_in(void)                    /* audio interrupt: the packets tha
             easel_clock_continue(&clk);
         } else if (st == 0xFCu) {
             easel_clock_stop(&clk);
+        }
+    }
+}
+
+/* the pattern's clock: its position's advance over the last block (n samples). Internal: TEMPO and DIVISION, exact (a
+ * rational step, its remainder carried: no drift). MIDI: each tick the clock sent completes the tick before (a step is
+ * a whole number of ticks' units: core/easel_pattern.h), and between ticks it goes on at the measured tempo but never
+ * past the next tick: locked to the clock, never ahead of it; 0 while the clock is stopped */
+static uint32_t ptn_div24(void) { return CLK_DIV[clamp(ptn_div_i, 0, CLK_DIV_N - 1)]; }
+static uint32_t udiv64_32(uint64_t n, uint32_t d, uint32_t *rem)   /* n / d (fits 32 bits), shift and subtract: no
+                                                                     * 64-bit division in the library (none on the FM-1's
+                                                                     * toolchain for the signed one), 64 steps */
+{
+    uint64_t r = 0;
+    uint32_t q = 0, i;
+    for (i = 64; i; i--) {
+        r = r << 1 | (n >> (i - 1u) & 1u);
+        q <<= 1;
+        if (r >= d) {
+            r -= d;
+            q |= 1u;
+        }
+    }
+    *rem = (uint32_t)r;
+    return q;
+}
+/* internal: the advance in n samples is bpm x 24 x POS_STEP x n / (60 x 44100 x ticks a step) exactly, the remainder
+ * carried. For a whole block (the usual case) its quotient and remainder are worked out once for a TEMPO and DIVISION
+ * (udiv64_32), then each block costs two 32-bit additions; another n (the first block) the long way */
+static uint32_t ptn_clock_int(uint32_t n)
+{
+    static uint32_t c_bpm, c_div, c_q, c_r;
+    uint32_t bpm = (uint32_t)clamp(ptn_bpm, PAT_BPM_MIN, PAT_BPM_MAX), dv = ptn_div24(), den = 60u * 44100u * dv, q, r;
+    uint64_t b = (uint64_t)(bpm * 24u) * EASEL_PAT_POS_STEP;   /* (one 32 x 32 -> 64 product) */
+    if (n != APP_BLOCK) {
+        q = udiv64_32(b * n + ptn_rem, den, &ptn_rem);
+        return q;
+    }
+    if (bpm != c_bpm || dv != c_div) {
+        c_q = udiv64_32(b * APP_BLOCK, den, &c_r);
+        c_bpm = bpm;
+        c_div = dv;
+    }
+    if (ptn_rem >= den)                      /* (the division changed: a remainder of the old one) */
+        ptn_rem %= den;
+    q = c_q;
+    r = ptn_rem + c_r;                       /* (< 2 x den < 2^27: no overflow) */
+    if (r >= den) {
+        r -= den;
+        q++;
+    }
+    ptn_rem = r;
+    return q;
+}
+static uint32_t ptn_clock_midi(uint32_t n)
+{
+    uint32_t tu = easel_pat_tick_units(ptn_div24()), adv = 0, k = ptn_mticks, d, lim;
+    ptn_mticks = 0;
+    if (ptn_mf >= tu)                        /* (the division changed) */
+        ptn_mf = tu - 1u;
+    if (k)
+        ptn_msince = 0;
+    else if (ptn_msince < 0x40000000u)
+        ptn_msince += n;
+    lim = clk.per > 0.0f ? (uint32_t)(3.0f * clk.per) : 44100u;   /* lost: three ticks missing (50 ms .. 1 s) */
+    lim = lim < 2205u ? 2205u : lim > 44100u ? 44100u : lim;
+    ptn_mlost = clk.running && ptn_msince > lim;
+    for (; k; k--) {                         /* each tick: the rest of the one before */
+        adv += tu - ptn_mf;
+        ptn_mf = 0;
+    }
+    if (clk.running && clk.per > 0.0f) {     /* then on at the tempo, short of the next tick */
+        d = (uint32_t)((float)n / clk.per * (float)tu);
+        if (ptn_mf + d >= tu)
+            d = tu - 1u - ptn_mf;
+        adv += d;
+        ptn_mf += d;
+    }
+    return adv;
+}
+
+static void ptn_commit(void)                 /* audio: the take becomes the pattern */
+{
+    uint32_t i;
+    for (i = 0; i < ptn_take.n; i++)
+        pat.ev[i] = ptn_take.ev[i];
+    pat.n = ptn_take.n;
+    pat.steps = ptn_take.steps;
+    ptn_arev++;
+}
+
+static void ptn_play_from(uint32_t pos, int16_t *note, uint8_t *vel, int *on)   /* audio: the player starts at pos */
+{
+    easel_pat_out_t o;
+    easel_pat_play_start(&ptn_pl, pos);
+    easel_pat_play_run(&ptn_pl, &pat, 0u, &o);   /* the notes at pos itself, at once */
+    *note = o.note;
+    *vel = o.vel;
+    *on = o.on;
+}
+
+/* audio: PLAY from the loop's start: at once (internal), or at the MIDI clock's next tick (or its first after a Start
+ * or Continue): nothing sounds before the clock says so */
+static void ptn_start(int midi, uint32_t tu, int16_t *note, uint8_t *vel, int *on)
+{
+    if (midi) {
+        easel_pat_play_cue(&ptn_pl, &pat, clk.running && !ptn_mlost ? tu - (ptn_mf < tu ? ptn_mf : 0u) : tu);
+        *note = -1;
+    } else
+        ptn_play_from(0, note, vel, on);
+}
+
+/* audio interrupt, each block's start (after the keys and MIDI): the time since the last block, the take, the requests,
+ * then the pattern's note into the voice. n_prev: the last block's samples (0 at the first) */
+static void ptn_block(uint32_t n_prev)
+{
+    easel_pat_out_t o;
+    int midi = sync_i == SYNC_MIDI, on = 0, took = 0, restart = midi && ptn_mstart;
+    uint32_t a_int, a_midi, tu = easel_pat_tick_units(ptn_div24());
+    uint8_t st = ptn_state, q = ptn_req, vel = ptn_vel;
+    int16_t note = ptn_note;
+    ptn_strike = 0;
+    if (restart)                             /* MIDI Start: the ticks from it (midi_in counts them from 0) */
+        ptn_mf = 0;
+    ptn_mstart = 0;
+    a_int = ptn_clock_int(n_prev);           /* (both run: each keeps its state) */
+    a_midi = ptn_clock_midi(n_prev);
+    if (ptn_panic) {                         /* app_panic: everything stops, the take dropped, a request too */
+        ptn_panic = 0;
+        ptn_req = PQ_NONE;
+        q = PQ_NONE;
+        st = PS_STOP;
+        note = -1;
+    }
+    /* the time that passed */
+    if (st == PS_PLAY) {
+        if (restart) {                       /* MIDI Start: from the top, at the first tick (the clock's beat 1) */
+            easel_pat_play_cue(&ptn_pl, &pat, tu);
+            note = -1;
+        }
+        if (midi && !clk.running) {          /* stopped: the position held, the note ended */
+            easel_pat_play_silence(&ptn_pl);
+            note = -1;
+        } else if (midi && ptn_mlost) {      /* the clock lost (no Stop, no tick for three ticks' time): the position
+                                              * still follows the clock's own (never past its next tick: in phase when
+                                              * the ticks come back), silent: the note ended, none hangs */
+            easel_pat_play_run(&ptn_pl, &pat, a_midi, &o);
+            easel_pat_play_silence(&ptn_pl);
+            note = -1;
+        } else {
+            easel_pat_play_run(&ptn_pl, &pat, midi ? a_midi : a_int, &o);
+            note = o.note;
+            vel = o.vel;
+            on = o.on;
+        }
+        ptn_pos = ptn_pl.pos;
+    } else if (st == PS_ARM || st == PS_REC) {   /* a take keeps the pattern's clock (MIDI's when it runs) */
+        ptn_rec_at += midi && clk.running && !ptn_mlost ? a_midi : a_int;
+        ptn_pos = easel_pat_rec_elapsed(&ptn_rec, ptn_rec_at);
+        if (st == PS_REC && easel_pat_rec_full(&ptn_rec, ptn_rec_at)) {   /* 64 steps: the take ends, stopped */
+            took = 1;
+            q = PQ_REC_END;
+        }
+    }
+    /* a LIVE take: the hands' note (the stack's top: keys and MIDI, not the arpeggio) at this block's start */
+    if ((st == PS_ARM || st == PS_REC) && !took) {
+        uint8_t tn, tv;
+        int16_t top = easel_notes_top(&notes, &tn, &tv) ? (int16_t)tn : -1;
+        if (top != ptn_rec_top || (top >= 0 && man_ons != ptn_rec_ons)) {
+            if (top >= 0 || st == PS_REC) {
+                if (easel_pat_rec_note(&ptn_rec, ptn_rec_at, top, tv)) {   /* 64 notes: the take ends */
+                    took = 1;
+                    q = PQ_REC_END;
+                } else if (top >= 0)
+                    st = PS_REC;
+            }
+            ptn_rec_top = top;
+            ptn_rec_ons = man_ons;
+        }
+    }
+    /* the main loop's request (one at a time); a take that ended full here leaves it for the next block */
+    if (q != PQ_NONE) {
+        if (!took)
+            ptn_req = PQ_NONE;
+        switch (q) {
+        case PQ_PLAY:
+            if (pat.n) {
+                ptn_start(midi, tu, &note, &vel, &on);
+                st = PS_PLAY;
+            }
+            break;
+        case PQ_STOP:
+            st = PS_STOP;
+            note = -1;
+            break;
+        case PQ_REC: {                       /* a LIVE take: from its first note; the pattern stops */
+            uint8_t tn, tv;
+            easel_pat_rec_begin(&ptn_rec, &ptn_take);
+            ptn_rec_at = 0;
+            ptn_rec_top = easel_notes_top(&notes, &tn, &tv) ? (int16_t)tn : -1;   /* (a key held: not a new note) */
+            ptn_rec_ons = man_ons;
+            ptn_pos = 0;
+            st = PS_ARM;
+            note = -1;
+            break;
+        }
+        case PQ_REC_END:
+        case PQ_REC_END_PLAY:
+            if (st == PS_ARM || st == PS_REC) {
+                uint32_t rel = easel_pat_rec_elapsed(&ptn_rec, ptn_rec_at);
+                int got = easel_pat_rec_end(&ptn_rec, ptn_rec_at);
+                if (got && ptn_take.n) {
+                    ptn_commit();
+                    ptn_flag = took ? PF_FULL : PF_TAKE;
+                } else
+                    ptn_flag = PF_EMPTY;     /* no note: the pattern as it was */
+                st = PS_STOP;
+                note = -1;
+                if (q == PQ_REC_END_PLAY && pat.n) {   /* on at once: early, the loop's end comes (the take's time
+                                                         * goes on); late, from the start (its first note now) */
+                    uint32_t L = easel_pat_loop(&pat);
+                    if (got && ptn_take.n && rel < L)
+                        ptn_play_from(rel, &note, &vel, &on);
+                    else
+                        ptn_start(midi, tu, &note, &vel, &on);
+                    st = PS_PLAY;
+                }
+            } else if (q == PQ_REC_END_PLAY && st == PS_STOP && pat.n) {   /* (the take ended full just before: PLAY
+                                                                           * still plays) */
+                ptn_start(midi, tu, &note, &vel, &on);
+                st = PS_PLAY;
+            }
+            break;
+        case PQ_STEP:                        /* a STEP take: the main loop builds it; the pattern stops */
+            st = PS_STOP;
+            note = -1;
+            break;
+        case PQ_STEP_END:
+        case PQ_STEP_END_PLAY:
+            if (ptn_take.steps >= 1u && ptn_take.n) {
+                ptn_commit();
+                ptn_flag = ptn_take.steps >= EASEL_PAT_STEPS ? PF_FULL : PF_TAKE;
+            } else
+                ptn_flag = PF_EMPTY;
+            st = PS_STOP;
+            note = -1;
+            if (q == PQ_STEP_END_PLAY && pat.n) {
+                ptn_start(midi, tu, &note, &vel, &on);
+                st = PS_PLAY;
+            }
+            break;
+        case PQ_CLEAR:
+            easel_pat_clear(&pat, PAT_STEPS_DEFAULT);
+            ptn_arev++;
+            st = PS_STOP;
+            note = -1;
+            break;
+        default:
+            break;
+        }
+    }
+    ptn_state = st;
+    ptn_cued = st == PS_PLAY && easel_pat_play_cued(&ptn_pl);
+    if (st == PS_PLAY)
+        ptn_pos = ptn_pl.pos;
+    /* the pattern's note into the voice: under the hands' (the stack's top) it waits, silent, and strikes nothing */
+    if (note != ptn_note || on) {
+        ptn_note = note;
+        ptn_vel = vel;
+        if (!notes.n) {
+            voice_update();
+            if (on && note >= 0) {           /* a note-on, as a key's (see above) */
+                env_trig = 1;
+                ptn_strike = 1;
+                ptn_strikes++;
+            }
         }
     }
 }
@@ -874,6 +1227,11 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     kbd_drain();                         /* the keyboard's events, then MIDI's: the later source wins a tie in one block */
     midi_in();
+    {                                    /* the pattern sequencer: the last block's time, then its note (ptn_block) */
+        static uint32_t n_prev;
+        ptn_block(n_prev);
+        n_prev = n > APP_BLOCK ? APP_BLOCK : n;
+    }
     easel_clock_set_div(&clk, CLK_DIV[clamp(div_i, 0, CLK_DIV_N - 1)]);
     if (arp_i != EASEL_ARP_OFF) {        /* the arpeggiator: the held notes now; a new run's first note at once */
         uint8_t held[EASEL_NOTES_MAX];
@@ -888,9 +1246,11 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             arp_note = (int16_t)easel_arp_step(&arp, (easel_arp_mode_t)arp_i);
             arp_first = 1;
         }
-        voice_note = arp_note;           /* the arpeggio sounds, not the stack's top (velocity: the last key's) */
-        if (arp_note >= 0)
+        if (arp_note >= 0) {             /* the arpeggio sounds, not the stack's top (velocity: the last key's) */
+            voice_note = arp_note;
             last_note = arp_note;
+        } else                           /* no key held: the pattern's note, or none (voice_update) */
+            voice_update();
     } else if (arp_note >= 0) {          /* switched off while playing: the keys' own note again */
         arp_note = -1;
         easel_arp_reset(&arp);
@@ -908,7 +1268,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     /* the pulser: its triggers (the ARP button; note-ons when EXT is KEYS), then its ramp and firings for the block */
     key = env_trig;                          /* the keys' and MIDI's note-ons: they trigger the pulser (EXT) and advance */
     env_trig = 0;                            /* the sequencer (KEYS); the envelope and the random values take kstrike: */
-    kstrike = arp_i != EASEL_ARP_OFF ? arp_first : key;   /* with the arpeggiator, its notes instead */
+    kstrike = arp_i != EASEL_ARP_OFF ? (arp_first || ptn_strike) : key;   /* with the arpeggiator, its notes instead
+                                                                            * (and the pattern's, no key held) */
     mx_sync();                               /* the matrix: the PATCH page's edits; busy: cords in use, or settling */
     mx_live = easel_mx_busy(&mx);
     period_s = (float)period_ms() * 0.001f;
@@ -1107,6 +1468,11 @@ void app_panic(void)
     drone_on = 0;
     voice_level = 0.0f;
     notes_clear_req = 1;                     /* the audio interrupt empties the stack at its next block */
+    ptn_panic = 1;                           /* and stops the pattern (a take dropped, a request too) */
+    ptn_pend = PQ_NONE;
+    ptn_defer = 0;
+    ptn_stepping = 0;
+    ptn_clr = PC_NONE;
 }
 
 /* --------------------------------------------------------------- settings --- */
@@ -1501,6 +1867,8 @@ static int pr_state_save(void)
     c = easel_pr_crc32(pst_buf, PST_BYTES - 4u);
     pst_buf[PST_BYTES - 4u] = (uint8_t)c, pst_buf[PST_BYTES - 3u] = (uint8_t)(c >> 8);
     pst_buf[PST_BYTES - 2u] = (uint8_t)(c >> 16), pst_buf[PST_BYTES - 1u] = (uint8_t)(c >> 24);
+    if (ptn_busy())                           /* (as pr_user_write) */
+        return pr_last_rc = -9;
     pr_writes++;
     return pr_last_rc = plat_store_save(OBJ_PSTATE, pst_buf, PST_BYTES);
 }
@@ -1532,6 +1900,8 @@ static int pr_user_write(int32_t u, const char *name)
     uint8_t *bk;
     if (u < 0 || u >= USER_N)
         return -1;
+    if (ptn_busy())                           /* (never while the pattern plays or records: the callers say so first) */
+        return -9;
     if (!(bk = pr_bank_read(b)))
         return pr_last_rc = -2;
     pr_capture(&pr_b, name);
@@ -1581,10 +1951,61 @@ static void pr_boot(void)                     /* app_init: the flash read, then 
     pr_track();
 }
 
+/* the pattern in the store (OBJ_PATTERN, core/easel_pattern's record: the notes, MODE, DIVISION, TEMPO, LENGTH): read
+ * at power-on (none, or a bad one: empty, LIVE, 1/16, 120 BPM), written by SAVE when it changed, only with the
+ * transport stopped (ptn_busy) */
+static uint8_t ptn_buf[EASEL_PAT_REC_MAX];
+static uint32_t ptn_urev, ptn_saved;          /* the main loop's changes (MODE .. TEMPO, LENGTH); the count saved */
+static volatile int32_t ptn_wrote;            /* the last save's result (the tests) */
+static uint32_t ptn_rev(void) { return ptn_urev + ptn_arev; }
+static int ptn_dirty(void) { return ptn_rev() != ptn_saved; }
+
+static void ptn_defaults(void)
+{
+    easel_pat_clear(&pat, PAT_STEPS_DEFAULT);
+    ptn_mode_i = PAT_LIVE;
+    ptn_div_i = 3;
+    ptn_bpm = 120;
+}
+
+static void ptn_load(void)                    /* app_init: before the engine runs (nothing reads `pat` yet) */
+{
+    easel_pat_cfg_t c;
+    int n = plat_store_load(OBJ_PATTERN, ptn_buf, sizeof ptn_buf);
+    if (n <= 0 || !easel_pat_unpack(&pat, &c, ptn_buf, (uint32_t)n) || c.mode >= PAT_MODES ||
+        c.div >= (uint8_t)CLK_DIV_N || c.tempo < PAT_BPM_MIN || c.tempo > PAT_BPM_MAX)
+        ptn_defaults();
+    else {
+        ptn_mode_i = c.mode;
+        ptn_div_i = c.div;
+        ptn_bpm = c.tempo;
+    }
+    ptn_saved = ptn_rev();
+}
+
+static int ptn_save(void)                     /* SAVE (the transport stopped): 0 written or nothing to write */
+{
+    easel_pat_cfg_t c;
+    uint32_t n;
+    if (!ptn_dirty())
+        return 0;
+    if (ptn_busy())
+        return ptn_wrote = -9;
+    c.mode = (uint8_t)ptn_mode_i;
+    c.div = (uint8_t)ptn_div_i;
+    c.tempo = (uint8_t)ptn_bpm;
+    n = easel_pat_pack(&pat, &c, ptn_buf);
+    ptn_wrote = plat_store_save(OBJ_PATTERN, ptn_buf, n);
+    if (ptn_wrote == 0)
+        ptn_saved = ptn_rev();
+    return ptn_wrote;
+}
+
 void app_init(void)
 {
     settings_load();
     pr_boot();                               /* the presets: the state at the last SAVE, before the engine starts */
+    ptn_load();                              /* the pattern (stopped) */
     easel_notes_init(&notes);
     cur_hz = easel_midi_to_hz(NOTE_DEFAULT);
     easel_cx_init(&osc, 44100.0f);           /* nominal; the hardware runs at ~44117.6 Hz (felucca-bsp BOARD_IO.md) */
@@ -1637,6 +2058,9 @@ static struct {
     uint8_t redraw;
     uint8_t save_down, save_long;        /* SAVE held; its hold went to SAVE AS */
     uint32_t save_t;                     /* when it went down */
+    uint8_t play_down, play_long;        /* PLAY held (its short press: the pattern); its hold went to the drone */
+    uint8_t rec_down, rec_long;          /* REC held (short: a take); its hold went to the clear's question */
+    uint32_t play_at, rec_at;            /* when they went down */
     uint32_t led_mask;                   /* the buttons lit, as last handed to plat_leds */
     uint32_t enc_acts[NE];               /* the hands' events on each encoder (acts: all of them) */
     uint32_t act_at, acts;               /* the player's hands: the last key, pressure, button or encoder, and how many
@@ -1670,10 +2094,10 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 /* The pages: K1..K4's names and values as shown and spoken, page by page */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
        PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_EXPER, PAGE_SETUP,
-       PAGES };   /* (the numbers kept: the tests and the speech name them) */
+       PAGE_PATTERN, PAGES };   /* (the numbers kept: the tests and the speech name them) */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSER", "UNCERTAINTY", "SEQ", "STAGES", "REVERB", "MODOSC",
                                              "MODDST", "PATCH", "PERF", "CLOCK", "HOME", "PRESETS", "SAVE AS", "MACROS",
-                                             "EXPERIMENT", "SETUP"};
+                                             "EXPERIMENT", "SETUP", "PATTERN"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG 1"},
                                                {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
                                                {"MODE", "PERIOD", "EXT", "ENV TRIG"},
@@ -1691,7 +2115,8 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"TO", "CURSOR", "LETTER", "WRITE"},
                                                {"MACRO", "SLOT", "TARGET", "DEPTH"},
                                                {"SNAPSHOT", "AMOUNT", "MUTATE", "FREEZE"},
-                                               {"VOLT ART", "PREVIEW", "AFTER", "SETTING"}};
+                                               {"VOLT ART", "PREVIEW", "AFTER", "SETTING"},
+                                               {"MODE", "LENGTH", "DIVISION", "TEMPO"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
 /* THE PANEL (phase 1 of the UX redesign): a button a module, the module's pages on SELECT, its second control on
@@ -1704,7 +2129,8 @@ static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_M
  *   EDIT  the modulation matrix; ALGO the slot
  *   GLO   the mixer (DUAL LPG), KEYBOARD (portamento, glide, pressure, the sequencer's pitch), SETTINGS (VOLTAGE ART)
  *   ARP   the arpeggiator and the clock
- *   SEQ   the five-stage sequencer: STEPS, STAGES; SEQ again: a manual step; HOME held + SEQ: back to stage 1
+ *   SEQ   the five-stage sequencer: STEPS, STAGES; the pattern sequencer: PATTERN (phase 2); SEQ again: a manual
+ *         step of the five-stage one; HOME held + SEQ: back to stage 1
  *   FX    the spring reverb
  * A module's button opens it at the page it was last on (HOME: PERFORMANCE), never anywhere else; its button stays lit
  * while it is shown. ALGO where the module has no second control: says so. The module numbers are the ones before
@@ -1714,16 +2140,17 @@ static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", 
                                                  "SEQUENCER", "SPRING REVERB", "ARPEGGIATOR", "MODULATION PATCH", "HOME"};
 static const uint8_t MODULE_PAGES[MODULES][5] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV},
                                                  {PAGE_MIX, PAGE_PERF, PAGE_SETUP}, {PAGE_PULSE, PAGE_ROUTE},
-                                                 {PAGE_SEQ, PAGE_STAGES}, {PAGE_RVB}, {PAGE_CLOCK}, {PAGE_PATCH},
+                                                 {PAGE_SEQ, PAGE_STAGES, PAGE_PATTERN}, {PAGE_RVB}, {PAGE_CLOCK}, {PAGE_PATCH},
                                                  {PAGE_HOME, PAGE_PRESET, PAGE_MACRO, PAGE_EXPER, PAGE_STORE}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 2, 1, 1, 1, 5};
-static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 2, 1, 1, 1, 4};   /* the pages SELECT goes round (not SAVE AS) */
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 5};
+static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 4};   /* the pages SELECT goes round (not SAVE AS) */
 static const uint8_t MODULE_BUTTON[MODULES] = {B_SEL, B_ENV, B_GLO, B_LFO, B_SEQ, B_FX, B_ARP, B_EDIT, B_HOME};
 static uint8_t mod_last[MODULES] = {PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_SEQ, PAGE_RVB, PAGE_CLOCK, PAGE_PATCH,
                                     PAGE_HOME};   /* the page each module was last on */
 static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "UNCERTAINTY", "STEPS", "STAGES",
                                             "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "KEYBOARD", "ARP / CLOCK",
-                                            "PERFORMANCE", "PRESETS", "SAVE AS", "MACROS", "EXPERIMENT", "SETTINGS"};
+                                            "PERFORMANCE", "PRESETS", "SAVE AS", "MACROS", "EXPERIMENT", "SETTINGS",
+                                            "PATTERN"};
 static uint32_t module_of(uint32_t pg)
 {
     uint32_t m, i;
@@ -1944,11 +2371,16 @@ static void ps_begin(void)                    /* SAVE AS: the slot (this user pr
     ps_confirm = 0;
 }
 
+static int ptn_busy(void);
 static void ps_write(void)                    /* SAVE AS: the edit buffer into slot ps_to, named ps_name */
 {
     uint32_t now = plat_ms();
     int rc;
     char n[24], t[12];
+    if (ptn_busy()) {                         /* nothing written to the flash while the pattern plays or records */
+        app_say("SAVE AS", "STOP THE PATTERN");
+        return;
+    }
     if (pr_ust[ps_to] == PS_OK && !(pr_kind == PK_USER && pr_num == ps_to) && (int32_t)(ps_confirm - now) <= 0) {
         ps_confirm = now + 3000u;             /* another preset there: ask first (a damaged slot holds none) */
         app_say("OVERWRITE?", "SAVE AGAIN");
@@ -2386,6 +2818,29 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
 {
     int32_t v, w;
     char *p = b;
+    if (page == PAGE_PATTERN) {              /* MODE, LENGTH, DIVISION, TEMPO (the MIDI clock's, measured, synced) */
+        char t[12];
+        b[0] = 0;
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  text_cat(b, PAT_MODE_NAME[clamp(ptn_mode_i, 0, PAT_MODES - 1)]); break;
+        case 1:  int_text(pat.steps, b); break;
+        case 2:  text_cat(b, CLK_DIV_NAME[clamp(ptn_div_i, 0, CLK_DIV_N - 1)]); break;
+        default:
+            if (sync_i == SYNC_MIDI) {
+                text_cat(b, "MIDI ");
+                if (clk.per > 0.0f) {
+                    int_text((int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f), t);
+                    text_cat(b, t);
+                } else
+                    text_cat(b, "--");
+            } else {
+                int_text(ptn_bpm, b);
+                text_cat(b, " BPM");
+            }
+            break;
+        }
+        return;
+    }
     if (page == PAGE_PERF || page == PAGE_CLOCK) {
         uint32_t kk = k - (uint32_t)EN_K1;
         b[0] = 0;
@@ -2611,6 +3066,11 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
         *v = kk == 0 ? arp_i : kk == 1 ? sync_i : kk == 2 ? div_i : -1;
         *hi = kk == 0 ? EASEL_ARP_MODES - 1 : kk == 1 ? SYNC_COUNT - 1 : kk == 2 ? CLK_DIV_N - 1 : 0;
         return kk != 3;
+    case PAGE_PATTERN:                       /* (TEMPO under the MIDI clock: shown only) */
+        *v = kk == 0 ? ptn_mode_i : kk == 1 ? pat.steps : kk == 2 ? ptn_div_i : ptn_bpm;
+        *lo = kk == 1 ? 1 : kk == 3 ? PAT_BPM_MIN : 0;
+        *hi = kk == 0 ? PAT_MODES - 1 : kk == 1 ? (int32_t)EASEL_PAT_STEPS : kk == 2 ? CLK_DIV_N - 1 : PAT_BPM_MAX;
+        return !(kk == 3 && sync_i == SYNC_MIDI);
     default:
         *v = kk == 0 ? mod_ratio_i : kk == 1 ? pm_idx_q : kk == 2 ? fold_pct : am_pct;
         *hi = kk == 0 ? MOD_RATIO_N - 1 : kk == 1 ? PM_IDX_MAX : PCT_MAX;
@@ -2624,6 +3084,24 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
     if (module_of(page) == M_HOME || page == PAGE_SETUP) {   /* (their own messages) */
         home_turn(k - (uint32_t)EN_K1, e);
         return;
+    } else if (page == PAGE_PATTERN) {       /* (not during a take: its clock and grid hold still) */
+        uint32_t kk = k - (uint32_t)EN_K1;
+        if (ptn_taking()) {
+            app_say("PATTERN", "RECORDING");
+            return;
+        }
+        if (kk == 3u && sync_i == SYNC_MIDI) {
+            app_say("TEMPO", "MIDI CLOCK");
+            return;
+        }
+        switch (kk) {
+        case 0:  ptn_mode_i = clamp(ptn_mode_i + e, 0, PAT_MODES - 1); break;
+        case 1:  pat.steps = (uint8_t)clamp((int32_t)pat.steps + e, 1, (int32_t)EASEL_PAT_STEPS); break;   /* (one
+                                              * byte: the player starts the loop again if it is past the new end) */
+        case 2:  ptn_div_i = clamp(ptn_div_i + e, 0, CLK_DIV_N - 1); break;
+        default: ptn_bpm = clamp(ptn_bpm + e, PAT_BPM_MIN, PAT_BPM_MAX); break;
+        }
+        ptn_urev++;
     } else if (page == PAGE_PERF) {
         switch (k - (uint32_t)EN_K1) {
         case 0:  porta_i = clamp(porta_i + e, 0, PORTA_MODES - 1); break;
@@ -2956,10 +3434,220 @@ static int32_t module_btn(uint32_t b)        /* the module button b opens, -1: n
     return -1;
 }
 
+/* the pattern's transport, the main loop's side: REC and PLAY (input), a STEP take, the clear's question. A request to
+ * the audio interrupt waits if the one before is not taken yet (ptn_flush, each input pass: at most a block). During a
+ * take REC and PLAY act as they go down (the loop ends where the hand is); else a short press acts as it comes up and
+ * a hold (PAT_HOLD_MS) does the other thing instead, never both */
+#define PAT_HOLD_MS 600u                      /* (as SAVE's) */
+#define PAT_ASK_MS 3000u
+static uint32_t ptn_clr_mark, ptn_clr_until;
+static void ptn_flush(void)
+{
+    if (ptn_pend != PQ_NONE && ptn_req == PQ_NONE) {
+        ptn_req = ptn_pend;
+        ptn_pend = PQ_NONE;
+    }
+}
+static void ptn_post(uint8_t q)
+{
+    ptn_pend = q;
+    ptn_flush();
+}
+static void step_say(const char *a)           /* STEP: where the cursor is */
+{
+    char t[16], n[12];
+    text_set(t, "STEP ");
+    int_text((int32_t)ptn_cur + 1, n);
+    text_cat(t, n);
+    app_say(a, t);
+}
+static void ptn_step_end(int play)            /* a STEP take ends (the cursor: its length) */
+{
+    ptn_take.steps = (uint8_t)(ptn_cur > EASEL_PAT_STEPS ? EASEL_PAT_STEPS : ptn_cur);
+    ptn_stepping = 0;
+    ptn_post(play ? PQ_STEP_END_PLAY : PQ_STEP_END);
+}
+static void ptn_step_key(uint8_t note, uint8_t vel)   /* a key down in a STEP take: a note on the cursor's step */
+{
+    if (easel_pat_step_add(&ptn_take, ptn_cur, note, vel))
+        return;
+    ptn_cur++;
+    if (ptn_cur >= EASEL_PAT_STEPS) {         /* 64 steps: the take ends */
+        ptn_step_end(0);
+        return;
+    }
+    step_say("NOTE");
+}
+static void ptn_step_rest(int32_t e)          /* ALGO in a STEP take: + silences, - back (the step's note undone) */
+{
+    int fwd = e > 0;
+    for (; e > 0; e--) {
+        ptn_cur++;
+        if (ptn_cur >= EASEL_PAT_STEPS) {
+            ptn_step_end(0);
+            return;
+        }
+    }
+    for (; e < 0 && ptn_cur > 0; e++) {
+        ptn_cur--;
+        easel_pat_step_undo(&ptn_take, ptn_cur);
+    }
+    step_say(fwd ? "REST" : "BACK");
+}
+static void ptn_rec_down(void)                /* REC goes down */
+{
+    if (ptn_req != PQ_NONE || ptn_pend != PQ_NONE) {
+        ptn_defer |= 1u;                      /* (the last one not taken yet, a few ms: this one right after it) */
+        return;
+    }
+    if (ptn_clr == PC_ASK) {                  /* the clear asked: REC again; done at the pass's end (ptn_buttons), if
+                                               * nothing else came with it */
+        ptn_clr = PC_SURE;
+        ui.rec_down = 0;
+        return;
+    }
+    if (ptn_stepping) {
+        ptn_step_end(0);
+        ui.rec_down = 0;
+        return;
+    }
+    if (ptn_state == PS_ARM || ptn_state == PS_REC) {   /* a LIVE take ends here */
+        ptn_post(PQ_REC_END);
+        ui.rec_down = 0;
+        return;
+    }
+    ui.rec_down = 1;                          /* else: up short, a take; held, the clear's question */
+    ui.rec_long = 0;
+    ui.rec_at = plat_ms();
+}
+static void ptn_rec_short(void)               /* REC up, short: a take, LIVE or STEP (MODE) */
+{
+    if (ptn_mode_i == PAT_LIVE) {
+        ptn_post(PQ_REC);
+        app_say("REC", "PLAY A NOTE");
+        return;
+    }
+    ptn_take.n = 0;                           /* STEP: from step 1, on the PATTERN page (the steps, ALGO's rests) */
+    ptn_take.steps = 1;
+    ptn_cur = 0;
+    ptn_stepping = 1;
+    ptn_post(PQ_STEP);
+    page = PAGE_PATTERN;
+    step_say("STEP REC");
+}
+static void ptn_play_down(void)               /* PLAY goes down */
+{
+    if (ptn_req != PQ_NONE || ptn_pend != PQ_NONE) {
+        ptn_defer |= 2u;
+        return;
+    }
+    if (ptn_stepping) {                       /* a take ends and plays at once */
+        ptn_step_end(1);
+        return;
+    }
+    if (ptn_state == PS_ARM || ptn_state == PS_REC) {
+        ptn_post(PQ_REC_END_PLAY);
+        return;
+    }
+    ui.play_down = 1;                         /* else: up short, play / stop; held, the drone */
+    ui.play_long = 0;
+    ui.play_at = plat_ms();
+}
+static void ptn_play_short(void)              /* PLAY up, short: play / stop */
+{
+    if (ptn_state == PS_PLAY) {
+        ptn_post(PQ_STOP);
+        app_say("PATTERN", "STOP");
+    } else if (!pat.n)
+        app_say("PATTERN", "EMPTY: REC");
+    else {
+        ptn_post(PQ_PLAY);
+        app_say("PATTERN", sync_i == SYNC_MIDI && !clk.running ? "WAIT MIDI CLOCK" : "PLAY");
+    }
+}
+/* input, each pass, after the presses and the count of the hands' events (ui.acts): holds and releases; the clear's
+ * question. The clear is done only if REC alone did anything since the question (held, let go, pressed again: one
+ * event each) and nothing else is held as it goes down: any other button, key or knob, before or with it, keeps the
+ * pattern */
+static void ptn_buttons(uint32_t btn, uint32_t keys, uint32_t now)
+{
+    if (ptn_clr == PC_SURE) {
+        if (ui.acts == ptn_clr_mark + 1u && btn == 1u << B_REC && !keys) {
+            ptn_post(PQ_CLEAR);
+            app_say("PATTERN", "CLEARED");
+        } else
+            app_say("PATTERN", "KEPT");
+        ptn_clr = PC_NONE;
+    }
+    if (ui.play_down) {
+        if (btn >> B_PLAY & 1u) {
+            if (!ui.play_long && now - ui.play_at >= PAT_HOLD_MS) {   /* held: the drone, as PLAY did before */
+                ui.play_long = 1;
+                drone_on ^= 1u;
+                app_say("DRONE", drone_on ? "ON" : "OFF");
+            }
+        } else {
+            ui.play_down = 0;
+            if (!ui.play_long)
+                ptn_play_short();
+        }
+    }
+    if (ui.rec_down) {
+        if (btn >> B_REC & 1u) {
+            if (!ui.rec_long && now - ui.rec_at >= PAT_HOLD_MS) {     /* held: clear? (asked: REC again) */
+                ui.rec_long = 1;
+                ptn_clr = PC_HELD;
+                ptn_clr_mark = ui.acts;
+                app_say("CLEAR PATTERN?", "REC AGAIN");
+            }
+        } else {
+            ui.rec_down = 0;
+            if (!ui.rec_long)
+                ptn_rec_short();
+            else if (ptn_clr == PC_HELD) {    /* let go: the question stands, PAT_ASK_MS, any other control: kept (one
+                                               * during the hold too, or one still held) */
+                if (ui.acts == ptn_clr_mark + 1u && !btn && !keys) {
+                    ptn_clr = PC_ASK;
+                    ptn_clr_mark = ui.acts;
+                    ptn_clr_until = now + PAT_ASK_MS;
+                } else {
+                    ptn_clr = PC_NONE;
+                    app_say("PATTERN", "KEPT");
+                }
+            }
+        }
+    }
+}
+static void ptn_flags(void)                   /* main loop: what the audio did (a take's end), said */
+{
+    static uint8_t was = PS_STOP;
+    uint8_t f = ptn_flag, st = ptn_state;
+    char t[24], n[12];
+    if (f != PF_NONE) {
+        ptn_flag = PF_NONE;
+        if (f == PF_EMPTY)
+            app_say("NOTHING RECORDED", "PATTERN KEPT");
+        else {
+            int_text(pat.n, t);
+            text_cat(t, pat.n == 1 ? " NOTE " : " NOTES ");
+            int_text(pat.steps, n);
+            text_cat(t, n);
+            text_cat(t, " ST");
+            app_say(f == PF_FULL ? "PATTERN FULL" : "RECORDED", t);
+        }
+    } else if (st == PS_REC && was == PS_ARM)
+        app_say("REC", "RECORDING");
+    was = st;
+}
+
 static void algo_turn(int32_t e)              /* ALGO: the module's second control (shown in the footer) */
 {
     uint32_t m = module_of(page);
-    if (m == M_OSC) {                         /* the main wave, round (as PRESET turned it before) */
+    if (page == PAGE_PATTERN && ptn_stepping) {   /* a STEP take: silences (back: undo) */
+        ptn_step_rest(e);
+        return;
+    }
+    if (m == M_OSC) {                      /* the main wave, round (as PRESET turned it before) */
         set.wave = (uint8_t)(((int32_t)set.wave + e % (int32_t)WAVES + (int32_t)WAVES) % (int32_t)WAVES);
         set_dirty = 1;
         app_say("WAVE", WAVE_NAME[set.wave]);
@@ -2987,6 +3675,20 @@ static void input(void)
     int act = 0, act_press = 0;              /* the hands did something this pass; a key's pressure moved */
     touch_poll();                            /* the sensed keys' presses, velocities and pressure */
     keys = touch_keys();
+    ptn_flush();                             /* the pattern: a request waiting (and a press that came meanwhile); the
+                                              * clear's question gone (another control since, or its time) */
+    if (ptn_defer && ptn_req == PQ_NONE && ptn_pend == PQ_NONE) {
+        uint8_t d = ptn_defer;
+        ptn_defer = 0;
+        if (d & 1u)
+            ptn_rec_down();
+        if (d & 2u)
+            ptn_play_down();
+    }
+    if (ptn_clr == PC_ASK && (ui.acts != ptn_clr_mark || (int32_t)(plat_ms() - ptn_clr_until) >= 0)) {
+        ptn_clr = PC_NONE;
+        app_say("PATTERN", "KEPT");
+    }
     for (k = 0; k < NKEYS; k++) {            /* key 0 is F3 (MIDI 53) */
         uint32_t bit = 1u << k, v;
         int32_t note = 53 + (int32_t)k + 12 * set.octave;
@@ -2998,6 +3700,8 @@ static void input(void)
             key_note[k] = (uint8_t)(note < 0 ? 0 : note > 127 ? 127 : note);   /* the release finds this note, whatever the octave then */
             kbd_post(1u, key_note[k], (uint8_t)v);
             plat_midi_send(0x09u | 0x90u << 8 | (uint32_t)note << 16 | v << 24, TO_USB | TO_BLE);   /* BLE: if built with it */
+            if (ptn_stepping)                /* a STEP take: the note on its step too (it sounds as ever) */
+                ptn_step_key(key_note[k], (uint8_t)v);
         } else if (!(keys & bit) && (ui.keys & bit)) {
             ui.prs[k] = 0;
             kbd_post(0u, key_note[k], 0u);
@@ -3024,8 +3728,11 @@ static void input(void)
             octave_step(-1);
         else if (k == B_OCTUP)
             octave_step(1);
-        else if (k == B_REC && FM1B_BLE)
-            ui.rec_t = plat_ms();                /* a press: on release (a hold switches Bluetooth) */
+        else if (k == B_REC && FM1B_BLE && (btn >> B_HOME & 1u))
+            ui.rec_t = plat_ms();                /* HOME held + REC: Bluetooth, as REC alone did before the pattern
+                                                  * sequencer (a press: on release; a hold switches Bluetooth) */
+        else if (k == B_REC)
+            ptn_rec_down();                      /* the pattern: a take, its end, the clear (ptn_buttons) */
         else if (k == B_SEQ && (btn >> B_HOME & 1u)) {   /* HOME held + SEQ: the sequencer back to stage 1 */
             seq_reset_req = 1;
             app_say("SEQ", "RESET");
@@ -3047,8 +3754,7 @@ static void input(void)
             } else
                 app_say(MODULE_NAME[m], TAB_NAME[page]);
         } else if (k == B_PLAY) {
-            drone_on ^= 1u;
-            app_say("DRONE", drone_on ? "ON" : "OFF");
+            ptn_play_down();                     /* the pattern; held, the drone (ptn_buttons) */
         } else if (k == B_SAVE) {                /* SAVE: on its release (held: SAVE AS, below) */
             ui.save_down = 1;
             ui.save_long = 0;
@@ -3069,10 +3775,14 @@ static void input(void)
         } else {
             ui.save_down = 0;
             if (!ui.save_long) {
-                if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
+                if (ptn_busy())              /* nothing written to the flash while the pattern plays or records */
+                    app_say("SAVE", "STOP THE PATTERN");
+                else if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
                     set_dirty = 0;
                     app_say("SAVED", "");
                     pr_save_button();
+                    if (ptn_save() != 0)     /* the pattern, if it changed */
+                        app_say("PATTERN", "NOT SAVED");
                 } else
                     app_say("SAVE", "FAILED");
             }
@@ -3134,13 +3844,17 @@ static void input(void)
         if (keys != ui.keys || btn != ui.btn || act_press)
             ui.acts++;                       /* (a key, a pressure, a button; the encoders counted above) */
     }
+    ptn_buttons(btn, keys, plat_ms());       /* REC and PLAY: their holds and releases (after the count: the clear's
+                                              * question starts from this pass's) */
     ui.keys = keys;
     ui.btn = btn;
     mod_last[module_of(page)] = page;        /* (where the module's button comes back to) */
     /* the lights: the buttons held; the module shown, lit for as long as it is (whatever else is lit); then what is on:
      * SAVE while something is not saved, PLAY (green) while the drone sounds. The rest glow, readable in the dark */
-    ui.led_mask = btn | 1u << MODULE_BUTTON[module_of(page)] | (set_dirty || pr_mod ? 1u << B_SAVE : 0u) |
-                  (drone_on ? 1u << B_PLAY : 0u);
+    ui.led_mask = btn | 1u << MODULE_BUTTON[module_of(page)] | (set_dirty || pr_mod || ptn_dirty() ? 1u << B_SAVE : 0u) |
+                  (drone_on || ptn_state == PS_PLAY ? 1u << B_PLAY : 0u) |
+                  (ptn_clr != PC_NONE || (ptn_taking() && plat_ms() % 500u < 250u) ? 1u << B_REC : 0u);   /* PLAY: the
+                  * drone or the pattern playing; REC: a take, flashing (2 a second); lit, the clear asked */
     plat_glow(1);
     plat_leds(ui.led_mask, keys);
 }
@@ -3230,7 +3944,13 @@ static void fixed_text(int32_t v, int32_t w, char *b)   /* v / w with w's decima
     *p = 0;
 }
 
-/* the header */
+/* the header. Beside the note, on every page, the pattern's transport while it is not stopped: a lamp and REC (red),
+ * STEP (red) or PLAY (green); nothing when stopped (the header as before) */
+static const char *ptn_tag(void)
+{
+    return ptn_stepping ? "STEP" : ptn_state == PS_ARM || ptn_state == PS_REC ? "REC" : ptn_state == PS_PLAY ? "PLAY" : 0;
+}
+
 static void header_text(char *t)
 {
     int32_t note = voice_note;
@@ -3251,6 +3971,8 @@ static void header_text(char *t)
             octave_text(n + 4);
         }
         text_cat(t, n);
+        if (ptn_tag())                        /* (the pattern's transport, when it is not stopped) */
+            text_cat(t, ptn_tag());
     }
     if (FM1B_BLE)
         text_cat(t, plat_ble_connected() ? "|B" : "|b");
@@ -3349,6 +4071,13 @@ static void pnl_header_draw(void)            /* rows 0..31 */
             octave_text(n + 4);
         }
         text_at(230, 12, &ES_B14, n, C_BLUE, 2);
+        if (ptn_tag()) {                      /* the pattern: lamp and word, left of the note */
+            const char *g = ptn_tag();
+            int32_t xr = 230 - text_w(&ES_B14, n) - 10;
+            uint16_t c = ptn_state == PS_PLAY && !ptn_stepping ? C_GREEN : C_RED;
+            text_at(xr, 12 + cap_h(&ES_B14) - cap_h(&ES_B12), &ES_B12, g, c, 2);
+            cv_disk(xr - text_w(&ES_B12, g) - 7, 12 + cap_h(&ES_B14) / 2, 30, c);
+        }
     }
     ui_blit(0, 0);
     scr.n_hdr++;
@@ -3650,6 +4379,8 @@ static void pnl_footer(int all)
         text_cat(c, ENV_MODE_NAME[env_mode_i]);
     } else if (m == M_PULSE)
         text_set(c, "LFO TRIGGER");
+    else if (page == PAGE_PATTERN && ptn_stepping)
+        text_set(c, "ALGO REST");                /* (a STEP take: ALGO's silences) */
     else if (m == M_SEQ)
         text_set(c, "SEQ STEP");
     if (ring > 1u && i < ring) {
@@ -5460,6 +6191,179 @@ static void ck_box(uint32_t now, int all)
     scr.n_box++;
 }
 
+/* PATTERN SEQUENCER: the display in three strips, each drawn only when what it shows changes (the screen's partial
+ * updates): at the top the transport, a lamp (PLAY green, REC red, STOP an empty ring) and its word, the notes held;
+ * in the middle the notes as bars on a time line, their pitch upwards (the pattern's range, an octave at least), a
+ * stem under each for its velocity, a dash on each step no note touches (a silence), the beats and bars ruled, a note
+ * past LENGTH greyed; at the bottom the steps, the one playing (or recorded, or the STEP cursor) lit: it alone moves as
+ * the pattern plays, a strip 220 x 9. During a take its notes are shown as they come. */
+#define PB_X0 5                               /* the time line's columns in the display */
+#define PB_X1 214
+#define PB_TOP 12                             /* the strips' rows in the display: 0..11, 12..49, 50..58 */
+#define PB_LANE 50
+static uint32_t pb_sig_a, pb_sig_b, pb_at;
+static int32_t pb_head = -2, pb_view_c;
+static uint8_t pb_ink_c;
+
+static const easel_pattern_t *pb_src(void)    /* what is shown: the take while there is one */
+{
+    return ptn_stepping || ptn_state == PS_REC || ptn_state == PS_ARM ? &ptn_take : &pat;
+}
+
+static int32_t pb_view(const easel_pattern_t *p)   /* the steps across the display */
+{
+    int32_t v, i;
+    if (ptn_stepping)
+        v = (int32_t)ptn_cur + 1;
+    else if (ptn_state == PS_ARM || ptn_state == PS_REC)
+        v = (int32_t)(ptn_pos / EASEL_PAT_POS_STEP) + 1;
+    else {                                    /* the loop, and any note kept past it (LENGTH shortened) */
+        v = p->steps;
+        for (i = 0; i < p->n; i++) {
+            int32_t e = ((int32_t)p->ev[i].t + (int32_t)p->ev[i].len + (int32_t)EASEL_PAT_SUB - 1) / (int32_t)EASEL_PAT_SUB;
+            v = e > v ? e : v;
+        }
+        return clamp(v, 1, (int32_t)EASEL_PAT_STEPS);
+    }
+    return clamp((v + 15) / 16 * 16, 16, (int32_t)EASEL_PAT_STEPS);   /* a take: in 16s, growing */
+}
+
+static int32_t pb_x(int32_t sub, int32_t view)   /* a time (sub-ticks) -> a column */
+{
+    return PB_X0 + sub * (PB_X1 - PB_X0) / (view * (int32_t)EASEL_PAT_SUB);   /* (< 32768 x 209: 32 bits) */
+}
+
+static int32_t pb_spb(void) { return 24 / (int32_t)ptn_div24(); }   /* steps a beat (1/4: 1 .. 1/32: 8) */
+
+static void pb_status(const easel_pattern_t *p)
+{
+    char t[24], n[12];
+    uint8_t st = ptn_state;
+    int wait = st == PS_PLAY && sync_i == SYNC_MIDI && (!clk.running || ptn_mlost);
+    uint16_t lamp = st == PS_PLAY ? C_GREEN : ptn_taking() ? C_RED : C_ALU;
+    cv_begin(SC_W, PB_TOP, C_ALU);
+    cv_rect(0, 0, SC_W, 1, C_BLUE);
+    cv_rect(0, 0, 1, PB_TOP, C_BLUE);
+    cv_rect(SC_W - 1, 0, 1, PB_TOP, C_BLUE);
+    cv_disk(9, 6, 36, C_BLK);
+    cv_disk(9, 6, 20, lamp);
+    if (ptn_stepping) {
+        text_set(t, "STEP REC ");
+        int_text((int32_t)ptn_cur + 1, n);
+        text_cat(t, n);
+    } else
+        text_set(t, st == PS_PLAY ? (wait ? "PLAY: WAIT MIDI" : "PLAY") : st == PS_ARM ? "REC: PLAY A NOTE"
+                    : st == PS_REC ? "REC" : ptn_clr == PC_ASK ? "CLEAR? REC AGAIN" : "STOP");
+    text_at(17, 3, &ES_B10, t, ptn_taking() || ptn_clr == PC_ASK ? C_RED : C_BLK, 0);
+    int_text(p->n, t);
+    text_cat(t, p->n == 1 ? " NOTE" : " NOTES");
+    text_at(SC_W - 6, 3, &ES_R10, p->n ? t : "NO NOTES", C_BLUE, 2);
+    ui_blit(SC_X, SC_Y);
+}
+
+static void pb_notes(const easel_pattern_t *p, int32_t view)
+{
+    int32_t i, s, lo = 127, hi = 0, span, spb = pb_spb(), loop_sub = (int32_t)p->steps * (int32_t)EASEL_PAT_SUB;
+    int32_t bw = pb_x((int32_t)EASEL_PAT_SUB * spb, view) - PB_X0, sw = pb_x((int32_t)EASEL_PAT_SUB, view) - PB_X0;
+    cv_begin(SC_W, PB_LANE - PB_TOP, C_ALU);   /* rows 12..49 of the display: y below is from row 12 */
+    cv_rect(0, 0, 1, PB_LANE - PB_TOP, C_BLUE);
+    cv_rect(SC_W - 1, 0, 1, PB_LANE - PB_TOP, C_BLUE);
+    for (s = 1; s < view; s++)               /* the beats (if they are 4 pixels apart), the bars (4 beats) */
+        if (s % spb == 0 && (bw >= 4 || s % (4 * spb) == 0))
+            cv_rect(pb_x(s * (int32_t)EASEL_PAT_SUB, view), 1, 1, 29, s % (4 * spb) ? O_GRID : O_TICK);
+    for (i = 0; i < p->n; i++) {
+        lo = p->ev[i].note < lo ? p->ev[i].note : lo;
+        hi = p->ev[i].note > hi ? p->ev[i].note : hi;
+    }
+    span = hi - lo;
+    if (span < 12) {                          /* an octave at least, centred */
+        lo -= (12 - span) / 2;
+        span = 12;
+    }
+    if (sw >= 3)                              /* the silences: a dash on each step no note touches */
+        for (s = 0; s < view; s++) {
+            int32_t a = s * (int32_t)EASEL_PAT_SUB, b = a + (int32_t)EASEL_PAT_SUB, hit = 0;
+            for (i = 0; i < p->n && !hit; i++)
+                hit = (int32_t)p->ev[i].t < b && (int32_t)p->ev[i].t + (int32_t)p->ev[i].len > a;
+            if (!hit)                         /* (half the step, centred: a dash, not a line) */
+                cv_rect(pb_x(a, view) + sw / 4, 15, sw / 2 > 1 ? sw / 2 : 1, 1, O_TICK);
+        }
+    for (i = 0; i < p->n; i++) {              /* the notes: a bar each at its pitch; its velocity's stem (a LIVE take's
+                                               * note still held: to now) */
+        int32_t len = (int32_t)p->ev[i].len, a, b;
+        if (ptn_state == PS_REC && i == ptn_rec.open) {
+            int32_t now_sub = (int32_t)(ptn_pos / EASEL_PAT_POS_SUB) - (int32_t)p->ev[i].t;
+            len = now_sub > len ? now_sub : len;
+        }
+        a = pb_x(p->ev[i].t, view);
+        b = pb_x((int32_t)p->ev[i].t + len, view);
+        int32_t y = 28 - ((int32_t)p->ev[i].note - lo) * 25 / span, h = 1 + (int32_t)p->ev[i].vel * 5 / 127;
+        uint16_t ink = (int32_t)p->ev[i].t < loop_sub || ptn_taking() ? C_BLK : O_GRID;
+        cv_rect(a, y - 1, b - a > 2 ? b - a : 2, 3, ink);
+        cv_rect(a, 37 - h, 1, h, (int32_t)p->ev[i].t < loop_sub || ptn_taking() ? C_BLUE : O_GRID);
+    }
+    if (!ptn_taking() && view > p->steps)     /* the loop's end, notes kept past it */
+        cv_rect(pb_x(loop_sub, view), 1, 1, 36, C_BLUE);
+    ui_blit(SC_X, SC_Y + PB_TOP);
+}
+
+static void pb_lane(int32_t view, int32_t head, uint16_t ink)   /* the steps, the one at head lit */
+{
+    int32_t s, spb = pb_spb();
+    cv_begin(SC_W, SC_H - PB_LANE, C_ALU);   /* rows 50..58 */
+    cv_rect(0, 0, 1, SC_H - PB_LANE, C_BLUE);
+    cv_rect(SC_W - 1, 0, 1, SC_H - PB_LANE, C_BLUE);
+    cv_rect(0, SC_H - PB_LANE - 1, SC_W, 1, C_BLUE);
+    for (s = 0; s < view; s++) {
+        int32_t a = pb_x(s * (int32_t)EASEL_PAT_SUB, view), b = pb_x((s + 1) * (int32_t)EASEL_PAT_SUB, view);
+        if (s == head)
+            cv_rect(a, 1, b - a > 1 ? b - a - (b - a > 3) : 1, 6, ink);
+        else
+            cv_rect(a, s % spb ? 5 : 3, 1, s % spb ? 2 : 4, s % (4 * spb) ? O_TICK : C_BLUE);
+    }
+    ui_blit(SC_X, SC_Y + PB_LANE);
+}
+
+static void ptn_box(uint32_t now, int all)
+{
+    const easel_pattern_t *p = pb_src();
+    int32_t view = pb_view(p), head = -1, i;
+    uint32_t a = 2166136261u, b = 2166136261u;
+    uint8_t st = ptn_state, ink;
+    a = sig_mix(a, st * 64 + ptn_stepping * 8 + ptn_clr * 2 +
+                   (st == PS_PLAY && sync_i == SYNC_MIDI && (!clk.running || ptn_mlost)));
+    a = sig_mix(a, (int32_t)ptn_cur * 128 + p->n);
+    if (all || a != pb_sig_a) {               /* the transport */
+        pb_sig_a = a;
+        pb_status(p);
+    }
+    b = sig_mix(b, view * 256 + p->steps);    /* the notes: what changed them (a take: its count, its last note) */
+    b = sig_mix(b, (int32_t)ptn_rev() * 2 + ptn_taking());
+    b = sig_mix(b, p->n * 8 + ptn_div_i);
+    b = sig_mix(b, ptn_state == PS_REC && ptn_rec.open >= 0 ? (int32_t)(ptn_pos / (EASEL_PAT_POS_STEP / 4u)) : -1);
+    if (p->n)
+        b = sig_mix(b, (int32_t)p->ev[p->n - 1].t * 64 + p->ev[p->n - 1].len + p->ev[p->n - 1].note * 4096);
+    for (i = 0; i < p->n && !ptn_taking(); i += 7)   /* (a sample of the rest: a pattern changes whole) */
+        b = sig_mix(b, p->ev[i].note + p->ev[i].t);
+    if (all || (b != pb_sig_b && now - pb_at >= SCOPE_MS)) {
+        pb_sig_b = b;
+        pb_at = now;
+        pb_notes(p, view);
+    }
+    if (ptn_stepping)                         /* the step lit: the cursor, the take's time, the player's */
+        head = (int32_t)ptn_cur;
+    else if (st == PS_REC || (st == PS_PLAY && !ptn_cued && !(sync_i == SYNC_MIDI && (!clk.running || ptn_mlost))))
+        head = (int32_t)(ptn_pos / EASEL_PAT_POS_STEP);
+    ink = st == PS_PLAY ? 1u : 2u;
+    if (all || head != pb_head || view != pb_view_c || ink != pb_ink_c) {
+        pb_head = head;
+        pb_view_c = view;
+        pb_ink_c = ink;
+        pb_lane(view, head, ink == 1u ? C_GREEN : C_RED);
+        scr.n_box++;
+    }
+}
+
 static void scr_again(void) { scr.page = 0xFFu; }
 
 /* the overlays (PRESET's, the edits' warning): the panel's parts over the whole screen. The header (EASEL, what this
@@ -5590,7 +6494,8 @@ static void screen(uint32_t now)
         else
             pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : page == PAGE_MIX ?
                        "DUAL LOW PASS GATE" : page == PAGE_PERF ? "KEYBOARD" : page == PAGE_SETUP ? "SETTINGS" :
-                       m == M_PERF ? "ARPEGGIATOR / CLOCK" : m == M_SEQ ? "FIVE STAGE SEQUENCER" : m == M_RVB ?
+                       m == M_PERF ? "ARPEGGIATOR / CLOCK" : page == PAGE_PATTERN ? "PATTERN SEQUENCER" :
+                       m == M_SEQ ? "FIVE STAGE SEQUENCER" : m == M_RVB ?
                        "SPRING REVERB" : page == PAGE_PULSE ? "PULSER" : "SOURCE OF UNCERTAINTY",
                        m != M_PULSE ? C_BLUE : page == PAGE_PULSE ? C_RED : C_GREEN);
     }
@@ -5629,6 +6534,8 @@ static void screen(uint32_t now)
         st_box(now, all);
     else if (m == M_PERF)
         ck_box(now, all);
+    else if (page == PAGE_PATTERN)
+        ptn_box(now, all);
     else if (m == M_SEQ)
         seq_box(now, all);
     else if (m == M_RVB)
@@ -5667,6 +6574,7 @@ void app_frame(void)
         po_on = 0;                           /* PRESET's overlay: another control (it has acted), or its time out */
         scr_again();
     }
+    ptn_flags();                             /* the pattern: a take's end, said */
     va_frame(now);                           /* VOLTAGE ART: comes after 30 s of hands off, goes at the hands' first */
     speak();
     if (FM1B_BLE_CENTRAL) {                  /* looking: a device found is named at once (REC connects to it) */
@@ -5688,7 +6596,7 @@ void app_frame(void)
 /* ------------------------------------------------------------ companion --- */
 /* the computer's side (fm1.toml companion = true: docs/COMPANION.md): the saved settings are a file a page can
  * download and send back (app.h APP_FILE_OBJS); the platform checks a file whole before it saves it */
-int app_file_busy(void) { return 0; }   /* (nothing plays on its own here: a file may come at any time) */
+int app_file_busy(void) { return ptn_busy(); }   /* (a file waits while the pattern plays or records: no flash then) */
 void app_file_changed(uint32_t obj)      /* the computer replaced the settings: use them */
 {
     if (obj != OBJ_SETTINGS)
@@ -5703,7 +6611,7 @@ void app_file_changed(uint32_t obj)      /* the computer replaced the settings: 
  * A/B copies are fm1-base's: these reach past them, to the app's own checks). pr_damage_rec U BYTE: user preset U's
  * record (1..64), one byte flipped, its CRC left; pr_newer_rec U: its version made newer (its CRC made right);
  * pr_damage_bank B: bank B's header (0..4); pr_damage_state: the state's last byte; pr_rescan: the flash read again */
-static uint32_t hx_mark[4];
+static uint32_t hx_mark[6];
 int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
 {
     int n;
@@ -5731,6 +6639,37 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
             pr_buf[5] ^= 0x40u;
             plat_store_save(OBJ_BANK0 + (uint32_t)bk, pr_buf, (uint32_t)n);
         }
+        return 1;
+    }
+    if (!strcmp(cmd, "panic")) {                /* app_panic, as the platform calls it (before an update, a restart, a
+                                                 * backup's restore: the main loop's context) */
+        app_panic();
+        return 1;
+    }
+    if (!strcmp(cmd, "ptn_damage")) {           /* the pattern's record damaged past the store's CRC (written back whole):
+                                                 * order (the second note over the first; one note: past 64 steps),
+                                                 * version, count (65 notes), short (cut), note (200), steps (0) */
+        static uint8_t pb[EASEL_PAT_REC_MAX];
+        n = plat_store_load(OBJ_PATTERN, pb, sizeof pb);
+        if (n < (int)EASEL_PAT_REC_HEAD)
+            return 0;
+        if (!strcmp(a, "order") && n >= (int)EASEL_PAT_REC_HEAD + 12)
+            pb[EASEL_PAT_REC_HEAD + 6] = 0, pb[EASEL_PAT_REC_HEAD + 7] = 0;
+        else if (!strcmp(a, "order") && n >= (int)EASEL_PAT_REC_HEAD + 6)
+            pb[EASEL_PAT_REC_HEAD + 2] = 0xFF, pb[EASEL_PAT_REC_HEAD + 3] = 0xFF;
+        else if (!strcmp(a, "version"))
+            pb[4] = 9;
+        else if (!strcmp(a, "count"))
+            pb[9] = 65;
+        else if (!strcmp(a, "short"))
+            n = (int)EASEL_PAT_REC_HEAD + 3;
+        else if (!strcmp(a, "note") && n >= (int)EASEL_PAT_REC_HEAD + 6)
+            pb[EASEL_PAT_REC_HEAD + 4] = 200;
+        else if (!strcmp(a, "steps"))
+            pb[8] = 0;
+        else
+            return 0;
+        plat_store_save(OBJ_PATTERN, pb, (uint32_t)n);
         return 1;
     }
     if (!strcmp(cmd, "pr_damage_state")) {
@@ -5763,6 +6702,8 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         hx_mark[1] = pulser.count;
         hx_mark[2] = seq.steps;
         hx_mark[3] = va_frames;               /* (and VOLTAGE ART's pictures: va_frames_since) */
+        hx_mark[4] = ptn_strikes;             /* (the pattern's strikes, the hands' note-ons: ptn_strikes_since, ...) */
+        hx_mark[5] = man_ons;
         return 1;
     }
     if (!strcmp(cmd, "mut_seed")) {           /* mut_seed N: MUTATE's generator from N (reproducible variations) */
@@ -5817,10 +6758,69 @@ void app_host_reboot(void)
     ex_takes = ex_recalls = 0;
     easel_mut_seed(&ex_rng, 0x6D757461u);
     rnd_freeze = 0;
+    ptn_state = PS_STOP;                      /* the pattern sequencer: stopped, nothing asked (app_init reads it) */
+    ptn_req = ptn_pend = ptn_flag = ptn_panic = 0;
+    ptn_note = -1;
+    ptn_stepping = ptn_clr = 0;
+    ptn_cur = 0;
+    ptn_urev = ptn_arev = ptn_saved = 0;
+    ptn_rem = 0;
+    ptn_mf = ptn_mticks = 0;
+    ptn_mstart = 0;
+    ptn_pos = ptn_rec_at = 0;
+    ptn_rec_top = -1;
+    ptn_strikes = 0;
+    ptn_wrote = 0;
+    easel_pat_play_start(&ptn_pl, 0);
+}
+
+/* the pattern sequencer's checks (ptn_*): state (PS_*: 0 STOP 1 PLAY 2 ARM 3 REC), stepping, cur (the STEP cursor),
+ * n, steps, mode, div, bpm, note (sounding, -1), pos_step, pos_sub (the player's, in sub-ticks), loops, strikes,
+ * dirty, wrote (the last save's result), clr (the clear's question), tN / lenN / noteN / velN (note N, from 0) */
+static int ptn_expect(const char *w, int *got)
+{
+    static const char *const F[4] = {"t", "len", "note", "vel"};
+    int f;
+    if (!strcmp(w, "state")) *got = ptn_state;
+    else if (!strcmp(w, "stepping")) *got = ptn_stepping;
+    else if (!strcmp(w, "cur")) *got = (int)ptn_cur;
+    else if (!strcmp(w, "n")) *got = pat.n;
+    else if (!strcmp(w, "steps")) *got = pat.steps;
+    else if (!strcmp(w, "mode")) *got = ptn_mode_i;
+    else if (!strcmp(w, "div")) *got = ptn_div_i;
+    else if (!strcmp(w, "bpm")) *got = ptn_bpm;
+    else if (!strcmp(w, "note")) *got = ptn_note;
+    else if (!strcmp(w, "pos_step")) *got = (int)(ptn_pos / EASEL_PAT_POS_STEP);
+    else if (!strcmp(w, "pos_sub")) *got = (int)(ptn_pos / EASEL_PAT_POS_SUB);
+    else if (!strcmp(w, "loops")) *got = (int)ptn_pl.loops;
+    else if (!strcmp(w, "strikes")) *got = (int)ptn_strikes;
+    else if (!strcmp(w, "dirty")) *got = ptn_dirty();
+    else if (!strcmp(w, "wrote")) *got = ptn_wrote;
+    else if (!strcmp(w, "clr")) *got = ptn_clr;
+    else if (!strcmp(w, "cued")) *got = ptn_cued;
+    else if (!strcmp(w, "mlost")) *got = ptn_mlost;
+    else if (!strcmp(w, "file_busy")) *got = app_file_busy();   /* the companion's writes wait (device/companion.c) */
+    else {
+        for (f = 0; f < 4; f++) {
+            size_t l = strlen(F[f]);
+            if (!strncmp(w, F[f], l) && w[l] >= '0' && w[l] <= '9') {
+                int i = atoi(w + l);
+                if (i < 0 || i >= pat.n)
+                    *got = -1;
+                else
+                    *got = f == 0 ? pat.ev[i].t : f == 1 ? pat.ev[i].len : f == 2 ? pat.ev[i].note : pat.ev[i].vel;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    return 1;
 }
 
 int app_expect(const char *what, int *got)
 {
+    if (!strncmp(what, "ptn_", 4) && ptn_expect(what + 4, got))   /* the pattern sequencer's */
+        return 1;
     if (!strcmp(what, "octave"))
         *got = set.octave;
     else if (!strcmp(what, "wave"))
@@ -6097,6 +7097,14 @@ int app_expect(const char *what, int *got)
         *got = (int)(pulser.count - hx_mark[1]);
     else if (!strcmp(what, "steps_since"))
         *got = (int)(seq.steps - hx_mark[2]);
+    else if (!strcmp(what, "ptn_strikes_since"))   /* the pattern's notes that struck, since "mark" */
+        *got = (int)(ptn_strikes - hx_mark[4]);
+    else if (!strcmp(what, "man_ons_since"))   /* the hands' note-ons (keys, MIDI), since "mark" */
+        *got = (int)(man_ons - hx_mark[5]);
+    else if (!strcmp(what, "strike_balance")) /* draws on KEYS since "mark" less (the pattern's strikes + the hands'
+                                               * note-ons): 0 when each strike is one event's and no event struck
+                                               * twice (ROUTE K1 KEYS, no arpeggio) */
+        *got = (int)(rnd.count - hx_mark[0]) - (int)(ptn_strikes - hx_mark[4]) - (int)(man_ons - hx_mark[5]);
     else if (!strcmp(what, "va_frames_since"))
         *got = (int)(va_frames - hx_mark[3]);
     else if (!strcmp(what, "ex_crc16"))      /* the sound now as a preset: its CRC's low 16 bits (the name aside) */

@@ -26,7 +26,9 @@ spin K2 1
 wait 30
 expect period_ms 300
 spin SELECT 1
-wait 79
+wait 37
+press PLAY
+wait 40
 wait 30
 spin SELECT 1
 spin K4 3
@@ -70,7 +72,9 @@ expect page 11
 spin K4 1
 wait 30
 expect seq_cont 1
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 30
 press LFO
 release LFO
@@ -83,7 +87,7 @@ spin K1 2
 wait 5000
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 expect page 5

@@ -2,10 +2,13 @@
 # K3 fold (% a detent), K4 AM depth (% a detent). Each WAV is checked by tools/analyse_mod.py against a model of the core.
 # Drone at A3 = 220 Hz unless said; sine unless said.
 # (the screen at boot is HOME: SELECT +1 goes to the complex oscillator, as these steps expect; 1 ms, taken from the wait)
+press PLAY
 press SEL
 release SEL
-wait 596
-tap PLAY
+wait 594
+wait 38
+release PLAY
+wait 40
 wait 30
 expect drone 1
 
@@ -111,9 +114,12 @@ wait 100
 expect pm100 0
 expect fold 0
 wav mod_back_clean.wav
-wait 600
+press PLAY
+wait 598
 wavstop
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 0
 wav mod_off.wav

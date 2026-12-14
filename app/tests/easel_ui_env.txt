@@ -66,7 +66,9 @@ tapkey 4 100
 wait 2300
 expect vis_stage 2
 shot ui_env_transient.png
-wait 3000
+wait 2963
+press PLAY
+wait 35
 expect vis_stage 0
 spin ALGO -1
 wait 100
@@ -85,15 +87,21 @@ spin K3 -1
 wait 100
 expect mix2 60
 expect lpg2 1
-tap PLAY
-wait 2500
+wait 38
+release PLAY
+wait 40
+wait 1900
+press PLAY
+wait 598
 expect drone 1
 expect vis_cell1 >700
 expect vis_cell2 >700
 expect vis_pk1 >100
 expect vis_pk2 >100
 shot ui_lpg_drone.png
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 1200
 expect vis_cell1 <700
 shot ui_lpg_release.png

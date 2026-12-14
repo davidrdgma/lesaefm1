@@ -3,7 +3,11 @@
 Oscilador senoidal en `core/` (C99 puro) conectado a una copia modificada del template de fm1-base.
 - Teclas físicas y MIDI entrante tocan su nota (temperada, A4 = 440 Hz), monofónico con prioridad a la última nota:
   al soltarla vuelve la anterior que siga mantenida. Teclado y MIDI comparten la misma pila de notas.
-- PLAY = bordón (latch), independiente del teclado; suena a la última nota tocada (al inicio, A3 = 220 Hz).
+- PLAY mantenido (0,6 s) = bordón (latch), independiente del teclado; suena a la última nota tocada (al inicio, A3 =
+  220 Hz). PLAY corto = reproducir / detener el patrón.
+- Pattern Sequencer (fase 2, `core/easel_pattern.[ch]`): REC → tocar → PLAY. REC corto graba (LIVE o STEP según K1 de
+  la página PATTERN, tercera del módulo SEQ), REC mantenido borra el patrón (pregunta: REC otra vez). Durante una toma,
+  REC la termina y PLAY la termina y reproduce. Hasta 64 pasos y 64 notas; se guarda con SAVE (con el patrón parado).
 - K1/K2 siguen girando (valores guardados, 24..96 y ±50) pero ya no controlan la frecuencia. MASTER = volumen.
 No se ha compilado para el FM-1 ni flasheado nada.
 

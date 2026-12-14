@@ -1,0 +1,460 @@
+# EASEL phase 2: the pattern sequencer's edges. 1 a LIVE loop never shorter than its last note (only 64 steps cut);
+# 2 LENGTH: a note at or past the loop's end never plays, the notes kept through shorter and longer; 3 the flash: no
+# write while a pattern plays or records (SAVE, SAVE AS's WRITE and SAVE, the companion's files), a damaged record read
+# as no pattern; 4 the clear asked: kept by any other control (before, during, with REC); 5 what is said; 6 a press
+# that comes while a request waits is done after it. 120 BPM, 1/16: a step 125 ms, 4.096 sub-ticks a ms.
+wait 600
+
+# 1. LIVE: C4 0..300 ms; D4 from 1700 ms held to REC at 1912 (15.3 steps: the nearest 15, but D4 runs to 15.3): 16
+#    steps, D4 whole (868 sub-ticks); played back, D4 sounds to its end
+tap REC
+wait 30
+key 7 down 100
+wait 298
+key 7 up
+wait 1398
+key 9 down 90
+wait 210
+press REC
+release REC
+wait 30
+key 9 up
+wait 30
+expect ptn_state 0
+expect ptn_n 2
+expect ptn_steps 16
+expect ptn_note1 62
+expect ptn_len1 >819
+expect ptn_len1 <917
+#    D4 1700..1900 ms (let go at 15.2 steps), REC at 1925 (15.4): 16, D4 whole (819); D4 1250..1500 (let go at 12),
+#    REC at 1927: 15 (the nearest: nothing to keep)
+tap REC
+wait 30
+key 7 down 100
+wait 298
+key 7 up
+wait 1398
+key 9 down 90
+wait 198
+key 9 up
+wait 23
+press REC
+release REC
+wait 30
+expect ptn_steps 16
+expect ptn_n 2
+expect ptn_len1 >770
+expect ptn_len1 <868
+tap REC
+wait 30
+key 7 down 100
+wait 298
+key 7 up
+wait 948
+key 9 down 90
+wait 248
+key 9 up
+wait 425
+press REC
+release REC
+wait 30
+expect ptn_steps 15
+expect ptn_n 2
+tap PLAY
+wait 30
+expect ptn_note 60
+tap PLAY
+wait 30
+
+# 2. LENGTH: STEP, eight notes on steps 1..8 (C4 D4 E4 F4 G4 A4 B4 C5); LENGTH 4: E4..C5 kept, never played (G4 on
+#    step 5, exactly at the loop's end, neither): 4 strikes a loop of 500 ms; LENGTH 8 again: all 8, as entered
+tap SEQ
+spin SELECT -1
+spin K1 1
+wait 30
+expect page 19
+tap REC
+wait 30
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 14 100
+tapkey 16 100
+tapkey 18 100
+tapkey 19 100
+wait 30
+expect ptn_cur 8
+tap REC
+wait 30
+expect ptn_n 8
+expect ptn_steps 8
+spin K2 -4
+wait 30
+expect ptn_steps 4
+tap PLAY
+wait 200
+mark
+wait 2000
+expect ptn_strikes_since 16
+expect ptn_n 8
+expect ptn_t4 2048
+expect ptn_note4 67
+expect ptn_len7 384
+shot ui_ptn_length4.png
+spin K2 4
+wait 30
+expect ptn_steps 8
+wait 1000
+mark
+wait 2000
+expect ptn_strikes_since 16
+expect ptn_n 8
+expect ptn_t7 3584
+tap PLAY
+wait 30
+
+# 3. the flash. Playing: SAVE writes nothing; SAVE AS (SAVE held) its WRITE (K4) and its SAVE nothing; the companion's
+#    files wait (app_file_busy); a LIVE take armed, recording, a STEP take: the same; stopped: SAVE writes
+expect store_writes 0
+expect ptn_dirty 1
+expect ptn_file_busy 0
+tap PLAY
+wait 30
+expect ptn_file_busy 1
+tap SAVE
+wait 30
+expect store_writes 0
+press SAVE
+wait 650
+release SAVE
+wait 30
+expect page 15
+spin K4 1
+wait 30
+expect store_writes 0
+tap SAVE
+wait 30
+expect store_writes 0
+tap HOME
+tap PLAY
+wait 30
+expect ptn_file_busy 0
+spin K1 -1
+wait 30
+tap HOME
+tap SEQ
+spin K1 -1
+wait 30
+expect ptn_mode 0
+tap REC
+wait 30
+expect ptn_file_busy 1
+tap SAVE
+wait 30
+expect store_writes 0
+key 7 down 100
+wait 100
+expect ptn_state 3
+tap SAVE
+wait 30
+expect store_writes 0
+expect ptn_file_busy 1
+key 7 up
+wait 30
+tap REC
+wait 30
+spin K1 1
+tap REC
+wait 30
+expect ptn_stepping 1
+expect ptn_file_busy 1
+tap SAVE
+wait 30
+expect store_writes 0
+tap REC
+wait 30
+expect ptn_stepping 0
+expect ptn_file_busy 0
+tap SAVE
+wait 30
+expect store_writes >0
+expect ptn_dirty 0
+expect ptn_wrote 0
+#    a damaged record, each way: read as no pattern (empty, LIVE, 1/16, 120), nothing hangs, a new one saved over it
+ptn_damage order
+reboot
+wait 600
+expect ptn_n 0
+expect ptn_steps 16
+expect ptn_mode 0
+expect ptn_div 3
+expect ptn_bpm 120
+expect ptn_dirty 0
+tap PLAY
+wait 30
+expect ptn_state 0
+expect note -1
+tap REC
+wait 30
+key 4 down 100
+wait 200
+key 4 up
+wait 100
+tap REC
+wait 30
+expect ptn_n 1
+tap SAVE
+wait 30
+expect ptn_wrote 0
+reboot
+wait 600
+expect ptn_n 1
+expect ptn_note0 57
+ptn_damage version
+reboot
+wait 600
+expect ptn_n 0
+tap REC
+wait 30
+key 4 down 100
+wait 200
+key 4 up
+wait 100
+tap REC
+wait 30
+tap SAVE
+wait 30
+ptn_damage count
+reboot
+wait 600
+expect ptn_n 0
+tap REC
+wait 30
+key 4 down 100
+wait 200
+key 4 up
+wait 100
+tap REC
+wait 30
+tap SAVE
+wait 30
+ptn_damage short
+reboot
+wait 600
+expect ptn_n 0
+tap REC
+wait 30
+key 4 down 100
+wait 200
+key 4 up
+wait 100
+tap REC
+wait 30
+tap SAVE
+wait 30
+ptn_damage note
+reboot
+wait 600
+expect ptn_n 0
+tap REC
+wait 30
+key 4 down 100
+wait 200
+key 4 up
+wait 100
+tap REC
+wait 30
+tap SAVE
+wait 30
+ptn_damage steps
+reboot
+wait 600
+expect ptn_n 0
+expect ptn_steps 16
+#    (the pattern for what follows: two notes)
+tap REC
+wait 30
+key 4 down 100
+wait 200
+key 4 up
+wait 100
+key 9 down 100
+wait 200
+key 9 up
+wait 100
+tap REC
+wait 30
+expect ptn_n 2
+
+# 4. the clear asked: any other control keeps the pattern. OCT+ pressed during REC's hold: kept at once on letting go
+press REC
+wait 650
+expect ptn_clr 1
+tap OCT+
+wait 30
+release REC
+wait 30
+expect ptn_clr 0
+expect ptn_n 2
+expect ptn_state 0
+tap OCT-
+wait 30
+#    asked; a key down: kept
+press REC
+wait 650
+release REC
+wait 30
+expect ptn_clr 2
+key 7 down 100
+wait 30
+expect ptn_clr 0
+key 7 up
+wait 30
+expect ptn_n 2
+#    a key held from before REC's hold to its release: no question left standing (kept; nothing else done)
+key 7 down 100
+wait 30
+press REC
+wait 650
+expect ptn_clr 1
+release REC
+wait 30
+expect ptn_clr 0
+key 7 up
+wait 30
+expect ptn_n 2
+expect ptn_state 0
+#    PLAY (the drone) held through REC's hold: no question left standing; PLAY let go: no pattern played (its hold was
+#    the drone's)
+press PLAY
+wait 30
+press REC
+wait 650
+release REC
+wait 30
+expect ptn_clr 0
+wait 600
+release PLAY
+wait 30
+expect drone 1
+expect ptn_state 0
+press PLAY
+wait 650
+release PLAY
+wait 30
+expect drone 0
+expect ptn_n 2
+#    asked, REC alone: cleared
+press REC
+wait 650
+release REC
+wait 100
+tap REC
+wait 30
+expect ptn_n 0
+expect ptn_state 0
+wait 700
+expect ptn_state 0
+
+# 5. what is said (the screen reader listening): REC (LIVE): PLAY A NOTE; STEP: ALGO forward REST, back BACK
+listen
+tap SEQ
+spin SELECT -1
+wait 30
+expect page 19
+tap REC
+wait 30
+said PLAY A NOTE
+tap REC
+wait 30
+spin K1 1
+tap REC
+wait 30
+tapkey 7 100
+spin ALGO 2
+wait 30
+said REST
+expect ptn_cur 3
+spin ALGO -1
+wait 30
+said BACK
+expect ptn_cur 2
+spin ALGO 1
+wait 30
+said REST
+spin ALGO -3
+wait 30
+said BACK
+expect ptn_cur 0
+tapkey 7 100
+tap REC
+wait 30
+expect ptn_n 1
+
+# 6. two presses close together: REC ends a take, PLAY 2 ms after it (its request not taken yet): played after it
+spin K1 -1
+tap REC
+wait 30
+key 7 down 100
+wait 300
+key 7 up
+wait 200
+press REC
+press PLAY
+release REC
+release PLAY
+wait 30
+expect ptn_n 1
+expect ptn_state 1
+tap PLAY
+wait 30
+expect ptn_state 0
+expect note -1
+
+# 7. app_panic (before an update, a restart, a backup's restore): playing, a LIVE take, a STEP take: all stopped at
+#    once, the take dropped, nothing waiting, no note; afterwards everything works as before
+tap PLAY
+wait 200
+expect ptn_state 1
+panic
+wait 20
+expect ptn_state 0
+expect ptn_note -1
+expect note -1
+expect drone 0
+tap REC
+wait 30
+key 9 down 100
+wait 100
+expect ptn_state 3
+panic
+wait 20
+key 9 up
+wait 30
+expect ptn_state 0
+expect ptn_n 1
+expect ptn_note1 -1
+expect note -1
+spin K1 1
+tap REC
+wait 30
+expect ptn_stepping 1
+tapkey 11 100
+panic
+wait 20
+expect ptn_stepping 0
+expect ptn_state 0
+expect ptn_n 1
+tapkey 11 100
+wait 30
+expect ptn_n 1
+spin K1 -1
+tap PLAY
+wait 30
+expect ptn_state 1
+expect ptn_note 60
+tap PLAY
+wait 30
+expect ptn_state 0
+expect kdrop 0

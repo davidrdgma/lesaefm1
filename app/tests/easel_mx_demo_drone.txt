@@ -27,7 +27,9 @@ tap GLO
 wait 30
 spin K2 45
 spin K4 1
-wait 30
+wait 14
+press PLAY
+wait 14
 expect mix2 45
 expect src2 1
 tap ENV
@@ -89,9 +91,15 @@ expect pat_dst 1
 expect pat_depth 50
 expect mx_used 6
 wav demo_mx_drone.wav
-tap PLAY
-wait 15000
-tap PLAY
+wait 38
+release PLAY
+wait 40
+wait 14400
+press PLAY
+wait 598
+wait 38
+release PLAY
+wait 40
 wait 6000
 wavstop
 expect drone 0

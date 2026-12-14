@@ -216,7 +216,9 @@ wait 497
 expect frozen 1
 expect va_on 1
 mark
-wait 1995
+wait 1929
+press PLAY
+wait 64
 press HOME
 release HOME
 spin SELECT -1
@@ -248,7 +250,9 @@ release SEQ
 wait 76
 spin K1 2
 spin K3 7
-tap PLAY
+wait 38
+release PLAY
+wait 40
 press HOME
 release HOME
 press GLO
@@ -263,6 +267,9 @@ wait 1400
 shot va_art_c.png
 wait 2995
 shot va_art_d.png
+# (the drone off: PLAY held after the picture, not before it: a press is the hands, VOLTAGE ART would go)
+press PLAY
+wait 598
 press LFO
 release LFO
 spin SELECT 1
@@ -271,7 +278,9 @@ spin K1 -2
 wait 100
 expect page 3
 expect pulser 0
-tap PLAY
+wait 38
+release PLAY
+wait 40
 press HOME
 release HOME
 press GLO

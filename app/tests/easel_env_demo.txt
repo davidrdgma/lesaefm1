@@ -327,7 +327,9 @@ wait 800
 expect note 57
 expect env1000 1000
 key 4 up
-wait 4500
+wait 4326
+press PLAY
+wait 172
 wavstop
 expect env_stage 0
 
@@ -362,13 +364,19 @@ wait 76
 wait 30
 expect page 0
 wav demo_env_drone.wav
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 5000
 expect env_stage 1
 wait 5100
 expect env1000 1000
-wait 5000
-tap PLAY
+wait 4400
+press PLAY
+wait 598
+wait 38
+release PLAY
+wait 40
 wait 7500
 expect env_stage 3
 wait 11000

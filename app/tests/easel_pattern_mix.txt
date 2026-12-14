@@ -1,0 +1,342 @@
+# EASEL phase 2: the pattern sequencer with the rest of the instrument. One monophonic voice: the hands first (keys,
+# MIDI, the arpeggio of held keys), the pattern's note back when they let go if it still sounds (no new strike); a
+# pattern note the hands cover strikes nothing and advances nothing (ptn_strikes: the pattern's note-ons that sounded;
+# seq_steps: the five-stage sequencer's advances); the drone and the five-stage sequencer run with it; nothing hangs.
+# The pattern: C4 (100) for 1 s, E4 (80) at 1.2 .. 1.5 s, a loop of 16 steps (2 s at 1/16, 120). p: the pattern's
+# time (the tap PLAY's start + 41 ms). Section 7: the strikes counted (draws, pulser, envelope; a MIDI note on an
+# onset), each one event's.
+wait 600
+tap REC
+wait 30
+key 7 down 100
+wait 998
+key 7 up
+wait 198
+key 11 down 80
+wait 298
+key 11 up
+wait 498
+tap REC
+wait 30
+expect ptn_n 2
+expect ptn_steps 16
+expect ptn_note1 64
+
+# 1. the keys first: G4 over C4, back to C4 (its velocity) on letting go, no strike; G4 held across E4's start and end:
+#    E4 never heard, never struck; let go after E4: silence
+tap PLAY
+wait 160
+expect note 60
+expect ptn_strikes 1
+key 14 down 70
+wait 50
+expect note 67
+expect velq 70
+expect ptn_note 60
+wait 300
+key 14 up
+wait 30
+expect note 60
+expect velq 100
+expect ptn_strikes 1
+wait 300
+key 14 down 70
+wait 800
+expect note 67
+expect ptn_note -1
+expect ptn_strikes 1
+key 14 up
+wait 30
+expect note -1
+expect held 0
+wait 300
+expect note 60
+expect ptn_loops 1
+expect ptn_strikes 2
+
+# 2. MIDI in first too: A4 over C4, then C4 back
+midi 90 45 64
+wait 30
+expect note 69
+midi 80 45 00
+wait 30
+expect note 60
+expect ptn_strikes 2
+
+# 3. the five-stage sequencer, ADVANCE KEYS: the pattern's notes advance it (2 a loop); covered by a held key, they do
+#    not (the key's own press does: 1); the pattern plays on through the pages
+tap SEQ
+wait 30
+expect page 5
+spin K1 3
+wait 30
+expect seq_adv 3
+expect ptn_state 1
+expect seq_steps 0
+wait 2000
+expect seq_steps 2
+key 4 down 90
+wait 2000
+expect seq_steps 3
+expect note 57
+key 4 up
+wait 30
+spin K1 -3
+wait 30
+
+# 4. the arpeggiator (UP, the pulser cycling at 250 ms): the held keys arpeggiated, the pattern silent under them; let go:
+#    the pattern again, its notes striking as ever (no key: the arpeggiator has none)
+tap LFO
+spin K1 2
+wait 30
+expect pulser 2
+tap ARP
+spin K1 1
+wait 30
+expect arp 1
+expect ptn_state 1
+expect ptn_strikes 4
+key 7 down 100
+key 9 down 100
+wait 1000
+expect held 2
+expect arp_note >59
+expect arp_note <63
+expect ptn_strikes 4
+key 7 up
+key 9 up
+wait 30
+expect arp_note -1
+expect note -1
+wait 2000
+expect ptn_strikes 6
+expect ptn_state 1
+spin K1 -1
+tap LFO
+spin K1 -2
+wait 30
+expect arp 0
+expect pulser 0
+
+# 5. the drone: PLAY held while the pattern plays: the drone on, the pattern on; between its notes the drone holds the
+#    gate at the last note's pitch; PLAY held again: off, the pattern still on (the holds do not stop it)
+press PLAY
+wait 650
+release PLAY
+wait 30
+expect drone 1
+expect ptn_state 1
+wait 3000
+expect ptn_state 1
+expect drone 1
+press PLAY
+wait 650
+release PLAY
+wait 30
+expect drone 0
+expect ptn_state 1
+
+# 7. every strike one event's, never two: the random values drawn on KEYS (ROUTE K1), the pulser on TRIG with EXT
+#    KEYS, the envelope TRANSIENT (attack 50 ms: a strike shows as its attack). strike_balance: the draws less (the
+#    pattern's strikes + the hands' note-ons), 0 when each strike is exactly one event's. p: the pattern's time from
+#    the PLAY tap's start + 41 ms. (a) alone: C4 at 0, E4 at 1200, ... each strikes, pulses, draws once
+tap PLAY
+wait 30
+expect ptn_state 0
+tap LFO
+spin SELECT 1
+wait 30
+expect page 4
+spin K1 -1
+spin SELECT -1
+spin K1 1
+spin K3 1
+wait 30
+expect rnd_trig 0
+expect pulser 1
+expect pulse_ext 1
+tap ENV
+spin ALGO 1
+spin K1 6
+wait 30
+expect env_mode 1
+expect attack_ms 50
+mark
+tap PLAY
+expect ptn_strikes_since 1
+expect pulses_since 1
+expect rnd_since 1
+wait 3861
+expect ptn_strikes_since 4
+expect pulses_since 4
+expect rnd_since 4
+expect strike_balance 0
+#    (b) G4 held from 5050 over E4's start (5200): E4 struck nothing (the envelope still in G4's decay at 5220, not in
+#    an attack), the pulser and the draws only G4's; let go at 5400: E4 back, no strike
+wait 1148
+key 14 down 90
+wait 168
+expect note 67
+expect env_stage 3
+expect ptn_strikes_since 5
+expect man_ons_since 1
+expect pulses_since 6
+expect rnd_since 6
+expect strike_balance 0
+wait 178
+key 14 up
+wait 30
+expect note 64
+expect ptn_strikes_since 5
+expect rnd_since 6
+expect strike_balance 0
+#    (c) E4 uncovered at 7200: its attack (7220)
+wait 1788
+expect note 64
+expect env_stage 1
+expect ptn_strikes_since 7
+expect pulses_since 8
+expect strike_balance 0
+#    (d) D4 pressed 20 times over two seconds, 100 ms apart, across C4 (8000) and E4 (9200): each strike one event's
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+key 9 down 100
+wait 38
+key 9 up
+wait 58
+expect man_ons_since 21
+expect strike_balance 0
+expect held 0
+#    (e) a MIDI note on the loop's start (10000): one strike for the two
+wait 776
+midi 90 45 64
+wait 100
+midi 80 45 00
+wait 30
+expect man_ons_since 22
+expect strike_balance 0
+expect ptn_state 1
+expect kdrop 0
+expect ev_dropped 0
+#    back: TRIGGER PULSE, the pulser off, the envelope SUSTAINED at 5 ms
+tap LFO
+spin K1 -1
+spin K3 -1
+spin SELECT 1
+spin K1 1
+tap ENV
+spin ALGO -1
+spin K1 -6
+wait 30
+expect rnd_trig 1
+expect pulser 0
+expect env_mode 0
+expect attack_ms 5
+
+# 6. nothing hangs: stopped under a held key, the key's note; let go, silence. A take started while the pattern sounds:
+#    its note gone at once
+key 14 down 90
+wait 30
+tap PLAY
+wait 30
+expect ptn_state 0
+expect note 67
+key 14 up
+wait 30
+expect note -1
+tap PLAY
+wait 200
+expect ptn_note 60
+expect note 60
+tap REC
+wait 10
+expect ptn_state 2
+expect ptn_note -1
+expect note -1
+tap REC
+wait 30
+expect ptn_state 0
+expect ptn_n 2
+wait 500
+expect note -1
+expect held 0
+#    ptn_stopped.wav: nothing sounds (no note left hanging: digital silence)
+wav ptn_stopped.wav
+wait 1500
+wavstop
+expect kdrop 0
+expect store_writes 0

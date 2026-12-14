@@ -26,7 +26,9 @@ expect vis_pk1 >150
 expect vis_pk2 >100
 shot ui_home_play.png
 key 7 up
-wait 300
+wait 107
+press PLAY
+wait 191
 
 # 2. generative: the pulser cycling (250 ms) strikes the envelope; it draws the random values (pitch +-7 st) and advances
 #    the sequencer (+12 st at 100 %); LPG 1 VCA on the envelope; channel 2 at 60 %; the drone; then HOME
@@ -45,7 +47,9 @@ tap ENV
 spin K4 1
 tap GLO
 spin K2 60
-tap PLAY
+wait 38
+release PLAY
+wait 40
 press HOME
 release HOME
 wait 1500
@@ -101,10 +105,12 @@ spin K4 35
 press SEQ
 release SEQ
 wait 76
-wait 30
+wait 29
+press PLAY
+wait 1
 expect page 5
 spin K1 -1
-wait 30
+wait 28
 expect seq_adv 1
 tap SEQ
 wait 30
@@ -141,7 +147,9 @@ wait 30
 expect page 13
 
 # 7. all still: the pulser off, the drone off, the tail gone: no cell drawn for a second
-tap PLAY
+wait 38
+release PLAY
+wait 40
 press LFO
 release LFO
 spin SELECT 1

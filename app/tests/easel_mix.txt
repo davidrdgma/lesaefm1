@@ -13,7 +13,10 @@ expect lpg2 2
 expect src2 0
 
 # pages: GLO toggles MIX, ENV toggles ENV, from any page
-tap GLO
+press GLO
+wait 38
+release GLO
+wait 38
 wait 30
 expect page 2
 press SEL
@@ -21,12 +24,22 @@ release SEL
 wait 76
 wait 30
 expect page 0
-tap GLO
+press GLO
+wait 38
+release GLO
+wait 36
+press PLAY
 wait 30
-tap ENV
+press ENV
+wait 38
+release ENV
+wait 38
 wait 30
 expect page 1
-tap GLO
+press GLO
+wait 38
+release GLO
+wait 38
 wait 30
 expect page 2
 
@@ -64,10 +77,15 @@ expect page 0
 spin K1 2
 wait 30
 expect ratio1000 1500
-tap GLO
+press GLO
+wait 38
+release GLO
+wait 38
 wait 30
 expect page 2
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 1
 
@@ -128,7 +146,10 @@ wait 30
 expect page 0
 spin K2 10
 spin K3 50
-tap ENV
+press ENV
+wait 38
+release ENV
+wait 38
 wait 30
 expect page 1
 spin K4 3
@@ -137,7 +158,9 @@ expect pm100 50
 expect fold 50
 expect lpg 3
 wav mix_ch2_ind.wav
-wait 600
+wait 255
+press PLAY
+wait 343
 wavstop
 spin K4 -3
 press SEL
@@ -152,22 +175,30 @@ expect pm100 0
 expect fold 0
 
 # 6. LPG 2 OPEN: channel 2 sounds with no note and no drone; channel 1 (gated) is silent (100 / 100)
-tap GLO
+press GLO
+wait 38
+release GLO
+wait 38
 wait 30
 expect page 2
 spin K1 100
 spin K4 1
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 400
 expect drone 0
 expect src2 1
 expect cell2_1000 1000
 wav mix_open.wav
-wait 600
+press PLAY
+wait 598
 wavstop
 
 # 7. changes while both sound (100 / 100, drone): LPG 2's mode and source, both levels: no click
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 1
 wav mix_changes.wav
@@ -181,7 +212,9 @@ wait 150
 spin K2 -60
 wait 150
 spin K1 -30
-wait 150
+wait 3
+press PLAY
+wait 145
 spin K2 60
 wait 150
 spin K1 30
@@ -193,7 +226,9 @@ expect lpg2 2
 expect src2 0
 expect mix1 100
 expect mix2 100
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 0
 
@@ -207,7 +242,10 @@ expect page 0
 spin K1 1
 spin K2 6
 spin K3 20
-tap ENV
+press ENV
+wait 38
+release ENV
+wait 38
 wait 30
 spin K4 3
 spin K1 -3
@@ -219,7 +257,10 @@ expect fold 20
 expect lpg 3
 expect attack_ms 1
 expect decay_ms 300
-tap GLO
+press GLO
+wait 38
+release GLO
+wait 38
 wait 30
 expect page 2
 spin K2 -100
@@ -285,7 +326,9 @@ wait 300
 key 7 down 127
 wait 40
 key 7 up
-wait 1500
+wait 1052
+press PLAY
+wait 446
 wavstop
 
 # 9. clipping: MASTER full, both channels at 100 %, fold 100 %, PM 1, velocity 127, the drone: about -6 dBFS
@@ -297,16 +340,22 @@ wait 30
 expect page 0
 spin K2 14
 spin K3 80
-tap PLAY
+wait 38
+release PLAY
+wait 40
 key 4 down 127
 wait 300
 expect fold 100
 expect pm100 100
 wav mix_clip.wav
-wait 600
+wait 2
+press PLAY
+wait 596
 wavstop
 key 4 up
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 0
 expect kdrop 0

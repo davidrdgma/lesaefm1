@@ -1,0 +1,516 @@
+# EASEL phase 2: the PATTERN SEQUENCER. REC -> play -> PLAY, from any page, nothing to set first. ptn_state: 0 STOP,
+# 1 PLAY, 2 REC armed (before the first note), 3 REC; ptn_stepping: a STEP take; ptn_n / ptn_steps the pattern;
+# ptn_tN / ptn_lenN (sub-ticks: 512 a step) / ptn_noteN / ptn_velN its notes; ptn_note the pattern's note sounding;
+# ptn_clr the clear's question (1 REC held, 2 asked). At 120 BPM, 1/16 (the defaults): a step 125 ms, 4.096 sub-ticks a
+# ms; a time recorded at the block where the hands changed (5.8 ms blocks: about 24 sub-ticks), the keys' sensing
+# besides: a time or a length within 48 sub-ticks (12 ms) of the hands'. No flash written by any of it but SAVE stopped
+# (store_writes). Screenshots ui_ptn_*.png.
+wait 600
+expect ptn_state 0
+expect ptn_n 0
+expect ptn_steps 16
+expect ptn_mode 0
+expect ptn_div 3
+expect ptn_bpm 120
+expect page 13
+expect store_writes 0
+
+# 1. PLAY short with no pattern: nothing (said); PLAY held: the drone, and only it (the short press not done as well)
+tap PLAY
+wait 30
+expect ptn_state 0
+expect drone 0
+press PLAY
+wait 598
+expect drone 0
+wait 4
+expect drone 1
+release PLAY
+wait 30
+expect ptn_state 0
+expect drone 1
+expect led_PLAY 1
+press PLAY
+wait 700
+release PLAY
+wait 30
+expect drone 0
+expect ptn_state 0
+expect led_PLAY 0
+
+# 2. a LIVE take from HOME (no page, nothing set): REC armed, REC flashing; C4 (vel 100) 300 ms, a silence of 200, D4
+#    (60) 250 ms legato into E4 (127) 402 ms (D4 let go under it: nothing), 100 of silence, G4 (30) 60 ms, 300 more; REC
+#    ends it at 1616 ms from the first note: 12.9 steps -> 13
+tap REC
+wait 50
+expect ptn_state 2
+expect page 13
+expect led_REC 1
+wait 250
+expect led_REC 0
+wait 250
+key 7 down 100
+wait 30
+expect ptn_state 3
+wait 268
+key 7 up
+wait 198
+key 9 down 60
+wait 248
+key 11 down 127
+wait 98
+key 9 up
+wait 300
+key 11 up
+wait 100
+key 14 down 30
+wait 58
+key 14 up
+wait 30
+shot ui_ptn_home_rec.png
+wait 270
+press REC
+wait 10
+expect ptn_state 0
+release REC
+wait 30
+expect ptn_state 0
+expect ptn_n 4
+expect ptn_steps 13
+expect ptn_t0 0
+expect ptn_len0 >1180
+expect ptn_len0 <1278
+expect ptn_note0 60
+expect ptn_vel0 100
+expect ptn_t1 >1999
+expect ptn_t1 <2097
+expect ptn_len1 >975
+expect ptn_len1 <1073
+expect ptn_note1 62
+expect ptn_vel1 60
+expect ptn_t2 >3023
+expect ptn_t2 <3121
+expect ptn_len2 >1598
+expect ptn_len2 <1696
+expect ptn_note2 64
+expect ptn_vel2 127
+expect ptn_t3 >5087
+expect ptn_t3 <5185
+expect ptn_len3 >197
+expect ptn_len3 <295
+expect ptn_note3 67
+expect ptn_vel3 30
+expect ptn_dirty 1
+expect led_SAVE 1
+expect store_writes 0
+
+# 3. PLAY (short: on its release, 40 ms into the tap; the tap takes 80: the first check 189 ms into the pattern): the
+#    take as played, the silences, legato, the loop (13 steps, 1625 ms). ptn_live_play.wav (from 39 ms in): the notes
+#    struck after a silence, D4 at 505, G4 at 1254, C4 at 1625 (the loop), ...: the recorded times, heard
+tap PLAY
+wav ptn_live_play.wav
+expect ptn_state 1
+expect led_PLAY 1
+expect drone 0
+wait 150
+expect note 60
+expect ptn_note 60
+expect velq 100
+wait 250
+expect note -1
+wait 200
+expect note 62
+expect velq 60
+wait 300
+expect note 64
+expect velq 127
+wait 340
+expect note 67
+wait 150
+expect note -1
+expect ptn_loops 0
+wait 260
+expect ptn_loops 1
+expect note 60
+expect ptn_strikes 5
+shot ui_ptn_play.png
+wait 1500
+expect ptn_strikes 8
+wavstop
+
+# 4. PLAY again: stopped at once, its note gone; nothing hangs
+wait 170
+expect note 60
+tap PLAY
+wait 10
+expect ptn_state 0
+expect ptn_note -1
+expect note -1
+expect led_PLAY 0
+wait 500
+expect note -1
+
+# 5. the pattern plays on through pages, presets and modules; the SEQ module's third page is PATTERN
+tap PLAY
+wait 100
+expect ptn_state 1
+tap ENV
+tap SEL
+spin PRESET 1
+wait 300
+expect pr_kind 1
+expect ptn_state 1
+expect ptn_n 4
+tap SEQ
+spin SELECT -1
+wait 100
+expect page 19
+expect ptn_state 1
+shot ui_ptn_page_play.png
+spin PRESET -1
+wait 300
+expect pr_kind 0
+expect ptn_state 1
+
+# 6. nothing written to the flash while it plays: SAVE says so, writes nothing (SAVE AS's write too)
+tap SAVE
+wait 30
+expect store_writes 0
+expect ptn_state 1
+tap PLAY
+wait 30
+expect ptn_state 0
+
+# 7. the knobs: K2 LENGTH (a loop of 8 steps: 1000 ms), K4 TEMPO (240: twice as fast, 500 ms), K3 DIVISION (1/8: half
+#    as fast again, 1000 ms), K1 MODE; locked during a take
+spin K2 -5
+wait 30
+expect ptn_steps 8
+tap PLAY
+wait 1030
+expect ptn_loops 1
+spin K4 120
+wait 30
+expect ptn_bpm 240
+wait 1000
+expect ptn_loops 3
+spin K3 -1
+wait 30
+expect ptn_div 2
+wait 1000
+expect ptn_loops 4
+shot ui_ptn_knobs.png
+spin K3 1
+spin K4 -120
+spin K2 5
+wait 30
+expect ptn_steps 13
+tap PLAY
+wait 30
+expect ptn_state 0
+
+# 8. REC while playing: the pattern stops, a take armed; nothing played: REC again keeps the pattern as it was
+tap PLAY
+wait 200
+tap REC
+wait 30
+expect ptn_state 2
+expect ptn_note -1
+spin K2 3
+wait 30
+expect ptn_steps 13
+tap REC
+wait 30
+expect ptn_state 0
+expect ptn_n 4
+expect ptn_steps 13
+
+# 9. REC held: CLEAR PATTERN? (the take not started: the short press not done); another control: kept
+press REC
+wait 650
+expect ptn_clr 1
+expect ptn_state 0
+release REC
+wait 30
+expect ptn_clr 2
+expect ptn_state 0
+expect led_REC 1
+shot ui_ptn_clear.png
+spin K1 0
+wait 30
+expect ptn_clr 2
+spin K3 1
+wait 30
+expect ptn_clr 0
+expect ptn_n 4
+expect ptn_div 4
+spin K3 -1
+#    asked again, then nothing for 3 s: kept
+press REC
+wait 650
+release REC
+wait 3100
+expect ptn_clr 0
+expect ptn_n 4
+#    asked, REC again: cleared (that press starts no take)
+press REC
+wait 650
+release REC
+wait 200
+tap REC
+wait 30
+expect ptn_clr 0
+expect ptn_n 0
+expect ptn_steps 16
+expect ptn_state 0
+wait 700
+expect ptn_state 0
+
+# 10. REC, play, PLAY: the take ends and plays at once. Two notes; PLAY pressed 1990 ms after the first note (15.9
+#     steps -> 16, 2000 ms): the loop's last 10 ms go by, then the first note again, in time
+tap REC
+wait 30
+key 4 down 90
+wait 498
+key 4 up
+wait 498
+key 16 down 50
+wait 498
+key 16 up
+wait 490
+press PLAY
+wait 8
+expect ptn_state 1
+expect ptn_n 2
+expect ptn_steps 16
+expect ptn_t1 >4047
+expect ptn_t1 <4145
+expect note -1
+wait 22
+expect note 57
+expect ptn_loops 1
+release PLAY
+wait 30
+expect drone 0
+wait 1000
+expect note 69
+wait 500
+expect note -1
+tap PLAY
+wait 30
+expect ptn_state 0
+
+# 11. STEP: K1 STEP; REC opens PATTERN (from anywhere) at step 1; a key a step (3/4 of it), ALGO a silence, back: undo;
+#     REC ends it: its length the steps entered
+tap HOME
+tap SEQ
+wait 30
+expect page 19
+spin K1 1
+wait 30
+expect ptn_mode 1
+tap HOME
+wait 30
+tap REC
+wait 30
+expect ptn_stepping 1
+expect page 19
+expect ptn_cur 0
+tapkey 7 100
+tapkey 9 80
+spin ALGO 1
+wait 30
+expect ptn_cur 3
+tapkey 11 60
+tapkey 12 40
+spin ALGO -1
+wait 30
+expect ptn_cur 4
+spin ALGO 2
+tapkey 14 127
+wait 30
+expect ptn_cur 7
+shot ui_ptn_step.png
+tap REC
+wait 30
+expect ptn_stepping 0
+expect ptn_state 0
+expect ptn_n 4
+expect ptn_steps 7
+expect ptn_t0 0
+expect ptn_t1 512
+expect ptn_t2 1536
+expect ptn_t3 3072
+expect ptn_len3 384
+expect ptn_note1 62
+expect ptn_note3 67
+expect ptn_vel2 60
+expect ptn_vel3 127
+#    PLAY: on the steps (125 ms each), 3/4 of each sounding; ptn_step_play.wav: two loops (875 ms), a note struck on
+#    steps 1, 2, 4, 7: 125, 250, 375 ms apart
+tap PLAY
+wav ptn_step_play.wav
+wait 50
+expect note 60
+wait 21
+expect note -1
+wait 50
+expect note 62
+wait 250
+expect note 64
+wait 375
+expect note 67
+shot ui_ptn_step_play.png
+wait 1000
+wavstop
+tap PLAY
+wait 30
+#    a STEP take ended by PLAY: plays at once
+tap REC
+wait 30
+tapkey 4 90
+tapkey 5 90
+press PLAY
+expect ptn_stepping 0
+wait 10
+expect ptn_state 1
+expect ptn_n 2
+expect ptn_steps 2
+release PLAY
+wait 30
+tap PLAY
+wait 30
+
+# 12. capacity: STEP, 64 steps: the take ends by itself at the 64th
+tap REC
+wait 30
+tapkey 7 100
+spin ALGO 62
+wait 30
+expect ptn_cur 63
+tapkey 9 100
+wait 30
+expect ptn_stepping 0
+expect ptn_steps 64
+expect ptn_n 2
+expect ptn_t1 32256
+#    LIVE, 64 notes: the 65th ends the take (the pattern full, stopped)
+tap HOME
+tap SEQ
+wait 30
+spin K1 -1
+wait 30
+expect ptn_mode 0
+tap REC
+wait 30
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+tapkey 12 100
+tapkey 7 100
+tapkey 9 100
+tapkey 11 100
+expect ptn_state 3
+tapkey 12 100
+wait 10
+expect ptn_state 3
+tapkey 14 100
+wait 10
+expect ptn_state 0
+expect ptn_n 64
+expect ptn_steps 46
+shot ui_ptn_full.png
+#    LIVE, 64 steps (8 s at 1/16, 120): a note held on, the take ends at 64 steps, the note cut there
+tap REC
+wait 30
+key 4 down 100
+wait 7990
+expect ptn_state 3
+wait 30
+expect ptn_state 0
+key 4 up
+wait 30
+expect ptn_n 1
+expect ptn_steps 64
+expect ptn_len0 32768
+expect note -1
+
+# 13. SAVE, stopped: written; the power off and on: the pattern as saved (stopped); the same notes again
+wait 30
+expect ptn_dirty 1
+tap SAVE
+wait 30
+expect ptn_wrote 0
+expect ptn_dirty 0
+expect store_writes >0
+reboot
+wait 600
+expect ptn_state 0
+expect ptn_n 1
+expect ptn_steps 64
+expect ptn_len0 32768
+expect ptn_note0 57
+expect ptn_mode 0
+expect ptn_dirty 0
+tap PLAY
+wait 100
+expect note 57
+tap PLAY
+wait 30
+expect note -1

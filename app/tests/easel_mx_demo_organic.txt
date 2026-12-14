@@ -15,7 +15,9 @@ wait 79
 wait 30
 spin K2 1
 spin K3 -52
-wait 30
+wait 11
+press PLAY
+wait 17
 expect page 8
 expect mod_mode 1
 expect mod_hz1000 >250
@@ -75,9 +77,15 @@ expect pat_dst 3
 expect pat_depth 20
 expect mx_used 6
 wav demo_mx_organic.wav
-tap PLAY
-wait 10000
-tap PLAY
+wait 38
+release PLAY
+wait 40
+wait 9400
+press PLAY
+wait 598
+wait 38
+release PLAY
+wait 40
 wait 5000
 wavstop
 expect drone 0

@@ -121,7 +121,9 @@ wav lpg_both_pluck.wav
 key 4 down 127
 wait 30
 key 4 up
-wait 4500
+wait 4152
+press PLAY
+wait 346
 wavstop
 
 # 6. switching while a sine sounds (the drone, the gate open): BOTH, OFF, VCA, LPF, BOTH, VCA: no click, level steady
@@ -136,7 +138,9 @@ expect pm100 0
 expect fold 0
 tap ENV
 wait 30
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 1
 wav lpg_switch.wav
@@ -149,7 +153,9 @@ spin K4 1
 wait 200
 expect lpgmix 256
 spin K4 1
-wait 200
+wait 102
+press PLAY
+wait 96
 spin K4 1
 wait 200
 spin K4 -2
@@ -159,7 +165,9 @@ wavstop
 # 7. the drone's end through the gate: decay 50 ms, then the vactrol's tail, then digital silence
 wav lpg_drone_off.wav
 wait 100
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 4500
 wavstop
 expect drone 0

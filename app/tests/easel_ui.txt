@@ -249,7 +249,7 @@ wait 30
 expect page 13
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 spin SELECT 1
 wait 79
@@ -300,7 +300,7 @@ wait 76
 expect page 0
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 expect page 5
 spin SELECT 1
@@ -314,7 +314,7 @@ expect page 0
 # 8. HOME held + SEQ: the sequencer back to stage 1, no step; SEQ alone steps
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 spin K1 1
 wait 30

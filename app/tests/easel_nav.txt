@@ -170,7 +170,7 @@ expect env_mode 0
 tap SEQ
 wait 30
 expect page 6
-spin SELECT 1
+spin SELECT -1
 spin K1 1
 wait 30
 expect seq_adv 1
@@ -281,13 +281,19 @@ wait 300
 expect pr_kind 1
 expect pr_num 8
 
-# 9. the lights: the drone (PLAY, green) and SAVE are their own, over the module's
-tap PLAY
+# 9. the lights: the drone (PLAY held, green) and SAVE are their own, over the module's
+press PLAY
+wait 600
+release PLAY
 wait 30
+expect drone 1
 expect led_PLAY 1
 expect led_HOME 1
-tap PLAY
+press PLAY
+wait 600
+release PLAY
 wait 30
+expect drone 0
 expect led_PLAY 0
 
 # 10. the former provisional pages, as the panel's: KEYBOARD (GLO, page 2) and ARP / CLOCK (ARP) with the arpeggio

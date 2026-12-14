@@ -37,7 +37,7 @@ wait 30
 expect page 0
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 expect page 5
@@ -57,14 +57,16 @@ expect seq_len 3
 spin K2 2
 spin K3 30
 spin K4 200
-wait 30
+wait 29
+press PLAY
+wait 1
 expect seq_len 5
 expect seq_pitch 24
 expect seq_tim 100
 shot seq_page.png
 spin K3 -30
 spin K4 -200
-wait 30
+wait 28
 expect seq_pitch 0
 expect seq_tim 0
 
@@ -115,21 +117,28 @@ tap LFO
 wait 30
 expect page 3
 spin K1 2
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 wav seq_off.wav
-wait 600
+press PLAY
+wait 598
 wavstop
 expect seq_steps 0
 expect seq_stage 1
-tap PLAY
+wait 1
+release PLAY
+wait 38
+press PLAY
+wait 37
 wait 300
 spin K1 -2
 
 # 1. manual advance and reset, value -> pitch 12: stages 0 33 58 100 58 % -> 0 4 7 12 7 semitones; the drone
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 expect page 5
@@ -154,7 +163,9 @@ expect seq_val4 100
 expect seq_val5 58
 expect seq_adv 1
 expect seq_pitch 12
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 wav seq_manual.wav
 wait 300
@@ -169,7 +180,7 @@ tap SEQ
 release HOME
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 spin SELECT 1
 wait 1
 wait 301
@@ -188,7 +199,7 @@ wait 76
 wait 30
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 expect page 5
@@ -241,7 +252,9 @@ wait 300
 key 4 up
 wait 30
 key 4 down 127
-wait 300
+wait 136
+press PLAY
+wait 162
 key 4 up
 wait 30
 key 4 down 127
@@ -250,7 +263,9 @@ key 4 up
 wait 100
 wavstop
 expect seq_stage 4
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect drone 0
 
@@ -291,7 +306,9 @@ expect seq_adv 2
 expect seq_pitch 0
 expect decay_ms 100
 wav seq_pulses.wav
-wait 2600
+wait 2445
+press PLAY
+wait 153
 wavstop
 
 # 5. its pulses draw the random values (random -> pitch +-12): new values only at stages 1, 3, 4; LPG 1 off, the drone
@@ -317,15 +334,21 @@ spin K1 2
 tap ENV
 wait 30
 spin K4 -1
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 expect rnd_trig 3
 expect rnd_pitch 12
 expect lpg 0
 wav seq_rnd.wav
-wait 3000
+wait 2400
+press PLAY
+wait 598
 wavstop
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 press LFO
 release LFO
@@ -347,7 +370,7 @@ expect rnd_pitch 0
 # 6. its value as the LPGs' source: stages 100 50 25 %, length 3, 700 ms; LPG 1 (VCA), then LPG 2 (VCA) alone
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 expect page 5
@@ -409,7 +432,9 @@ press LFO
 release LFO
 spin SELECT 1
 wait 75
-wait 30
+wait 20
+press PLAY
+wait 8
 spin SELECT 1
 wait 79
 wait 30
@@ -428,7 +453,7 @@ expect mix2 0
 # 7. its value -> timbre 80 % (smoothed): stages 0 100 50 %, 400 ms; the drone, the pitch steady
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 expect page 5
@@ -449,7 +474,9 @@ wait 75
 wait 30
 expect page 3
 spin K2 -2
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 600
 expect seq_val1 0
 expect seq_val2 100
@@ -457,16 +484,20 @@ expect seq_val3 50
 expect seq_tim 80
 expect period_ms 400
 wav seq_timbre.wav
-wait 3000
+wait 2400
+press PLAY
+wait 598
 wavstop
-tap PLAY
+wait 38
+release PLAY
+wait 40
 wait 300
 
 # 8. demo: a melody. Stages 0 25 58 83 100 % -> 0 3 7 10 12 semitones, all pulses on, 200 ms; the pulses strike the
 # envelope (LPG 1 BOTH, decay 150 ms); PM 0.15, fold 20 %
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 expect page 5
@@ -506,7 +537,7 @@ spin K2 3
 spin K3 20
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 press HOME
@@ -567,7 +598,7 @@ wait 30
 spin K1 3
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 press HOME
@@ -637,7 +668,7 @@ spin K1 -1
 spin K2 2
 press SEQ
 release SEQ
-spin SELECT 1
+spin SELECT -1
 wait 75
 wait 30
 press HOME
