@@ -256,7 +256,8 @@ expect pg_state 0
 expect pr_num 5
 expect pr_mod 1
 
-# 10. from any module: the matrix, the sequencer, the arpeggiator, HOME, GLO's SETTINGS: warned, then loaded
+# 10. from any module: the matrix, the sequencer, the arpeggiator, HOME, GLO's SETTINGS: warned, then loaded (the
+#     edit before HOME's PRESET made on HOME, a macro: ARP / CLOCK's knobs are the instrument's, not a preset's)
 tap EDIT
 spin PRESET 1
 wait 500
@@ -287,10 +288,11 @@ wait 100
 expect pr_num 6
 expect page 12
 wait 1600
-spin K1 10
 tap HOME
+spin K1 10
+wait 30
 spin PRESET 1
-wait 500
+wait 470
 expect pg_state 2
 spin PRESET 1
 wait 100

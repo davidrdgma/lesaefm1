@@ -356,6 +356,9 @@ static volatile int32_t seq_cont;        /* K4: 0 QUANT, 1 CONT */
 static volatile int32_t arp_i;           /* CLOCK K1: EASEL_ARP_OFF.. */
 static volatile int32_t sync_i;          /* K2: SYNC_INT.. */
 static volatile int32_t div_i = 3;       /* K3: CLK_DIV index: 1/16 */
+static volatile int32_t arp_bpm = 120;   /* K4: the arpeggiator's own tempo (INT), 40..240 BPM */
+#define ARP_BPM_MIN 40
+#define ARP_BPM_MAX 240
 static volatile uint8_t press_raw;       /* main loop -> audio: the held keys' highest pressure, 0..127 */
 static float press_sm;                   /* audio: the pressure, smoothed, 0..1 */
 static easel_glide_t glide;
@@ -363,6 +366,17 @@ static easel_arp_t arp;
 static easel_clock_t clk;
 static int32_t glide_note = NOTE_DEFAULT;   /* the note the glide heads for */
 static int16_t arp_note = -1;            /* the arpeggiator's note sounding (-1: none) */
+/* THE ARPEGGIATOR'S OWN CLOCK (v1.0): it steps on its own, never on the pulser (whose mode, period, triggers and matrix
+ * PERIOD it does not read), nor on the pattern sequencer. INT: TEMPO (40..240 BPM) and DIVISION (the six, a step = the
+ * division's ticks of a quarter at 24 a quarter): exact (a step is 60 x 44100 x ticks / (BPM x 24) samples, carried as a
+ * rational: no drift), its steps placed at their sample in the block (the block cut there, as at a pulser's firing).
+ * MIDI (SYNC): a step at each DIVISION of the MIDI clock (clk_fire: Start from the top, Stop holds, Continue; up to a
+ * block of jitter, as the pulser's); no clock, no step (the note held while keys are). A new run (the first key with none
+ * held) plays its first note at once and the next a step later. Its steps are note-ons for the envelope and the random
+ * values (as the keys'), never the pulser's or the five-stage sequencer's (they keep to the keys' own note-ons). */
+static uint32_t arp_acc;                 /* the time since its last step, in 1 / (BPM x 24) of a sample */
+static easel_events_t aev;               /* its steps this block (empty when it does not sound: nothing changes) */
+static volatile uint32_t arp_steps;      /* steps since boot, the first notes included (the tests: its timing) */
 static uint32_t blk_t;                   /* samples rendered since boot: the clock's time base */
 static uint8_t clk_fire;                 /* a MIDI clock firing in this block (placed at its start) */
 static float glide_s(void) { return (float)GLIDE_MS[clamp(glide_i, 0, GLIDE_N - 1)] * 0.001f; }
@@ -1216,6 +1230,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         env_trig = 0;
         arp_note = -1;                   /* the arpeggio stops; the glide lands */
         easel_arp_reset(&arp);
+        arp_acc = 0;
         easel_glide_set(&glide, (float)glide_note, 0);
     }
     clk_fire = 0;
@@ -1256,6 +1271,36 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         easel_arp_reset(&arp);
         voice_update();
     }
+    easel_ev_clear(&aev);                /* the arpeggiator's clock: its steps in this block (none when it is silent) */
+    if (arp_note >= 0) {
+        uint32_t nn = n > APP_BLOCK ? APP_BLOCK : n;
+        if (arp_first) {
+            arp_acc = 0;                 /* a new run: its first note now, the next a step later */
+            arp_steps++;
+        }
+        if (sync_i == SYNC_MIDI) {
+            if (clk_fire && !arp_first)  /* (the clock's division, at the block's start) */
+                easel_ev_add(&aev, 0u);
+        } else {
+            uint32_t num = 60u * 44100u * CLK_DIV[clamp(div_i, 0, CLK_DIV_N - 1)];
+            uint32_t den = (uint32_t)clamp(arp_bpm, ARP_BPM_MIN, ARP_BPM_MAX) * 24u, pos = 0, need;
+            if (arp_acc > num)           /* (a faster tempo or division: due now, once) */
+                arp_acc = num;
+            for (;;) {
+                need = arp_acc >= num ? 0u : (num - arp_acc + den - 1u) / den;
+                if (pos + need >= nn)
+                    break;
+                pos += need;
+                if (pos || !arp_first)
+                    easel_ev_add(&aev, pos);
+                arp_acc = arp_acc + need * den - num;
+                if (!need && !pos)       /* (due at the block's start with the first note there: that note is it) */
+                    break;
+            }
+            arp_acc += (nn - pos) * den;
+        }
+    } else
+        arp_acc = 0;
     gate = voice_note >= 0 || drone_on;
     glide_to(last_note, gate && gate_was);   /* the new note glides (ON), or only if the gate stayed high (LEGATO) */
     gate_was = gate;
@@ -1324,6 +1369,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     easel_ev_clear(&cut_ev);
     easel_ev_merge(&cut_ev, &pev);
     easel_ev_merge(&cut_ev, &adv_ev);       /* (the sequencer's value steps at each advance, pulse or not) */
+    if (aev.n)                               /* the arpeggiator's steps (only while it sounds) */
+        easel_ev_merge(&cut_ev, &aev);
     easel_env_set(&env, env_param_s(EP_ATTACK), env_param_s(EP_SUSTAIN), env_param_s(EP_DECAY));
     easel_env_set_mode(&env, (easel_env_mode_t)env_mode_i);
     scope_start();                           /* the OSC screen asked for a picture: it starts with this block */
@@ -1333,9 +1380,11 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                                 | (easel_ev_at(&sev, a) ? EVB_SEQ : 0));   /* what happens at this sample */
         int strike;
         float semis = 0.0f;
-        if (arp_note >= 0 && (src & EVB_PULSE) && !(a == 0 && arp_first)) {   /* an arpeggio step at the firing: a */
-            int v = easel_arp_step(&arp, (easel_arp_mode_t)arp_i);              /* note-on for the envelope and the */
-            if (v >= 0) {                                                       /* random values (as KEYS) */
+        if (arp_note >= 0 && aev.n && easel_ev_at(&aev, a)) {   /* an arpeggio step on its own clock: a note-on for
+                                                                  * the envelope and the random values (as KEYS) */
+            int v = easel_arp_step(&arp, (easel_arp_mode_t)arp_i);
+            arp_steps++;
+            if (v >= 0) {
                 arp_note = (int16_t)v;
                 voice_note = v;
                 last_note = v;
@@ -1551,10 +1600,18 @@ static const prm_t PRM_T[] = {
     {&press_bi, 0, 1, 0, PU_IDX, 0}, {&seq_cont, 0, 1, 0, PU_IDX, 0},
     {&arp_i, 0, EASEL_ARP_MODES - 1, 0, PU_IDX, 0}, {&sync_i, 0, SYNC_COUNT - 1, 0, PU_IDX, 0},
     {&div_i, 0, CLK_DIV_N - 1, 0, PU_IDX, 0},
+    {&arp_bpm, ARP_BPM_MIN, ARP_BPM_MAX, 0, PU_IDX, 0},   /* 48 (v1.0): the arpeggiator's tempo */
 };
 #define PRM_N ((int32_t)(sizeof PRM_T / sizeof PRM_T[0]))
 typedef char prm_fits[PRM_N <= (int32_t)EASEL_PR_PARAMS ? 1 : -1];   /* (a preset holds them all) */
 enum { PRM_FOLD = 2, PRM_PERIOD = 21, PRM_RNDTIM = 26, PRM_REVERB = 37 };   /* the four macros' first targets */
+/* THE INSTRUMENT'S CLOCK SET-UP (v1.0): ARP / CLOCK's MODE, SYNC, DIVISION and TEMPO (45..48) belong to the instrument,
+ * not to a sound: browsing presets (INIT, factory, user), REVERT, RECALL and MUTATE leave them as they are, and EDITED
+ * does not see them. A preset's record still holds them (the format as it was: what SAVE writes, ignored when loaded);
+ * the state at the last SAVE brings them back at power-on. SYNC and DIVISION are the pulser's MIDI clock and the pattern
+ * sequencer's MIDI sync too, as they were (one clock source for the three): they stay where the player put them */
+enum { PRM_ARP = 45, PRM_SYNC = 46, PRM_DIV = 47, PRM_ARPBPM = 48 };
+static int prm_global(int32_t i) { return i >= PRM_ARP && i <= PRM_ARPBPM; }
 #define MACROS EASEL_PR_MACROS
 #define MSLOTS EASEL_PR_ASSIGN
 static const char *const MACRO_NAME[MACROS] = {"TIMBRE", "MOTION", "RANDOM", "SPACE"};
@@ -1782,9 +1839,15 @@ static void pr_capture(easel_preset_t *p, const char *name)   /* the edit buffer
     p->seed = pr_seed;
 }
 
-static uint32_t pr_crc(const easel_preset_t *p)
+static uint32_t pr_crc(const easel_preset_t *p)   /* (the clock set-up left out: EDITED and SNAPSHOT's "the same" are
+                                                   * the sound's; as INIT's values) */
 {
+    int32_t i;
     easel_pr_encode(p, pr_rec);
+    for (i = PRM_ARP; i <= PRM_ARPBPM; i++) {
+        pr_rec[22 + 2 * i] = (uint8_t)prm_boot[i];
+        pr_rec[23 + 2 * i] = (uint8_t)((uint16_t)prm_boot[i] >> 8);
+    }
     return easel_pr_crc32(pr_rec, EASEL_PR_BODY);   /* (the body: over the record with its own CRC, any CRC is one constant) */
 }
 
@@ -1793,14 +1856,16 @@ static uint32_t pr_crc(const easel_preset_t *p)
  * preset, the next the new, never half of each). Through the knobs' own paths: the engine's smoothing, the matrix's
  * ramps and the LPG's crossfades as for a knob; nothing reset (the voice, the springs, the pulser run on); the random
  * generator reseeded (its held values kept) */
-enum { PA_GLIDE = 1, PA_KEEP = 2 };   /* pr_apply: the continuous values over PR_RAMP frames; the name and the random
-                                       * generator kept (SNAPSHOT's RECALL, MUTATE: not a preset loaded) */
+enum { PA_GLIDE = 1, PA_KEEP = 2, PA_GLOBALS = 4 };   /* pr_apply: the continuous values over PR_RAMP frames; the name
+                                       * and the random generator kept (SNAPSHOT's RECALL, MUTATE: not a preset loaded);
+                                       * the clock set-up applied too (only the state at power-on) */
 static void pr_apply(const easel_preset_t *p, int flags)
 {
     int32_t i, j, v[EASEL_PR_PARAMS];
     uint32_t f;
-    for (i = 0; i < PRM_N; i++)
-        v[i] = prm_clamp(i, i < (int32_t)p->nparams ? p->p[i] : prm_boot[i]);
+    for (i = 0; i < PRM_N; i++)               /* (the clock set-up: kept, unless at power-on) */
+        v[i] = prm_global(i) && !(flags & PA_GLOBALS) ? prm_base[i]
+                                                      : prm_clamp(i, i < (int32_t)p->nparams ? p->p[i] : prm_boot[i]);
     f = plat_lock();
     for (i = 0; i < (int32_t)MACROS; i++) {
         for (j = 0; j < (int32_t)MSLOTS; j++) {
@@ -1923,6 +1988,30 @@ static int pr_state_save(void)
     return pr_last_rc = plat_store_save(OBJ_PSTATE, pst_buf, PST_BYTES);
 }
 
+/* A STATE FROM BEFORE v1.0 (9d2442f and earlier: a record of 48 parameters): its clean CRC was taken the earlier way,
+ * over the record whole (the arpeggiator and the clock in it), so it cannot be set against this firmware's. Its own
+ * test, once, at power-on: the edit buffer as stored is the clean form exactly when its CRC is that one (not edited); else
+ * the edits are real, or were only the clock set-up's (now the instrument's): the clean form made again from the preset
+ * as stored, as a load makes it (then the state again on top), and EDITED as it is now. A preset not there to read
+ * (damaged, gone): EDITED kept. Nothing written: the next SAVE writes the state this firmware's way */
+static void pr_state_migrate(const uint8_t *rec, uint32_t legacy_clean)
+{
+    if (easel_pr_crc32(rec, EASEL_PR_BODY) == legacy_clean) {   /* saved unedited */
+        pr_capture(&pr_b, pr_name);
+        pr_clean = pr_crc(&pr_b);
+        return;
+    }
+    if (pr_get(pr_kind, pr_num, &pr_b)) {     /* (pr_a: the state, decoded; applied again after) */
+        pr_apply(&pr_b, PA_KEEP);
+        pr_capture(&pr_b, pr_name);
+        pr_clean = pr_crc(&pr_b);
+        pr_apply(&pr_a, PA_GLOBALS);
+    } else {
+        pr_capture(&pr_b, pr_name);
+        pr_clean = ~pr_crc(&pr_b);
+    }
+}
+
 static int pr_state_load(void)                /* at power-on: 1 the state back (else INIT, and the settings' wave) */
 {
     uint32_t c;
@@ -1934,10 +2023,13 @@ static int pr_state_load(void)                /* at power-on: 1 the state back (
     if (c != easel_pr_crc32(pst_buf, PST_BYTES - 4u) || easel_pr_decode(pst_buf + 12, &pr_a) != EASEL_PR_OK ||
         (pst_buf[5] == PK_FACT && pst_buf[6] >= FACT_N) || (pst_buf[5] == PK_USER && pst_buf[6] >= USER_N))
         return 0;
-    pr_apply(&pr_a, 0);                       /* (at power-on: before the engine runs, all at once) */
+    pr_apply(&pr_a, PA_GLOBALS);              /* (at power-on: before the engine runs, all at once; the clock set-up as
+                                               * it was at the last SAVE) */
     pr_kind = pst_buf[5];
     pr_num = pst_buf[6];
     pr_clean = pst_buf[8] | (uint32_t)pst_buf[9] << 8 | (uint32_t)pst_buf[10] << 16 | (uint32_t)pst_buf[11] << 24;
+    if (pr_a.nparams < (uint8_t)PRM_N)        /* an earlier firmware's state: its clean CRC its way */
+        pr_state_migrate(pst_buf + 12, pr_clean);
     return 1;
 }
 
@@ -2159,7 +2251,7 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"PITCH", "TIMBRE MOD", "PW", "WAVE"},
                                                {"SOURCE", "DEST", "DEPTH", "STATE"},
                                                {"PORTA", "GLIDE", "PRESSURE", "SEQ"},   /* (SEQ: its pitch QUANT / CONT) */
-                                               {"ARP", "SYNC", "DIV", "CLOCK"},
+                                               {"MODE", "SYNC", "DIVISION", "TEMPO"},
                                                {"TIMBRE", "MOTION", "RANDOM", "SPACE"},
                                                {"BANK", "NUMBER", "REVERT", "STATE"},
                                                {"TO", "CURSOR", "LETTER", "WRITE"},
@@ -2538,7 +2630,7 @@ static const struct { uint8_t kind; int16_t cap_lo, cap_hi; } EX_MUT[] = {
     {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
     {EASEL_MUT_CONT, 0, 70}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
     {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
-    {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
+    {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
 };
 typedef char ex_mut_rows[(int32_t)(sizeof EX_MUT / sizeof EX_MUT[0]) == PRM_N ? 1 : -1];   /* (a row a parameter) */
 #define EX_ARM_MS 2500u
@@ -2906,14 +2998,21 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
             case 0:  text_cat(b, ARP_NAME[arp_i]); break;
             case 1:  text_cat(b, SYNC_NAME[sync_i]); break;
             case 2:  text_cat(b, CLK_DIV_NAME[clamp(div_i, 0, CLK_DIV_N - 1)]); break;
-            default:                         /* the MIDI clock: running or not, and its tempo (BPM) once measured */
-                text_cat(b, clk.running ? "RUN " : "STOP ");
-                if (clk.per > 0.0f) {
+            default:                         /* TEMPO: the arpeggiator's (INT); the MIDI clock's, measured (MIDI) */
+                if (sync_i == SYNC_MIDI) {
+                    text_cat(b, "MIDI ");
+                    if (clk.per > 0.0f) {
+                        char t[12];
+                        int_text((int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f), t);
+                        text_cat(b, t);
+                    } else
+                        text_cat(b, "--");
+                } else {
                     char t[12];
-                    int_text((int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f), t);
+                    int_text(arp_bpm, t);
                     text_cat(b, t);
-                } else
-                    text_cat(b, "--");
+                    text_cat(b, " BPM");
+                }
                 break;
             }
         }
@@ -3113,9 +3212,10 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
         *hi = kk == 0 ? PORTA_MODES - 1 : kk == 1 ? GLIDE_N - 1 : 1;
         return 1;
     case PAGE_CLOCK:
-        *v = kk == 0 ? arp_i : kk == 1 ? sync_i : kk == 2 ? div_i : -1;
-        *hi = kk == 0 ? EASEL_ARP_MODES - 1 : kk == 1 ? SYNC_COUNT - 1 : kk == 2 ? CLK_DIV_N - 1 : 0;
-        return kk != 3;
+        *v = kk == 0 ? arp_i : kk == 1 ? sync_i : kk == 2 ? div_i : arp_bpm;
+        *lo = kk == 3 ? ARP_BPM_MIN : 0;
+        *hi = kk == 0 ? EASEL_ARP_MODES - 1 : kk == 1 ? SYNC_COUNT - 1 : kk == 2 ? CLK_DIV_N - 1 : ARP_BPM_MAX;
+        return !(kk == 3 && sync_i == SYNC_MIDI);   /* (TEMPO under the MIDI clock: shown only) */
     case PAGE_PATTERN:                       /* (TEMPO under the MIDI clock: shown only) */
         *v = kk == 0 ? ptn_mode_i : kk == 1 ? pat.steps : kk == 2 ? ptn_div_i : ptn_bpm;
         *lo = kk == 1 ? 1 : kk == 3 ? PAT_BPM_MIN : 0;
@@ -3164,7 +3264,13 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
         case 0:  arp_i = clamp(arp_i + e, 0, EASEL_ARP_MODES - 1); break;
         case 1:  sync_i = clamp(sync_i + e, 0, SYNC_COUNT - 1); break;
         case 2:  div_i = clamp(div_i + e, 0, CLK_DIV_N - 1); break;
-        default: break;                      /* CLOCK: shown only */
+        default:                             /* TEMPO (the MIDI clock's, when synced: shown only) */
+            if (sync_i == SYNC_MIDI) {
+                app_say("TEMPO", "MIDI CLOCK");
+                return;
+            }
+            arp_bpm = clamp(arp_bpm + e, ARP_BPM_MIN, ARP_BPM_MAX);
+            break;
         }
     } else if (page == PAGE_PATCH) {
         int32_t s = pat_sel;
@@ -6395,8 +6501,11 @@ static void ck_box(uint32_t now, int all)
     static const char *const T[3] = {"ARP", "CLOCK", "PULSE"};
     uint32_t h = 2166136261u;
     vis_t v;
-    int32_t an = arp_note, run = clk.running, bpm = clk.per > 0.0f ?
-            (int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f) : 0, lamp;
+    int32_t an = arp_note, midi = sync_i == SYNC_MIDI, run, bpm, lamp;
+    /* the clock: MIDI's (running or not, its measured tempo), or in INT the arpeggiator's own (running while it
+     * steps, ARP / CLOCK's TEMPO) */
+    run = midi ? clk.running : an >= 0;
+    bpm = !midi ? arp_bpm : clk.per > 0.0f ? (int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f) : 0;
     char t[16];
     vis_take(&v);
     lamp = (v.valid & VIS_HOME) && v.p_age < LAMP_BLOCKS;
@@ -6404,6 +6513,7 @@ static void ck_box(uint32_t now, int all)
     h = sig_mix(h, notes.n);
     h = sig_mix(h, run * 1000 + bpm);
     h = sig_mix(h, sync_i * 64 + div_i * 2 + lamp);
+    h = sig_mix(h, arp_bpm);
     h = sig_mix(h, pulse_mode_i);
     if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
         return;
@@ -6968,7 +7078,7 @@ static int32_t fc_audit(int32_t n)
  * A/B copies are fm1-base's: these reach past them, to the app's own checks). pr_damage_rec U BYTE: user preset U's
  * record (1..64), one byte flipped, its CRC left; pr_newer_rec U: its version made newer (its CRC made right);
  * pr_damage_bank B: bank B's header (0..4); pr_damage_state: the state's last byte; pr_rescan: the flash read again */
-static uint32_t hx_mark[6];
+static uint32_t hx_mark[7];
 int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
 {
     int n;
@@ -7071,6 +7181,7 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         hx_mark[3] = va_frames;               /* (and VOLTAGE ART's pictures: va_frames_since) */
         hx_mark[4] = ptn_strikes;             /* (the pattern's strikes, the hands' note-ons: ptn_strikes_since, ...) */
         hx_mark[5] = man_ons;
+        hx_mark[6] = arp_steps;               /* (the arpeggiator's steps: arp_steps_since) */
         return 1;
     }
     if (!strcmp(cmd, "mut_seed")) {           /* mut_seed N: MUTATE's generator from N (reproducible variations) */
@@ -7244,6 +7355,12 @@ int app_expect(const char *what, int *got)
         *got = arp_i;
     else if (!strcmp(what, "arp_note"))      /* the arpeggio's note sounding, -1 none */
         *got = arp_note;
+    else if (!strcmp(what, "arp_bpm"))       /* ARP / CLOCK K4: the arpeggiator's own tempo */
+        *got = arp_bpm;
+    else if (!strcmp(what, "arp_steps"))     /* the arpeggiator's steps since boot (its first notes included) */
+        *got = (int)arp_steps;
+    else if (!strcmp(what, "arp_steps_since"))   /* since "mark" */
+        *got = (int)(arp_steps - hx_mark[6]);
     else if (!strcmp(what, "sync"))          /* 0 internal, 1 MIDI */
         *got = sync_i;
     else if (!strcmp(what, "clk_div"))       /* MIDI clock ticks per firing */

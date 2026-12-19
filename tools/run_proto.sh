@@ -75,8 +75,11 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_presets easel_presets_audio easel_experiment easel_experiment_audio easel_voltage_art
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
          easel_pattern_demo easel_pattern_edge easel_pf_visual
-         easel_factory easel_factory_demo"
+         easel_factory easel_factory_demo easel_arp easel_upgrade"
 mkdir -p app/build/host/factory                                     # (FACTORY COLLECTION 01's demonstrations)
+for f in app/tests/fixtures/legacy_*.img.gz; do                     # (9d2442f's flash, for easel_upgrade)
+  gunzip -c "$f" > "build/$(basename "$f" .gz)"
+done
 for t in $SCRIPTS; do
   app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log
@@ -252,6 +255,13 @@ python3 tools/analyse_rnd.py $H/arp_up.wav steps 220 0,3,7 cyclic plateaus=8: ma
 python3 tools/analyse_rnd.py $H/arp_down.wav steps 220 7,3,0 cyclic plateaus=8: match=1:1
 python3 tools/analyse_rnd.py $H/arp_updown.wav steps 220 0,3,7,3 cyclic plateaus=8: match=1:1
 python3 tools/analyse_lpg.py $H/arp_silent.wav peak=0:0             # everything let go: digital silence
+echo "the arpeggiator on its own clock (v1.0): the modes at their steps (INT, 1/8), on the MIDI clock, COLD ALLOY's pulser off"
+python3 tools/analyse_rnd.py $H/arpi_up.wav steps 220 0,3,7 cyclic plateaus=8: match=1:1
+python3 tools/analyse_rnd.py $H/arpi_down.wav steps 220 7,3,0 cyclic plateaus=6: match=1:1
+python3 tools/analyse_rnd.py $H/arpi_updown.wav steps 220 0,3,7,3 cyclic plateaus=6: match=1:1
+python3 tools/analyse_rnd.py $H/arp_midi.wav steps 220 0,3,7 cyclic plateaus=5: match=1:1
+python3 tools/analyse_lpg.py $H/arp_cold_alloy.wav onsets=20:              # its steps strike COLD ALLOY's envelope
+python3 tools/analyse_mix.py $H/arp_cold_alloy.wav peak=:-6 full=0:0 lr=1:1
 for w in demo_pf_press demo_pf_porta demo_pf_seqcont demo_pf_arp; do
   python3 tools/analyse_mix.py $H/$w.wav peak=:-6 full=0:0 lr=1:1
 done

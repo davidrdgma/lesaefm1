@@ -951,8 +951,9 @@ wait 76
 wait 26
 expect page 0
 
-# 6. the arpeggiator. First, no loop: the pulser TRIG triggered by the keys (EXT KEYS), the arpeggio stepping at its
-#    firings: three keys, three firings (the arpeggio's notes do not trigger the pulser)
+# 6. the arpeggiator. First, no loop: the pulser TRIG triggered by the keys (EXT KEYS); the arpeggio on its own clock
+#    (v1.0: never the pulser's; TEMPO 60 BPM, 1/16: a step 250 ms, the period this section was made with): three keys,
+#    three firings (the arpeggio's notes do not trigger the pulser)
 press HOME
 release HOME
 press GLO
@@ -965,8 +966,10 @@ wait 1
 wait 30
 expect page 12
 spin K1 1
-wait 30
+spin K4 -60
+wait 29
 expect arp 1
+expect arp_bpm 60
 press LFO
 release LFO
 spin SELECT 1

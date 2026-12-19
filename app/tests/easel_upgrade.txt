@@ -1,0 +1,71 @@
+# EASEL v1.0: a state saved by 9d2442f (the firmware before; its record of 48 parameters, its clean CRC taken its way:
+# the arpeggiator and the clock in the sound) read by this one. Flash images made by 9d2442f's simulator
+# (app/tests/fixtures/legacy_*.img.gz, unpacked to build/ by tools/run_proto.sh): F1 saved unedited; U1, a user preset
+# saved by SAVE AS from F1 with the arpeggiator UP; U1 unedited. (9d2442f writes the state only with the preset clean:
+# SAVE on an edited factory preset goes to SAVE AS.) At power-on: not EDITED, the set-up back, user data as it was,
+# nothing written by the power-on; an edit made after: EDITED, as ever; REVERT: the preset as stored.
+wait 100
+
+# 1. F1, saved unedited: not EDITED
+flash_load build/legacy_f1_clean.img
+reboot
+wait 600
+expect pr_kind 1
+expect pr_num 1
+expect pr_mod 0
+expect arp 0
+expect store_writes 0
+wait 1000
+expect pr_mod 0
+
+# 2. U1 with the arpeggiator UP: not EDITED, UP back; a macro moved: EDITED; REVERT (PRESETS K3): as stored, UP kept
+flash_load build/legacy_u1_arp.img
+reboot
+wait 600
+expect pr_kind 2
+expect pr_num 1
+expect pr_mod 0
+expect arp 1
+expect pr_user1 0
+expect store_writes 0
+spin K1 10
+wait 100
+expect pr_mod 1
+expect mpos0 10
+spin SELECT 1
+wait 30
+expect page 14
+spin K3 1
+wait 300
+expect pr_mod 0
+expect mpos0 0
+expect pr_kind 2
+expect arp 1
+spin SELECT -1
+wait 30
+
+# 3. U1 unedited: not EDITED; away to F1 and back: not EDITED; SAVE (this firmware's way), power-on: not EDITED
+flash_load build/legacy_u1_clean.img
+reboot
+wait 600
+expect pr_kind 2
+expect pr_num 1
+expect pr_mod 0
+expect pr_user1 0
+expect store_writes 0
+spin PRESET -1
+wait 1700
+expect pr_kind 1
+spin PRESET 1
+wait 1700
+expect pr_kind 2
+expect pr_num 1
+expect pr_mod 0
+tap SAVE
+wait 100
+expect store_writes >0
+reboot
+wait 600
+expect pr_kind 2
+expect pr_num 1
+expect pr_mod 0

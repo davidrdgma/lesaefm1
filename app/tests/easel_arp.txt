@@ -1,0 +1,812 @@
+# EASEL v1.0: the arpeggiator on its own clock. Its steps never come from the pulser (its mode, period, triggers,
+# the matrix PERIOD) nor from the pattern sequencer: INT, ARP / CLOCK's TEMPO (40..240 BPM) and DIVISION; MIDI, the
+# clock's divisions (Start, Stop, Continue). MODE, SYNC, DIVISION, TEMPO are the instrument's: kept through presets,
+# REVERT, RECALL; not EDITED; the state at a SAVE brings them back at power-on. arp_steps_since: its steps since
+# "mark" (a first note included). 120 BPM, 1/16: a step 125 ms. Screenshots ui_arp_*.png; WAVs arp_*.wav.
+wait 600
+factory collection
+
+# 1. F07 COLD ALLOY, its pulser OFF: the arpeggiator runs (UP over A3 C4 E4, a step each 125 ms, the first at once)
+spin PRESET 7
+wait 1700
+expect pr_num 7
+expect pulser 0
+expect arp 0
+expect arp_bpm 120
+expect clk_div 6
+tap ARP
+wait 30
+expect page 12
+spin K1 1
+wait 30
+expect arp 1
+expect pr_mod 0
+shot ui_arp_page.png
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wav arp_cold_alloy.wav
+wait 54
+expect arp_note 57
+expect note 57
+wait 125
+expect arp_note 60
+wait 125
+expect arp_note 64
+wait 125
+expect arp_note 57
+expect pulses_since 0
+wait 2569
+expect arp_steps_since >23
+expect arp_steps_since <26
+expect pulses_since 0
+shot ui_arp_cold.png
+wavstop
+key 4 up
+key 7 up
+key 11 up
+wait 30
+expect arp_note -1
+expect note -1
+expect held 0
+
+# 2. the modes over A3 C4 E4 (INIT: a plain sine, the LPG off), 1/8 (a step 250 ms: the WAVs' pitch steps long
+#    enough to be measured): UP, DOWN, UPDOWN at their steps; RANDOM in the chord; a mode changed while playing: on
+#    at the next step, no note hangs
+reboot
+wait 600
+expect pr_kind 0
+expect arp 0
+expect arp_bpm 120
+tap ARP
+spin K1 1
+spin K3 -2
+wait 30
+expect clk_div 12
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wav arpi_up.wav
+wait 110
+expect arp_note 57
+wait 250
+expect arp_note 60
+wait 250
+expect arp_note 64
+wait 250
+expect arp_note 57
+wait 2000
+wavstop
+spin K1 1
+wait 30
+expect arp 2
+wav arpi_down.wav
+wait 2000
+wavstop
+spin K1 1
+wait 30
+expect arp 3
+wav arpi_updown.wav
+wait 2000
+wavstop
+spin K1 1
+wait 30
+expect arp 4
+wait 250
+expect arp_note >56
+expect arp_note <65
+wait 250
+expect arp_note >56
+expect arp_note <65
+wait 250
+expect arp_note >56
+expect arp_note <65
+wait 250
+expect arp_note >56
+expect arp_note <65
+wait 250
+expect arp_note >56
+expect arp_note <65
+wait 250
+expect arp_note >56
+expect arp_note <65
+spin K1 -3
+spin K3 2
+wait 30
+expect arp 1
+expect clk_div 6
+#    a key added (G4) joins at its turn; one let go leaves; all let go: silent at once
+key 14 down 100
+wait 500
+expect held 4
+mark
+wait 1000
+expect arp_steps_since >7
+expect arp_steps_since <10
+key 7 up
+wait 400
+expect held 3
+expect arp_note >56
+key 4 up
+key 11 up
+key 14 up
+wait 10
+expect arp_note -1
+expect note -1
+wait 300
+expect arp_note -1
+
+#    off while held: the keys' own note (the last pressed) at once; on again while held: its first note at once
+key 4 down 100
+key 11 down 100
+wait 300
+spin K1 -1
+wait 20
+expect arp 0
+expect arp_note -1
+expect note 64
+spin K1 1
+wait 20
+expect arp_note 57
+key 4 up
+key 11 up
+wait 30
+expect arp_note -1
+
+# 3. the six divisions at 120 BPM: 2, 4, 6, 8, 12, 16 steps a second (three seconds of each: the count +-1)
+spin K3 -3
+wait 30
+expect clk_div 24
+expect clk_div 24
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 3000
+expect arp_steps_since >5
+expect arp_steps_since <9
+key 4 up
+key 7 up
+key 11 up
+wait 50
+spin K3 1
+wait 30
+expect clk_div 12
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 3000
+expect arp_steps_since >11
+expect arp_steps_since <15
+key 4 up
+key 7 up
+key 11 up
+wait 50
+spin K3 1
+wait 30
+expect clk_div 8
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 3000
+expect arp_steps_since >17
+expect arp_steps_since <21
+key 4 up
+key 7 up
+key 11 up
+wait 50
+spin K3 1
+wait 30
+expect clk_div 6
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 3000
+expect arp_steps_since >23
+expect arp_steps_since <27
+key 4 up
+key 7 up
+key 11 up
+wait 50
+spin K3 1
+wait 30
+expect clk_div 4
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 3000
+expect arp_steps_since >35
+expect arp_steps_since <39
+key 4 up
+key 7 up
+key 11 up
+wait 50
+spin K3 1
+wait 30
+expect clk_div 3
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 3000
+expect arp_steps_since >47
+expect arp_steps_since <51
+key 4 up
+key 7 up
+key 11 up
+wait 50
+spin K3 1
+wait 30
+spin K3 -2
+wait 30
+expect clk_div 6
+
+# 4. TEMPO's ends: 40 BPM (a step 375 ms: 8 in three seconds), 240 BPM (62.5 ms: 48); past them: held there
+spin K4 -100
+wait 30
+expect arp_bpm 40
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 3000
+expect arp_steps_since >7
+expect arp_steps_since <11
+key 4 up
+key 7 up
+key 11 up
+wait 50
+spin K4 300
+wait 30
+expect arp_bpm 240
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 3000
+expect arp_steps_since >47
+expect arp_steps_since <51
+shot ui_arp_fast.png
+key 4 up
+key 7 up
+key 11 up
+wait 50
+spin K4 -120
+wait 30
+expect arp_bpm 120
+
+# 5. a minute held at 120 BPM, 1/16: 481 steps (the first and 480 more, 125 ms apart: exact, no drift)
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 60010
+expect arp_steps_since >480
+expect arp_steps_since <482
+key 4 up
+key 7 up
+key 11 up
+wait 30
+
+# 6. the pulser can do anything: CYCLE at 70 ms, then TRIG on the keys (EXT KEYS) with the matrix on its PERIOD;
+#    the arpeggio keeps its 125 ms; its steps never trigger the pulser (3 keys: 3 firings) nor advance the five-stage
+#    sequencer (ADVANCE KEYS: 3 advances)
+tap LFO
+spin K1 2
+spin K2 -4
+wait 30
+expect pulser 2
+expect period_ms 70
+tap ARP
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 2000
+expect arp_steps_since >15
+expect arp_steps_since <18
+expect pulses_since >25
+key 4 up
+key 7 up
+key 11 up
+wait 50
+tap LFO
+spin K1 -1
+spin K2 4
+spin K3 1
+wait 30
+expect pulser 1
+expect period_ms 250
+expect pulse_ext 1
+tap EDIT
+spin K1 2
+spin K2 7
+spin K3 80
+wait 30
+tap SEQ
+spin K1 3
+wait 30
+expect seq_adv 3
+mark
+#    (the keys 30 ms apart: three note-ons in three blocks; in one block they would be one, as ever)
+key 4 down 100
+wait 30
+key 7 down 100
+wait 30
+key 11 down 100
+wait 2000
+expect arp_steps_since >15
+expect arp_steps_since <18
+expect pulses_since 3
+expect steps_since 3
+key 4 up
+key 7 up
+key 11 up
+wait 50
+spin K1 -3
+tap EDIT
+spin K4 -2
+tap LFO
+spin K1 -1
+spin K3 -1
+wait 30
+expect pulser 0
+expect pulse_ext 0
+expect seq_adv 0
+expect mx_used 0
+
+# 7. the pattern sequencer beside it: a pattern playing (its own tempo, 90 BPM); the held keys arpeggiated over it
+#    (the hands first: the pattern silent under them), the arpeggio at 120 BPM; the pattern's tempo changed: the
+#    arpeggio as it was; the arpeggio's changed: the pattern's loop as it was
+tap REC
+wait 30
+key 16 down 90
+wait 400
+key 16 up
+wait 100
+tap REC
+wait 30
+expect ptn_n 1
+tap SEQ
+spin SELECT -1
+spin K4 -30
+wait 30
+expect page 19
+expect ptn_bpm 90
+tap PLAY
+wait 100
+expect ptn_state 1
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 2000
+expect arp_steps_since >15
+expect arp_steps_since <18
+expect note >56
+expect note <65
+spin K4 60
+wait 30
+expect ptn_bpm 150
+mark
+wait 2000
+expect arp_steps_since >15
+expect arp_steps_since <18
+key 4 up
+key 7 up
+key 11 up
+wait 30
+expect ptn_state 1
+tap PLAY
+wait 30
+expect ptn_state 0
+spin K4 -30
+tap ARP
+wait 30
+
+# 8. the MIDI clock (SYNC MIDI, 1/8: a step each 12 ticks, 21 ms a tick): Start, 48 ticks: 4 steps; Stop: none (the
+#    note held); Continue, 24 ticks: 2 more; the clock gone (no Stop): none, the note held; let go: silent. TEMPO
+#    shows the clock's, turned: unchanged
+spin K2 1
+spin K3 -2
+wait 30
+expect sync 1
+expect clk_div 12
+spin K4 10
+wait 30
+expect arp_bpm 120
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 100
+mark
+midi FA
+wav arp_midi.wav
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+expect arp_steps_since 4
+shot ui_arp_midi.png
+midi FC
+wait 5
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+expect arp_steps_since 4
+expect arp_note >56
+midi FB
+wait 5
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+midi F8
+wait 19
+wavstop
+expect arp_steps_since 6
+wait 1000
+expect arp_steps_since 6
+expect arp_note >56
+key 4 up
+key 7 up
+key 11 up
+wait 30
+expect arp_note -1
+expect note -1
+spin K2 -1
+spin K3 2
+wait 30
+expect sync 0
+expect clk_div 6
+
+# 9. the set-up is the instrument's: UP, 150 BPM, 1/8 kept through INIT, factory, user presets, REVERT and RECALL;
+#    never EDITED; a power-on without SAVE: as at power-on (OFF, INT, 1/16, 120); SAVE, power-on: as saved
+spin K4 30
+spin K3 -2
+wait 30
+expect arp 1
+expect arp_bpm 150
+expect clk_div 12
+expect pr_mod 0
+tap HOME
+spin PRESET 1
+wait 1700
+expect pr_kind 1
+expect arp 1
+expect arp_bpm 150
+expect clk_div 12
+expect sync 0
+expect pr_mod 0
+spin PRESET 2
+wait 1700
+expect pr_num 3
+expect arp 1
+expect arp_bpm 150
+expect clk_div 12
+expect pr_mod 0
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+#    (150 BPM, 1/8: a step 200 ms: the first and 10 more in two seconds)
+wait 2000
+expect arp_steps_since >9
+expect arp_steps_since <13
+key 4 up
+key 7 up
+key 11 up
+wait 30
+#    a user preset (SAVE AS from F3), then the set-up changed: loading it keeps the set-up
+press SAVE
+wait 650
+release SAVE
+wait 30
+expect page 15
+spin K4 1
+wait 30
+expect pr_kind 2
+tap ARP
+spin K1 1
+spin K4 -10
+wait 30
+expect arp 2
+expect arp_bpm 140
+expect pr_mod 0
+tap HOME
+spin PRESET -2
+wait 1700
+expect pr_kind 1
+spin PRESET 2
+wait 1700
+expect pr_kind 2
+expect arp 2
+expect arp_bpm 140
+expect clk_div 12
+expect pr_mod 0
+#    REVERT (PRESETS K3) after an edit: the sound back, the set-up kept
+spin K1 20
+wait 30
+expect pr_mod 1
+spin SELECT 1
+wait 30
+expect page 14
+spin K3 1
+wait 300
+expect pr_mod 0
+expect arp 2
+expect arp_bpm 140
+#    SNAPSHOT, the set-up changed, RECALL (after an edit): the sound back, the set-up kept
+spin SELECT 2
+wait 30
+expect page 17
+spin K1 1
+wait 30
+tap HOME
+spin K1 30
+tap ARP
+spin K4 20
+wait 30
+expect arp_bpm 160
+tap HOME
+spin SELECT 3
+wait 30
+expect page 17
+spin K1 -1
+wait 30
+spin K1 -1
+wait 300
+expect arp_bpm 160
+expect arp 2
+expect clk_div 12
+#    a power-on: the set-up of the last SAVE (SAVE AS above wrote the state: UP, 150, 1/8), not the changes since;
+#    set again (UPDOWN, 100 BPM, 1/16T), SAVE, power-on: as saved
+reboot
+wait 600
+expect arp 1
+expect arp_bpm 150
+expect clk_div 12
+expect sync 0
+expect pr_kind 2
+expect pr_mod 0
+tap ARP
+spin K1 2
+spin K4 -50
+spin K3 3
+wait 30
+expect arp 3
+expect arp_bpm 100
+expect clk_div 4
+expect pr_mod 0
+tap SAVE
+wait 30
+reboot
+wait 600
+expect arp 3
+expect arp_bpm 100
+expect clk_div 4
+expect pr_mod 0
+
+# 10. app_panic while it plays: silent at once, nothing held, nothing left to step; keys again: it starts again
+tap ARP
+spin K1 -2
+spin K4 20
+spin K3 -1
+wait 30
+expect arp 1
+expect arp_bpm 120
+expect clk_div 6
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 500
+expect arp_note >56
+panic
+wait 20
+expect arp_note -1
+expect held 0
+expect note -1
+key 4 up
+key 7 up
+key 11 up
+wait 300
+expect arp_note -1
+mark
+key 4 down 100
+key 7 down 100
+key 11 down 100
+wait 54
+expect arp_note 57
+wait 500
+expect arp_steps_since >4
+key 4 up
+key 7 up
+key 11 up
+wait 30
+expect arp_note -1
+expect kdrop 0
+expect ev_dropped 0
