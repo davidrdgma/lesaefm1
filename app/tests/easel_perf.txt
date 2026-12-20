@@ -288,7 +288,9 @@ release ARP
 wait 1
 wait 30
 expect page 12
-spin K1 1
+# (task 07: the one SYNC of before, MIDI: the three engines on the MIDI clock, where K1's turn did it)
+clk_legacy 1
+wait 1
 wait 30
 expect sync 1
 tap LFO
@@ -918,7 +920,9 @@ release ARP
 wait 1
 wait 30
 expect page 12
-spin K1 -1
+# (task 07: the one SYNC of before, INT: the three engines FREE, where K1's turn did it)
+clk_legacy 0
+wait 1
 spin K2 2
 wait 30
 expect sync 0

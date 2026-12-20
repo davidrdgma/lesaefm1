@@ -80,9 +80,11 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_pattern_demo easel_pattern_edge easel_pf_visual
          easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls
          easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_demo
-         easel_rpatch_view easel_rpview_audio_switch easel_rpview_audio_still"
+         easel_rpatch_view easel_rpview_audio_switch easel_rpview_audio_still
+         easel_clock easel_clock_migrate easel_clkmig_audio easel_clkleg_audio"
 mkdir -p app/build/host/factory                                     # (FACTORY COLLECTION 01's demonstrations)
-for f in app/tests/fixtures/legacy_*.img.gz; do                     # (9d2442f's flash, for easel_upgrade)
+for f in app/tests/fixtures/legacy_*.img.gz; do                     # (9d2442f's flash, for easel_upgrade; 3f52652's,
+                                                                     # for easel_clock_migrate)
   gunzip -c "$f" > "build/$(basename "$f" .gz)"
 done
 for t in $SCRIPTS; do
@@ -326,6 +328,8 @@ echo "RANDOM PATCH's two views: SELECT between them every half second while EVOL
 echo "  sixteen cords after NOISE at rate 8, still: the field as a whole redraw draws it (no stale cable)"
 cmp $H/rpview_audio_switch.wav $H/rpview_audio_still.wav || { echo "FAIL: RANDOM PATCH's view changed the sound"; exit 1; }
 cmp $H/rv_noise16_a.png $H/rv_noise16_b.png || { echo "FAIL: the patch field: a stale cable"; exit 1; }
+echo "THE MASTER CLOCK: a state saved with the one SYNC MIDI of before (3f52652's) plays as SYNC MIDI set now: the same bytes"
+cmp $H/clkmig_audio.wav $H/clkleg_audio.wav || { echo "FAIL: a migrated SYNC MIDI plays otherwise"; exit 1; }
 echo "BOOT ART and the sound: the same MIDI notes from a boot, the art on (playing under them) or off: the same bytes"
 cmp $H/ba_audio_on.wav $H/ba_audio_off.wav || { echo "FAIL: BOOT ART changed the sound"; exit 1; }
 python3 tools/analyse_mix.py $H/ba_audio_on.wav full=0:0 lr=1:1
@@ -371,6 +375,7 @@ torn build/easelproto_host_san build/san > /dev/null
 cmp build/san/va_audio_on.wav build/san/va_audio_off.wav || { echo "FAIL: san: VOLTAGE ART changed the sound"; exit 1; }
 cmp build/san/ba_audio_on.wav build/san/ba_audio_off.wav || { echo "FAIL: san: BOOT ART changed the sound"; exit 1; }
 cmp build/san/rpview_audio_switch.wav build/san/rpview_audio_still.wav || { echo "FAIL: san: RANDOM PATCH's view changed the sound"; exit 1; }
+cmp build/san/clkmig_audio.wav build/san/clkleg_audio.wav || { echo "FAIL: san: a migrated SYNC MIDI plays otherwise"; exit 1; }
 echo "scripted runs: ok"
 echo "all ok. Listen: explorer.exe app/build/host  (demo_pf_press, demo_pf_porta, demo_pf_seqcont, demo_pf_arp .wav;"
 echo "  the pattern sequencer: demo_ptn_live, demo_ptn_step, demo_ptn_vseq, demo_ptn_manual .wav)"

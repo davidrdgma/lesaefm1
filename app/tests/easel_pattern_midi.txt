@@ -30,7 +30,9 @@ expect ptn_n 4
 expect ptn_steps 8
 expect ptn_t3 3072
 tap ARP
-spin K1 1
+# (task 07: the one SYNC of before, MIDI: the three engines on the MIDI clock, where K1's turn did it)
+clk_legacy 1
+wait 1
 wait 30
 expect sync 1
 tap SEQ
@@ -2847,14 +2849,18 @@ wait 8
 # 15. the clock's source changed while playing: MIDI -> INT (the internal tempo on at once, the loop going round);
 #     INT -> MIDI with no tick coming: silent, waiting; Stop, Continue and ticks: playing again
 tap ARP
-spin K1 -1
+# (task 07: the one SYNC of before, INT: the three engines FREE, where K1's turn did it)
+clk_legacy 0
+wait 1
 wait 30
 expect sync 0
 expect ptn_state 1
 wait 1100
 expect ptn_loops >41
 expect ptn_state 1
-spin K1 1
+# (task 07: the one SYNC of before, MIDI: the three engines on the MIDI clock, where K1's turn did it)
+clk_legacy 1
+wait 1
 wait 30
 expect sync 1
 expect ptn_note -1
@@ -2931,7 +2937,9 @@ expect ptn_state 1
 
 # 16. back to the internal clock: PLAY plays at once
 tap ARP
-spin K1 -1
+# (task 07: the one SYNC of before, INT: the three engines FREE, where K1's turn did it)
+clk_legacy 0
+wait 1
 wait 30
 expect sync 0
 tap PLAY

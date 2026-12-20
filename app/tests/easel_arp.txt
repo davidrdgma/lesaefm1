@@ -412,7 +412,9 @@ wait 30
 # 8. the MIDI clock (SYNC MIDI, 1/8: a step each 12 ticks, 21 ms a tick): Start, 48 ticks: 4 steps; Stop: none (the
 #    note held); Continue, 24 ticks: 2 more; the clock gone (no Stop): none, the note held; let go: silent. TEMPO
 #    shows the clock's, turned: unchanged
-spin K1 1
+# (task 07: the one SYNC of before, MIDI: the three engines on the MIDI clock, where K1's turn did it)
+clk_legacy 1
+wait 1
 spin K2 -2
 wait 30
 expect sync 1
@@ -638,7 +640,9 @@ key 11 up
 wait 30
 expect arp_note -1
 expect note -1
-spin K1 -1
+# (task 07: the one SYNC of before, INT: the three engines FREE, where K1's turn did it)
+clk_legacy 0
+wait 1
 spin K2 2
 wait 30
 expect sync 0

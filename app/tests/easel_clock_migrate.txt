@@ -1,0 +1,63 @@
+# TASK 07: a state saved before task 07 (3f52652: 49 parameters, one SYNC) read by this firmware. Flash images made by
+# 3f52652's simulator (app/tests/fixtures/legacy_v10_*.img.gz, unpacked to build/ by tools/run_proto.sh): F1 saved
+# unedited with SYNC MIDI and DIVISION 1/8 (MIDI), or with SYNC INT and the arpeggiator UP at 150 BPM (INT). SYNC MIDI
+# comes back as the master's SOURCE MIDI with the three engines on it and the pulser on the ARP's DIVISION (as it ran);
+# SYNC INT as the three FREE. Not EDITED, nothing written by the power-on; SAVE writes this firmware's form, read back
+# the same. (The 48-parameter states of 9d2442f: easel_upgrade.)
+wait 100
+
+# 1. SYNC MIDI
+flash_load build/legacy_v10_midi.img
+reboot
+wait 600
+expect pr_kind 1
+expect pr_num 1
+expect pr_mod 0
+expect sync 1
+expect arp_sync 1
+expect ptn_sync 1
+expect pul_sync 1
+expect pul_div 0
+expect pul_div24 12
+expect clk_div 12
+expect mclk_bpm 120
+expect store_writes 0
+wait 1000
+expect pr_mod 0
+expect store_writes 0
+
+# 2. SYNC INT, the arpeggiator UP at 150
+flash_load build/legacy_v10_int.img
+reboot
+wait 600
+expect pr_kind 1
+expect pr_mod 0
+expect sync 0
+expect arp_sync 0
+expect ptn_sync 0
+expect pul_sync 0
+expect pul_div 0
+expect arp 1
+expect arp_bpm 150
+expect clk_div 6
+expect store_writes 0
+wait 1000
+expect pr_mod 0
+
+# 3. SAVE writes it this firmware's way (54 parameters), read back the same
+tap ARP
+wait 30
+spin K1 1
+wait 30
+expect arp_sync 1
+tap SAVE
+wait 800
+reboot
+wait 600
+expect pr_mod 0
+expect sync 0
+expect arp_sync 1
+expect ptn_sync 0
+expect arp 1
+expect arp_bpm 150
+

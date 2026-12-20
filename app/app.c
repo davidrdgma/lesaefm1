@@ -345,18 +345,29 @@ static const char *const ARP_NAME[EASEL_ARP_MODES] = {"OFF", "UP", "DOWN", "UPDO
 static const uint8_t CLK_DIV[] = {24, 12, 8, 6, 4, 3};
 static const char *const CLK_DIV_NAME[] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
 #define CLK_DIV_N ((int32_t)(sizeof CLK_DIV / sizeof CLK_DIV[0]))
-enum { SYNC_INT, SYNC_MIDI, SYNC_COUNT };
+enum { SYNC_INT, SYNC_MIDI, SYNC_COUNT };    /* the master clock's SOURCE (task 07; SYNC before it: the same values) */
 static const char *const SYNC_NAME[SYNC_COUNT] = {"INT", "MIDI"};
+enum { ES_FREE, ES_CLOCK, ES_COUNT };          /* an engine's sync: its own time (as before task 07), or the master's */
+static const char *const ES_NAME[ES_COUNT] = {"FREE", "CLOCK"};
+#define PUL_DIV_N (CLK_DIV_N + 1)              /* the pulser's division when it follows: 0 the ARP's DIVISION, 1.. CLK_DIV */
+#define MCLK_BPM_MIN 40
+#define MCLK_BPM_MAX 240
 #define PRESS_TAU 0.02f                  /* the pressure's smoothing, s */
 #define ARP_SEED 0x5EA5ED01u
 static volatile int32_t porta_i;         /* PERF K1 */
 static volatile int32_t glide_i = 7;     /* K2: GLIDE_MS index: 200 ms */
 static volatile int32_t press_bi;        /* K3: 0 UNI, 1 BI */
 static volatile int32_t seq_cont;        /* K4: 0 QUANT, 1 CONT */
-static volatile int32_t arp_i;           /* CLOCK K1: EASEL_ARP_OFF.. */
-static volatile int32_t sync_i;          /* K2: SYNC_INT.. */
-static volatile int32_t div_i = 3;       /* K3: CLK_DIV index: 1/16 */
-static volatile int32_t arp_bpm = 120;   /* K4: the arpeggiator's own tempo (INT), 40..240 BPM */
+static volatile int32_t arp_i;           /* ARP: ALGO, EASEL_ARP_OFF.. */
+static volatile int32_t sync_i;          /* CLOCK: ALGO, the master clock's SOURCE, SYNC_INT.. (parameter 46) */
+static volatile int32_t div_i = 3;       /* ARP K2: CLK_DIV index: 1/16 */
+static volatile int32_t arp_bpm = 120;   /* ARP K3: the arpeggiator's own tempo (FREE), 40..240 BPM */
+static volatile int32_t arp_sync;        /* ARP K1: ES_FREE (its own TEMPO) / ES_CLOCK (the master's) */
+static volatile int32_t mclk_bpm = 120;  /* CLOCK K1: the master clock's tempo (INT), 40..240 BPM */
+static volatile int32_t ptn_sync;        /* CLOCK K2: the pattern sequencer's sync */
+static volatile int32_t pul_sync;        /* CLOCK K3: the pulser's sync */
+static volatile int32_t pul_div;         /* the pulser's PERIOD while it follows: 0 the ARP's DIVISION (as before task
+                                          * 07: one division for both), 1.. its own (CLK_DIV[pul_div - 1]) */
 #define ARP_BPM_MIN 40
 #define ARP_BPM_MAX 240
 static volatile uint8_t press_raw;       /* main loop -> audio: the held keys' highest pressure, 0..127 */
@@ -379,6 +390,79 @@ static easel_events_t aev;               /* its steps this block (empty when it 
 static volatile uint32_t arp_steps;      /* steps since boot, the first notes included (the tests: its timing) */
 static uint32_t blk_t;                   /* samples rendered since boot: the clock's time base */
 static uint8_t clk_fire;                 /* a MIDI clock firing in this block (placed at its start) */
+/* THE MASTER CLOCK (task 07): one tempo for the engines set to CLOCK (ARP K1, CLOCK K2 and K3), from its SOURCE:
+ *   INT   24 ticks a quarter at CLOCK's TEMPO, exact (a tick every 60 x 44100 / (BPM x 24) samples, the remainder
+ *         carried as the arpeggiator's own clock does: no drift), each at its sample in the block (one a block at most:
+ *         459 samples apart at 240 BPM). It always runs; it starts again (a tick at a block's first sample, a quarter's
+ *         first) only when its source becomes INT, or for PLAY when no other engine follows it (ptn_start).
+ *   MIDI  the MIDI clock's ticks (core/easel_clock: Start, Stop, Continue), at the block's start, as before task 07.
+ * An engine on the clock steps on the ticks where its division's grid falls: the quarter's tick numbers that its ticks
+ * divide (24, 12, 8, 6, 4, 3: all divide 24, so every engine's grid is in phase with the others' and with the beat).
+ * Under MIDI each engine keeps the counter it had before task 07 (the arpeggiator the clock's own, `clk_fire`; the
+ * pulser its own division's, or the arpeggiator's), so a migrated SYNC MIDI behaves, block for block, as it did.
+ * MIDI clock lost (running, no tick for three ticks' time, 50 ms .. 1 s): the engines on it hold (no step, no firing, the
+ * pattern silent), nothing falls back to INT; the keys still play (the arpeggio's note sounds only while keys are held). */
+#define MC_NUM (60u * 44100u)            /* a tick, in 1 / (BPM x 24) of a sample */
+static uint32_t mc_acc = MC_NUM;         /* INT: the time since the last tick, in those units (a tick due at boot) */
+static uint8_t mc_ph;                    /* the next tick's place in its quarter, 0..23 */
+static int16_t mc_at = -1;               /* INT: this block's tick, its sample (-1 none) */
+static uint8_t mc_tph;                   /* and its place */
+static uint8_t mc_was_midi;              /* the source at the last block */
+static volatile uint8_t mc_restart;      /* start again at this block (ptn_start; the source back to INT) */
+static volatile uint32_t mc_ticks;       /* the clock's ticks since boot (INT; MIDI's while running and the source) */
+static volatile uint32_t mc_beats;       /* quarters begun since boot (the beat's lamp) */
+static uint32_t mc_since;                /* MIDI: samples since the last tick */
+static uint8_t mc_mt;                    /* MIDI: ticks in this block */
+static volatile uint8_t clk_lost;        /* MIDI: running, but no tick for three ticks' time */
+static uint8_t pul_ph, pul_fire;         /* MIDI: the pulser's own division's counter (as the clock's), its firing */
+static int on_grid(uint32_t ph, uint32_t div)   /* tick place ph (0..23) is on the division's grid (no division) */
+{
+    while (ph >= div)
+        ph -= div;
+    return ph == 0u;
+}
+static uint32_t pul_div24(void)          /* the pulser's division when it follows, in ticks */
+{
+    int32_t d = clamp(pul_div, 0, PUL_DIV_N - 1);
+    return d ? CLK_DIV[d - 1] : CLK_DIV[clamp(div_i, 0, CLK_DIV_N - 1)];
+}
+static uint32_t mc_bpm(void) { return (uint32_t)clamp(mclk_bpm, MCLK_BPM_MIN, MCLK_BPM_MAX); }
+#ifdef PLAT_HOST
+/* the tests' timing record (host only: no RAM of the device's), by kind (0 the master's tick, 1 an arpeggio step, 2 a
+ * pulser firing, the block's first, 3 a pattern note's onset): the last of each and the counts, in samples since boot;
+ * each step, firing or onset's distance from the master's last tick (its least and its most since clk_mark); a log of
+ * them all (clk_log dump). A pattern onset is set against the tick of its own block (worked out after it: hx_ptn_pend) */
+#define HX_LOG_N 65536u
+static uint32_t hx_log[HX_LOG_N], hx_log_n, hx_last[4], hx_cnt[4], hx_cnt0[4];
+static int32_t hx_omin[4] = {0, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF}, hx_omax[4] = {0, -0x7FFFFFFF, -0x7FFFFFFF,
+                                                                                    -0x7FFFFFFF};
+static uint8_t hx_ptn_pend;
+static volatile int8_t host_clk_legacy = -1;  /* clk_legacy: waiting for the main loop's input pass */
+static void hx_ev(uint32_t k, uint32_t at)   /* (kind 0: its distances are the ticks' intervals, a restart's short one) */
+{
+    uint32_t t = blk_t + at;
+    int32_t o = (int32_t)(t - hx_last[0]);
+    hx_last[k] = t;
+    hx_cnt[k]++;
+    if (hx_log_n < HX_LOG_N)
+        hx_log[hx_log_n] = k << 30 | (t & 0x3FFFFFFFu);
+    hx_log_n++;
+    hx_omin[k] = o < hx_omin[k] ? o : hx_omin[k];
+    hx_omax[k] = o > hx_omax[k] ? o : hx_omax[k];
+}
+static void hx_mark_clk(void)
+{
+    uint32_t k;
+    for (k = 0; k < 4u; k++) {
+        hx_cnt0[k] = hx_cnt[k];
+        hx_omin[k] = 0x7FFFFFFF;
+        hx_omax[k] = -0x7FFFFFFF;
+    }
+}
+#define HX_EV(k, at) hx_ev((k), (uint32_t)(at))
+#else
+#define HX_EV(k, at) ((void)0)
+#endif
 static float glide_s(void) { return (float)GLIDE_MS[clamp(glide_i, 0, GLIDE_N - 1)] * 0.001f; }
 static void glide_to(int32_t note, int legato)   /* audio: the pitch's target changes (or not) */
 {
@@ -531,18 +615,37 @@ static void midi_in(void)                    /* audio interrupt: the packets tha
             note_on(EASEL_SRC_MIDI, (int32_t)d1, d2);
         else if ((st & 0xF0u) == 0x80u || (st & 0xF0u) == 0x90u)
             note_off(EASEL_SRC_MIDI, (int32_t)d1);
-        else if (st == 0xF8u) {              /* the clock: always followed (its tempo); it fires only with SYNC MIDI */
+        else if (st == 0xF8u) {              /* the clock: always followed (its tempo); it fires only for the engines on
+                                              * the master clock with the source MIDI */
             if (easel_clock_tick(&clk, blk_t))
                 clk_fire = 1;
-            if (clk.running)                 /* (the pattern's clock under SYNC MIDI: ptn_clock) */
+            mc_mt++;
+            if (clk.running) {               /* (the pattern's clock on MIDI: ptn_clock) */
                 ptn_mticks++;
-        } else if (st == 0xFAu) {            /* Start: from the top; synced, the sequencer and the arpeggio too */
+                if (pul_ph == 0u)            /* the pulser's own division (a counter as the clock's own) */
+                    pul_fire = 1;
+                if (++pul_ph >= pul_div24())
+                    pul_ph = 0;
+                if (sync_i == SYNC_MIDI) {   /* the master's count and its beat */
+                    HX_EV(0, 0);
+                    mc_ticks++;
+                    if (mc_ph == 0u)
+                        mc_beats++;
+                    if (++mc_ph >= 24u)
+                        mc_ph = 0;
+                }
+            }
+        } else if (st == 0xFAu) {            /* Start: from the top; the engines on the clock from theirs too */
             easel_clock_start(&clk);
             ptn_mstart = 1;                  /* (and the pattern: ptn_block; its ticks count from here) */
             ptn_mticks = 0;
+            pul_ph = 0;
             if (sync_i == SYNC_MIDI) {
-                seq_reset_req = 1;
-                easel_arp_reset(&arp);
+                mc_ph = 0;
+                if (pul_sync == ES_CLOCK)    /* (the five-stage sequencer goes with the pulser that advances it) */
+                    seq_reset_req = 1;
+                if (arp_sync == ES_CLOCK)
+                    easel_arp_reset(&arp);
             }
         } else if (st == 0xFBu) {
             easel_clock_continue(&clk);
@@ -557,6 +660,8 @@ static void midi_in(void)                    /* audio interrupt: the packets tha
  * a whole number of ticks' units: core/easel_pattern.h), and between ticks it goes on at the measured tempo but never
  * past the next tick: locked to the clock, never ahead of it; 0 while the clock is stopped */
 static uint32_t ptn_div24(void) { return CLK_DIV[clamp(ptn_div_i, 0, CLK_DIV_N - 1)]; }
+static int ptn_midi(void) { return ptn_sync == ES_CLOCK && sync_i == SYNC_MIDI; }   /* the pattern on the MIDI clock */
+static int ptn_mint(void) { return ptn_sync == ES_CLOCK && sync_i != SYNC_MIDI; }   /* on the internal master */
 static uint32_t udiv64_32(uint64_t n, uint32_t d, uint32_t *rem)   /* n / d (fits 32 bits), shift and subtract: no
                                                                      * 64-bit division in the library (none on the FM-1's
                                                                      * toolchain for the signed one), 64 steps */
@@ -577,30 +682,43 @@ static uint32_t udiv64_32(uint64_t n, uint32_t d, uint32_t *rem)   /* n / d (fit
 /* internal: the advance in n samples is bpm x 24 x POS_STEP x n / (60 x 44100 x ticks a step) exactly, the remainder
  * carried. For a whole block (the usual case) its quotient and remainder are worked out once for a TEMPO and DIVISION
  * (udiv64_32), then each block costs two 32-bit additions; another n (the first block) the long way */
-static uint32_t ptn_clock_int(uint32_t n)
+typedef struct { uint32_t bpm, div, q, r; } ptn_cache_t;   /* a whole block's quotient and remainder, for a tempo */
+static uint32_t ptn_adv(uint32_t n, uint32_t bpm, uint32_t *rem, ptn_cache_t *c)
 {
-    static uint32_t c_bpm, c_div, c_q, c_r;
-    uint32_t bpm = (uint32_t)clamp(ptn_bpm, PAT_BPM_MIN, PAT_BPM_MAX), dv = ptn_div24(), den = 60u * 44100u * dv, q, r;
+    uint32_t dv = ptn_div24(), den = 60u * 44100u * dv, q, r;
     uint64_t b = (uint64_t)(bpm * 24u) * EASEL_PAT_POS_STEP;   /* (one 32 x 32 -> 64 product) */
     if (n != APP_BLOCK) {
-        q = udiv64_32(b * n + ptn_rem, den, &ptn_rem);
+        q = udiv64_32(b * n + *rem, den, rem);
         return q;
     }
-    if (bpm != c_bpm || dv != c_div) {
-        c_q = udiv64_32(b * APP_BLOCK, den, &c_r);
-        c_bpm = bpm;
-        c_div = dv;
+    if (bpm != c->bpm || dv != c->div) {
+        c->q = udiv64_32(b * APP_BLOCK, den, &c->r);
+        c->bpm = bpm;
+        c->div = dv;
     }
-    if (ptn_rem >= den)                      /* (the division changed: a remainder of the old one) */
-        ptn_rem %= den;
-    q = c_q;
-    r = ptn_rem + c_r;                       /* (< 2 x den < 2^27: no overflow) */
+    if (*rem >= den)                         /* (the division changed: a remainder of the old one) */
+        *rem %= den;
+    q = c->q;
+    r = *rem + c->r;                         /* (< 2 x den < 2^27: no overflow) */
     if (r >= den) {
         r -= den;
         q++;
     }
-    ptn_rem = r;
+    *rem = r;
     return q;
+}
+static uint32_t ptn_clock_int(uint32_t n)    /* FREE: its own TEMPO */
+{
+    static ptn_cache_t c;
+    return ptn_adv(n, (uint32_t)clamp(ptn_bpm, PAT_BPM_MIN, PAT_BPM_MAX), &ptn_rem, &c);
+}
+/* CLOCK, the source INT: the master's TEMPO, the same exact rational as the master's ticks (the same rate: a step is the
+ * division's ticks), so once started on the master's grid (ptn_start) it stays there, to a unit of the position */
+static uint32_t ptn_rem_m;
+static uint32_t ptn_clock_m(uint32_t n)
+{
+    static ptn_cache_t c;
+    return ptn_adv(n, mc_bpm(), &ptn_rem_m, &c);
 }
 static uint32_t ptn_clock_midi(uint32_t n)
 {
@@ -651,11 +769,41 @@ static void ptn_play_from(uint32_t pos, int16_t *note, uint8_t *vel, int *on)   
 
 /* audio: PLAY from the loop's start: at once (internal), or at the MIDI clock's next tick (or its first after a Start
  * or Continue): nothing sounds before the clock says so */
+static int mc_followed(void)                 /* another engine plays on the master now (PLAY must not move its time) */
+{
+    return (arp_sync == ES_CLOCK && arp_i != EASEL_ARP_OFF) || (pul_sync == ES_CLOCK && pulse_mode_i != EASEL_PULSER_OFF);
+}
+static uint32_t mc_until_grid(uint32_t tu)   /* INT: position units from this block's start to the master's next tick
+                                              * on the pattern's grid (its DIVISION's) */
+{
+    uint32_t a = mc_acc < MC_NUM ? mc_acc : MC_NUM, r, j = 0, ph = mc_ph, dv = ptn_div24();
+    uint32_t u = udiv64_32((uint64_t)(MC_NUM - a) * tu, MC_NUM, &r);   /* to the next tick (r: under a unit) */
+    while (!on_grid(ph, dv)) {
+        j++;
+        if (++ph >= 24u)
+            ph = 0;
+    }
+    return u + j * tu;
+}
 static void ptn_start(int midi, uint32_t tu, int16_t *note, uint8_t *vel, int *on)
 {
     if (midi) {
         easel_pat_play_cue(&ptn_pl, &pat, clk.running && !ptn_mlost ? tu - (ptn_mf < tu ? ptn_mf : 0u) : tu);
         *note = -1;
+    } else if (ptn_mint()) {                 /* the internal master: alone on it, it starts again with the pattern (as
+                                              * FREE: at once); else the pattern waits for its grid (never moving the
+                                              * others' time) */
+        uint32_t before = 0;
+        ptn_rem_m = 0;
+        if (!mc_followed())
+            mc_restart = 1;
+        else
+            before = mc_until_grid(tu);
+        if (before) {
+            easel_pat_play_cue(&ptn_pl, &pat, before);
+            *note = -1;
+        } else
+            ptn_play_from(0, note, vel, on);
     } else
         ptn_play_from(0, note, vel, on);
 }
@@ -665,16 +813,19 @@ static void ptn_start(int midi, uint32_t tu, int16_t *note, uint8_t *vel, int *o
 static void ptn_block(uint32_t n_prev)
 {
     easel_pat_out_t o;
-    int midi = sync_i == SYNC_MIDI, on = 0, took = 0, restart = midi && ptn_mstart;
-    uint32_t a_int, a_midi, tu = easel_pat_tick_units(ptn_div24());
+    int midi = ptn_midi(), mint = ptn_mint(), on = 0, took = 0, restart = midi && ptn_mstart;
+    uint32_t a_int, a_midi, a_m, tu = easel_pat_tick_units(ptn_div24());
     uint8_t st = ptn_state, q = ptn_req, vel = ptn_vel;
     int16_t note = ptn_note;
     ptn_strike = 0;
     if (restart)                             /* MIDI Start: the ticks from it (midi_in counts them from 0) */
         ptn_mf = 0;
     ptn_mstart = 0;
-    a_int = ptn_clock_int(n_prev);           /* (both run: each keeps its state) */
+    a_int = ptn_clock_int(n_prev);           /* (all three run: each keeps its state) */
     a_midi = ptn_clock_midi(n_prev);
+    a_m = ptn_clock_m(n_prev);
+    if (!mint)                               /* (FREE or MIDI: the master's advance not used) */
+        a_m = a_int;
     if (ptn_panic) {                         /* app_panic: everything stops, the take dropped, a request too */
         ptn_panic = 0;
         ptn_req = PQ_NONE;
@@ -698,14 +849,14 @@ static void ptn_block(uint32_t n_prev)
             easel_pat_play_silence(&ptn_pl);
             note = -1;
         } else {
-            easel_pat_play_run(&ptn_pl, &pat, midi ? a_midi : a_int, &o);
+            easel_pat_play_run(&ptn_pl, &pat, midi ? a_midi : a_m, &o);
             note = o.note;
             vel = o.vel;
             on = o.on;
         }
         ptn_pos = ptn_pl.pos;
     } else if (st == PS_ARM || st == PS_REC) {   /* a take keeps the pattern's clock (MIDI's when it runs) */
-        ptn_rec_at += midi && clk.running && !ptn_mlost ? a_midi : a_int;
+        ptn_rec_at += midi && clk.running && !ptn_mlost ? a_midi : a_m;
         ptn_pos = easel_pat_rec_elapsed(&ptn_rec, ptn_rec_at);
         if (st == PS_REC && easel_pat_rec_full(&ptn_rec, ptn_rec_at)) {   /* 64 steps: the take ends, stopped */
             took = 1;
@@ -814,6 +965,10 @@ static void ptn_block(uint32_t n_prev)
     if (st == PS_PLAY)
         ptn_pos = ptn_pl.pos;
     /* the pattern's note into the voice: under the hands' (the stack's top) it waits, silent, and strikes nothing */
+#ifdef PLAT_HOST
+    if (on && note >= 0)
+        hx_ptn_pend = 1;                     /* (the tests: a pattern note's onset, at the block's start: mclk_block) */
+#endif
     if (note != ptn_note || on) {
         ptn_note = note;
         ptn_vel = vel;
@@ -826,6 +981,63 @@ static void ptn_block(uint32_t n_prev)
             }
         }
     }
+}
+
+/* audio interrupt, each block (after the pattern, which may ask it to start again): the master clock's tick in this
+ * block (INT: mc_at, its place mc_tph), or MIDI's loss (MIDI: its ticks came in midi_in) */
+static void mclk_block(uint32_t n)
+{
+    int midi = sync_i == SYNC_MIDI;
+    mc_at = -1;
+    if (midi) {
+        uint32_t lim;
+        mc_was_midi = 1;
+        mc_restart = 0;                       /* (MIDI's own Start does that) */
+        if (mc_mt)
+            mc_since = 0;
+        else if (mc_since < 0x40000000u)
+            mc_since += n;
+        lim = clk.per > 0.0f ? (uint32_t)(3.0f * clk.per) : 44100u;   /* three ticks missing (50 ms .. 1 s) */
+        lim = lim < 2205u ? 2205u : lim > 44100u ? 44100u : lim;
+        clk_lost = clk.running && mc_since > lim;
+#ifdef PLAT_HOST
+        if (hx_ptn_pend) {
+            hx_ptn_pend = 0;
+            HX_EV(3, 0);
+        }
+#endif
+        return;
+    }
+    clk_lost = 0;
+    if (mc_was_midi || mc_restart) {         /* INT again, or PLAY alone on it: a tick now, a quarter's first */
+        mc_was_midi = 0;
+        mc_restart = 0;
+        mc_acc = MC_NUM;
+        mc_ph = 0;
+    }
+    {
+        uint32_t den = mc_bpm() * 24u, need;
+        if (mc_acc > MC_NUM)                  /* (a faster tempo: due now) */
+            mc_acc = MC_NUM;
+        need = (MC_NUM - mc_acc + den - 1u) / den;
+        if (need < n) {
+            mc_at = (int16_t)need;
+            mc_tph = mc_ph;
+            if (mc_ph == 0u)
+                mc_beats++;
+            mc_ph = mc_ph + 1u >= 24u ? 0u : (uint8_t)(mc_ph + 1u);
+            mc_ticks++;
+            mc_acc = mc_acc + need * den - MC_NUM + (n - need) * den;
+            HX_EV(0, need);
+        } else
+            mc_acc += n * den;
+    }
+#ifdef PLAT_HOST
+    if (hx_ptn_pend) {
+        hx_ptn_pend = 0;
+        HX_EV(3, 0);
+    }
+#endif
 }
 
 /* ------------------------------------------------------------------ scope --- */
@@ -1212,7 +1424,7 @@ static void vis_take(vis_t *v)                /* main loop: a whole copy */
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
     uint32_t i, a, b;
-    int gate, key, kstrike, mode = lpg_mode_i, mx_live, pmode, arp_first = 0;
+    int gate, key, kstrike, mode = lpg_mode_i, mx_live, pmode, arp_first = 0, psync, pfire;
     float target, lpg_target, gain = (float)master_q12 / 4096.0f * 8300000.0f;   /* MASTER, read once a block */
     float period_s;
     static int gate_was;                 /* the gate at the previous block (portamento's LEGATO) */
@@ -1231,6 +1443,8 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         easel_glide_set(&glide, (float)glide_note, 0);
     }
     clk_fire = 0;
+    pul_fire = 0;
+    mc_mt = 0;
     if (rnd_seed_req) {                  /* a preset loaded: its seed for the next draws (the values held stay: no step) */
         easel_random_t t;
         easel_random_init(&t, rnd_seed_val);
@@ -1244,6 +1458,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         ptn_block(n_prev);
         n_prev = n > APP_BLOCK ? APP_BLOCK : n;
     }
+    mclk_block(n > APP_BLOCK ? APP_BLOCK : n);   /* the master clock: this block's tick (after PLAY: ptn_start) */
     easel_clock_set_div(&clk, CLK_DIV[clamp(div_i, 0, CLK_DIV_N - 1)]);
     if (arp_i != EASEL_ARP_OFF) {        /* the arpeggiator: the held notes now; a new run's first note at once */
         uint8_t held[EASEL_NOTES_MAX];
@@ -1275,9 +1490,12 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             arp_acc = 0;                 /* a new run: its first note now, the next a step later */
             arp_steps++;
         }
-        if (sync_i == SYNC_MIDI) {
+        if (arp_sync == ES_CLOCK && sync_i == SYNC_MIDI) {
             if (clk_fire && !arp_first)  /* (the clock's division, at the block's start) */
                 easel_ev_add(&aev, 0u);
+        } else if (arp_sync == ES_CLOCK) {   /* the internal master: its tick on the DIVISION's grid, at its sample */
+            if (mc_at >= 0 && on_grid(mc_tph, CLK_DIV[clamp(div_i, 0, CLK_DIV_N - 1)]) && !(arp_first && mc_at == 0))
+                easel_ev_add(&aev, (uint32_t)mc_at);
         } else {
             uint32_t num = 60u * 44100u * CLK_DIV[clamp(div_i, 0, CLK_DIV_N - 1)];
             uint32_t den = (uint32_t)clamp(arp_bpm, ARP_BPM_MIN, ARP_BPM_MAX) * 24u, pos = 0, need;
@@ -1318,10 +1536,17 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     if (mx_live)                             /* the matrix's PERIOD, from its last tick (the block before) */
         period_s *= easel_exp2f(easel_mx_value(&mx, EASEL_MX_DST_PERIOD));
     pmode = pulse_mode_i;
-    if (sync_i == SYNC_MIDI && pmode != EASEL_PULSER_OFF) {   /* MIDI clock: it fires at the clock's divisions, its */
-        float cp = easel_clock_period(&clk);                   /* ramp spans one (the measured tempo; the knob's */
-        if (cp > 0.0f)                                         /* period until there is one) */
+    psync = pul_sync == ES_CLOCK && pmode != EASEL_PULSER_OFF;   /* on the master clock: TRIG at its divisions (CYCLE
+                                                                * the same), the ramp one division long, PERIOD and its
+                                                                * modulation not used */
+    if (psync && sync_i == SYNC_MIDI) {      /* MIDI clock: it fires at the clock's divisions, its ramp spans one (the
+                                              * measured tempo; the knob's period until there is one) */
+        float cp = pul_div > 0 ? clk.per * (float)pul_div24() : easel_clock_period(&clk);
+        if (cp > 0.0f)
             period_s = cp * (1.0f / 44100.0f);
+        pmode = EASEL_PULSER_TRIG;
+    } else if (psync) {                      /* the internal master: exact */
+        period_s = (float)pul_div24() * 60.0f / (float)(mc_bpm() * 24u);
         pmode = EASEL_PULSER_TRIG;
     }
     easel_pulser_set(&pulser, (easel_pulser_mode_t)pmode, period_s);
@@ -1331,10 +1556,26 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     }
     if (key && pulse_ext == EXT_KEYS)
         easel_pulser_trigger(&pulser);
-    if (clk_fire && pmode == EASEL_PULSER_TRIG && sync_i == SYNC_MIDI)
+    if (psync && sync_i == SYNC_MIDI && (pul_div > 0 ? pul_fire : clk_fire))
         easel_pulser_trigger(&pulser);       /* (at the block's start: up to one block of jitter) */
+    pfire = psync && sync_i != SYNC_MIDI && mc_at >= 0 && on_grid(mc_tph, pul_div24()) ? mc_at : -1;
     easel_ev_clear(&pev);
-    easel_pulser_run(&pulser, pulse_cv, n, &pev);
+    if (pfire == 0)                          /* the internal master's firing at its sample: the run cut there */
+        easel_pulser_trigger(&pulser);
+    if (pfire > 0) {
+        easel_events_t e2;
+        uint32_t k;
+        easel_pulser_run(&pulser, pulse_cv, (uint32_t)pfire, &pev);
+        easel_pulser_trigger(&pulser);
+        e2.n = 0u;
+        e2.dropped = 0u;
+        easel_pulser_run(&pulser, pulse_cv + pfire, n - (uint32_t)pfire, &e2);
+        for (k = 0; k < e2.n; k++)
+            easel_ev_add(&pev, (uint32_t)e2.pos[k] + (uint32_t)pfire);
+    } else
+        easel_pulser_run(&pulser, pulse_cv, n, &pev);
+    if (pev.n)
+        HX_EV(2, pev.pos[0]);
     /* the sequencer: its stages, then its advances (the button, the pulser's firings, note-ons: one per sample), then
      * its held value and its pulses for the block. It reads the pulser's events and writes its own list only */
     for (i = 0; i < EASEL_SEQ_STAGES; i++)
@@ -1381,6 +1622,7 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                                                                   * the envelope and the random values (as KEYS) */
             int v = easel_arp_step(&arp, (easel_arp_mode_t)arp_i);
             arp_steps++;
+            HX_EV(1, a);
             if (v >= 0) {
                 arp_note = (int16_t)v;
                 voice_note = v;
@@ -1599,17 +1841,28 @@ static const prm_t PRM_T[] = {
     {&arp_i, 0, EASEL_ARP_MODES - 1, 0, PU_IDX, 0}, {&sync_i, 0, SYNC_COUNT - 1, 0, PU_IDX, 0},
     {&div_i, 0, CLK_DIV_N - 1, 0, PU_IDX, 0},
     {&arp_bpm, ARP_BPM_MIN, ARP_BPM_MAX, 0, PU_IDX, 0},   /* 48 (v1.0): the arpeggiator's tempo */
+    {&mclk_bpm, MCLK_BPM_MIN, MCLK_BPM_MAX, 0, PU_IDX, 0},   /* 49 (task 07): the master clock's TEMPO */
+    {&arp_sync, 0, ES_COUNT - 1, 0, PU_IDX, 0},               /* 50: the arpeggiator's sync */
+    {&ptn_sync, 0, ES_COUNT - 1, 0, PU_IDX, 0},               /* 51: the pattern sequencer's */
+    {&pul_sync, 0, ES_COUNT - 1, 0, PU_IDX, 0},               /* 52: the pulser's */
+    {&pul_div, 0, PUL_DIV_N - 1, 0, PU_IDX, 0},               /* 53: the pulser's division (0: the ARP's) */
 };
 #define PRM_N ((int32_t)(sizeof PRM_T / sizeof PRM_T[0]))
 typedef char prm_fits[PRM_N <= (int32_t)EASEL_PR_PARAMS ? 1 : -1];   /* (a preset holds them all) */
+typedef char prm_count[PRM_N == 54 ? 1 : -1];   /* (task 07: 49 + the clock's five; a new one: its migration first) */
 enum { PRM_FOLD = 2, PRM_PERIOD = 21, PRM_RNDTIM = 26, PRM_REVERB = 37 };   /* the four macros' first targets */
-/* THE INSTRUMENT'S CLOCK SET-UP (v1.0): ARP / CLOCK's MODE, SYNC, DIVISION and TEMPO (45..48) belong to the instrument,
- * not to a sound: browsing presets (INIT, factory, user), REVERT, RECALL and MUTATE leave them as they are, and EDITED
- * does not see them. A preset's record still holds them (the format as it was: what SAVE writes, ignored when loaded);
- * the state at the last SAVE brings them back at power-on. SYNC and DIVISION are the pulser's MIDI clock and the pattern
- * sequencer's MIDI sync too, as they were (one clock source for the three): they stay where the player put them */
-enum { PRM_ARP = 45, PRM_SYNC = 46, PRM_DIV = 47, PRM_ARPBPM = 48 };
-static int prm_global(int32_t i) { return i >= PRM_ARP && i <= PRM_ARPBPM; }
+/* THE INSTRUMENT'S CLOCK SET-UP (v1.0; task 07): ARP's MODE, DIVISION and TEMPO (45, 47, 48), the master clock's SOURCE
+ * (46: SYNC before task 07, the same values, INT 0 / MIDI 1) and TEMPO (49), each engine's sync (50 ARP, 51 PATTERN, 52
+ * PULSER: FREE 0 / CLOCK 1) and the pulser's division on the clock (53: 0 the ARP's DIVISION, 1..6 1/4..1/32) belong to
+ * the instrument, not to a sound: browsing presets (INIT, factory, user), REVERT, RECALL and MUTATE leave them as they
+ * are (MUTATE keeps them: EX_MUT), no macro can take them (no name), and EDITED does not see them. A preset's record holds
+ * them (the format as it was: what SAVE writes, ignored when loaded); the state at the last SAVE brings them back at
+ * power-on. A state of 49 parameters (before task 07) with SYNC MIDI had its three engines on the MIDI clock and the
+ * pulser on the ARP's DIVISION: it comes back so (pr_clock_migrate) */
+enum { PRM_ARP = 45, PRM_SYNC = 46, PRM_DIV = 47, PRM_ARPBPM = 48, PRM_MBPM = 49, PRM_ASYNC = 50, PRM_PSYNC = 51,
+       PRM_USYNC = 52, PRM_UDIV = 53, PRM_GLAST = PRM_UDIV };
+#define PRM_N_V10 49                          /* the parameters before task 07 (v1.0 .. 3f52652) */
+static int prm_global(int32_t i) { return i >= PRM_ARP && i <= PRM_GLAST; }
 #define MACROS EASEL_PR_MACROS
 #define MSLOTS EASEL_PR_ASSIGN
 static const char *const MACRO_NAME[MACROS] = {"TIMBRE", "MOTION", "RANDOM", "SPACE"};
@@ -1842,11 +2095,23 @@ static uint32_t pr_crc(const easel_preset_t *p)   /* (the clock set-up left out:
 {
     int32_t i;
     easel_pr_encode(p, pr_rec);
-    for (i = PRM_ARP; i <= PRM_ARPBPM; i++) {
+    for (i = PRM_ARP; i <= PRM_GLAST; i++) {
         pr_rec[22 + 2 * i] = (uint8_t)prm_boot[i];
         pr_rec[23 + 2 * i] = (uint8_t)((uint16_t)prm_boot[i] >> 8);
     }
     return easel_pr_crc32(pr_rec, EASEL_PR_BODY);   /* (the body: over the record with its own CRC, any CRC is one constant) */
+}
+static uint32_t pr_crc_v10(const uint8_t *rec)   /* a stored record of 49 parameters, its clean CRC as v1.0 took it (the
+                                                  * clock set-up 45..48 as INIT's) */
+{
+    int32_t i;
+    for (i = 0; i < (int32_t)EASEL_PR_BODY; i++)
+        pr_rec[i] = rec[i];
+    for (i = PRM_ARP; i <= PRM_ARPBPM; i++) {
+        pr_rec[22 + 2 * i] = (uint8_t)prm_boot[i];
+        pr_rec[23 + 2 * i] = (uint8_t)((uint16_t)prm_boot[i] >> 8);
+    }
+    return easel_pr_crc32(pr_rec, EASEL_PR_BODY);
 }
 
 /* a preset into the edit buffer, each value into its range (a parameter past the stored count: INIT's; a macro's target
@@ -1994,9 +2259,31 @@ static int pr_state_save(void)
  * the edits are real, or were only the clock set-up's (now the instrument's): the clean form made again from the preset
  * as stored, as a load makes it (then the state again on top), and EDITED as it is now. A preset not there to read
  * (damaged, gone): EDITED kept. Nothing written: the next SAVE writes the state this firmware's way */
+/* THE CLOCK OF A STATE FROM BEFORE TASK 07 (fewer than 54 parameters; the five new ones came as INIT's: FREE, 120 BPM,
+ * the pulser on the ARP's DIVISION): its SYNC MIDI (46) had the arpeggiator, the pattern and the pulser on the MIDI
+ * clock, the pulser at the ARP's DIVISION; now the master's SOURCE MIDI and the three on it, so it plays as it did.
+ * SYNC INT: the three FREE, as they ran. Nothing written: the next SAVE writes it this firmware's way */
+static void prm_global_set(int32_t i, int32_t v)
+{
+    prm_base[i] = prm_eff[i] = (int16_t)prm_clamp(i, v);
+    *PRM_T[i].v = prm_eff[i];
+}
+static void pr_clock_migrate(void)
+{
+    if (prm_base[PRM_SYNC] != SYNC_MIDI)
+        return;
+    prm_global_set(PRM_ASYNC, ES_CLOCK);
+    prm_global_set(PRM_PSYNC, ES_CLOCK);
+    prm_global_set(PRM_USYNC, ES_CLOCK);
+    prm_global_set(PRM_UDIV, 0);
+}
+
+/* A STATE OF 49 PARAMETERS (v1.0 .. 3f52652, before task 07's five): its clean CRC was taken with the clock set-up
+ * 45..48 as INIT's but over 49 parameters, so it is checked that way (pr_crc_v10), then the same as above */
 static void pr_state_migrate(const uint8_t *rec, uint32_t legacy_clean)
 {
-    if (easel_pr_crc32(rec, EASEL_PR_BODY) == legacy_clean) {   /* saved unedited */
+    uint32_t c = rec[20] >= (uint8_t)PRM_N_V10 ? pr_crc_v10(rec) : easel_pr_crc32(rec, EASEL_PR_BODY);
+    if (c == legacy_clean) {                  /* saved unedited */
         pr_capture(&pr_b, pr_name);
         pr_clean = pr_crc(&pr_b);
         return;
@@ -2028,8 +2315,10 @@ static int pr_state_load(void)                /* at power-on: 1 the state back (
     pr_kind = pst_buf[5];
     pr_num = pst_buf[6];
     pr_clean = pst_buf[8] | (uint32_t)pst_buf[9] << 8 | (uint32_t)pst_buf[10] << 16 | (uint32_t)pst_buf[11] << 24;
-    if (pr_a.nparams < (uint8_t)PRM_N)        /* an earlier firmware's state: its clean CRC its way */
+    if (pr_a.nparams < (uint8_t)PRM_N) {      /* an earlier firmware's state: its clean CRC its way; its clock */
         pr_state_migrate(pst_buf + 12, pr_clean);
+        pr_clock_migrate();
+    }
     return 1;
 }
 
@@ -2243,10 +2532,10 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 /* The pages: K1..K4's names and values as shown and spoken, page by page */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
        PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_EXPER, PAGE_SETUP,
-       PAGE_PATTERN, PAGE_RPATCH, PAGES };   /* (the numbers kept: the tests and the speech name them) */
+       PAGE_PATTERN, PAGE_RPATCH, PAGE_MCLK, PAGES };   /* (the numbers kept: the tests and the speech name them) */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSER", "UNCERTAINTY", "SEQ", "STAGES", "REVERB", "MODOSC",
                                              "MODDST", "PATCH", "PERF", "CLOCK", "HOME", "PRESETS", "SAVE AS", "MACROS",
-                                             "EXPERIMENT", "SETUP", "PATTERN", "RANDOM PATCH"};
+                                             "EXPERIMENT", "SETUP", "PATTERN", "RANDOM PATCH", "CLOCK"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG 1"},
                                                {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
                                                {"MODE", "PERIOD", "EXT", "ENV TRIG"},
@@ -2266,7 +2555,8 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"SNAPSHOT", "AMOUNT", "MUTATE", "FREEZE"},
                                                {"VOLT ART", "PREVIEW", "AFTER", "SETTING"},
                                                {"MODE", "LENGTH", "DIVISION", "TEMPO"},
-                                               {"GENERATE", "INTENSITY", "MUTATE", "EVOLVE"}};
+                                               {"GENERATE", "INTENSITY", "MUTATE", "EVOLVE"},
+                                               {"SOURCE", "TEMPO", "PATTERN", "PULSER"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
 /* THE CONTROLS (v1.0, task 02): SELECT the pages, ALGORITHM the page's structure (a mode, a wave, an item), PRESET the
@@ -2276,14 +2566,17 @@ static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_M
  * control. A page not listed: K1..K4 as they were, ALGO as the module's (algo_turn) */
 #define KM_ALGO (-1)
 #define KM_SHOW (-2)
+#define KM_PPER (-3)                           /* (task 07) STAGES' K3: the PULSER page's PERIOD, the same knob */
+#define KM_PMODE (-4)                          /* STAGES' K4: the PULSER page's MODE (its ALGO there) */
 static const struct { uint8_t page; int8_t algo, k[4]; } KMAP[] = {
     {PAGE_MODOSC, 0, {1, 2, 3, KM_ALGO}},     /* ALGO MOD WAVE;  MODE, FREQ, FINE */
     {PAGE_MODDST, 3, {0, 1, 2, KM_ALGO}},     /* ALGO the main wave (as MAIN's);  PITCH, TIMBRE MOD, PW */
     {PAGE_PULSE, 0, {1, 2, 3, KM_ALGO}},      /* ALGO MODE;  PERIOD, EXT, ENV TRIG */
     {PAGE_ROUTE, 0, {1, 2, 3, KM_ALGO}},      /* ALGO TRIGGER (the random source's);  PITCH, TIMBRE, SRC 1 */
     {PAGE_SEQ, 0, {1, 2, 3, KM_ALGO}},        /* ALGO ADVANCE;  LENGTH, PITCH, TIMBRE */
-    {PAGE_STAGES, 0, {1, 2, KM_ALGO, KM_SHOW}},   /* ALGO STAGE;  VALUE, PULSE; NOW shown */
+    {PAGE_STAGES, 0, {1, 2, KM_PPER, KM_PMODE}},   /* ALGO STAGE;  VALUE, PULSE; the PULSER's PERIOD and MODE (task 07) */
     {PAGE_CLOCK, 0, {1, 2, 3, KM_ALGO}},      /* ALGO MODE (the arpeggiator's);  SYNC, DIVISION, TEMPO */
+    {PAGE_MCLK, 0, {1, 2, 3, KM_ALGO}},       /* ALGO SOURCE;  TEMPO, PATTERN's sync, PULSER's sync (task 07) */
     {PAGE_MACRO, 0, {1, 2, 3, KM_ALGO}},      /* ALGO MACRO;  SLOT, TARGET, DEPTH */
 };
 static int km_find(uint32_t pg)               /* its row in KMAP, -1: none */
@@ -2318,17 +2611,17 @@ static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", 
                                                  "SEQUENCER", "SPRING REVERB", "ARPEGGIATOR", "MODULATION PATCH", "HOME"};
 static const uint8_t MODULE_PAGES[MODULES][5] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV},
                                                  {PAGE_MIX, PAGE_PERF, PAGE_SETUP}, {PAGE_PULSE, PAGE_ROUTE},
-                                                 {PAGE_SEQ, PAGE_STAGES, PAGE_PATTERN}, {PAGE_RVB}, {PAGE_CLOCK},
+                                                 {PAGE_SEQ, PAGE_STAGES, PAGE_PATTERN}, {PAGE_RVB}, {PAGE_CLOCK, PAGE_MCLK},
                                                  {PAGE_PATCH, PAGE_RPATCH}, {PAGE_HOME, PAGE_MACRO, PAGE_EXPER, PAGE_STORE}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 3, 1, 1, 2, 4};
-static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 3, 1, 1, 2, 3};   /* the pages SELECT goes round (not SAVE AS) */
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 3, 1, 2, 2, 4};
+static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 3, 1, 2, 2, 3};   /* the pages SELECT goes round (not SAVE AS) */
 static const uint8_t MODULE_BUTTON[MODULES] = {B_SEL, B_ENV, B_GLO, B_LFO, B_SEQ, B_FX, B_ARP, B_EDIT, B_HOME};
 static uint8_t mod_last[MODULES] = {PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_SEQ, PAGE_RVB, PAGE_CLOCK, PAGE_PATCH,
                                     PAGE_HOME};   /* the page each module was last on */
 static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "UNCERTAINTY", "STEPS", "STAGES",
-                                            "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "KEYBOARD", "ARP / CLOCK",
+                                            "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "KEYBOARD", "ARPEGGIATOR",
                                             "PERFORMANCE", "PRESETS", "SAVE AS", "MACROS", "EXPERIMENT", "SETTINGS",
-                                            "PATTERN", "RANDOM PATCH"};
+                                            "PATTERN", "RANDOM PATCH", "CLOCK"};
 static uint32_t module_of(uint32_t pg)
 {
     uint32_t m, i;
@@ -2617,6 +2910,8 @@ static const struct { uint8_t kind; int16_t cap_lo, cap_hi; } EX_MUT[] = {
     {EASEL_MUT_CONT, 0, 70}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T}, {EASEL_MUT_CONT, EX_F, EX_T},
     {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
     {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
+    {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
+    {EASEL_MUT_KEEP, 0, 0},                   /* 49..53: the clock (task 07), the instrument's: never mutated */
 };
 typedef char ex_mut_rows[(int32_t)(sizeof EX_MUT / sizeof EX_MUT[0]) == PRM_N ? 1 : -1];   /* (a row a parameter) */
 #define EX_ARM_MS 2500u
@@ -3303,30 +3598,98 @@ static void home_turn(uint32_t kk, int32_t e) /* HOME's pages: K1..K4 turned e *
     app_say(page == PAGE_HOME ? MACRO_NAME[kk] : MOD_NAME[page][kk], t);
 }
 
+/* THE CLOCK'S VALUES (task 07): an engine's TEMPO as it plays, its own (FREE) or the master's (CLOCK: "CLK 120", or
+ * "MIDI 121" measured, "MIDI --" before a tempo); the PULSER's MODE and PERIOD, on its page and on STAGES (K4, K3: the same
+ * knobs, the same values). On the clock the pulser fires at its division whatever TRIG or CYCLE says ("CLK TRIG", "CLK
+ * CYCLE": the same), and PERIOD is its division there ("ARP 1/16": the ARP's DIVISION, or its own), PERIOD's modulation
+ * unused (the pulser's display says so) */
+static int32_t midi_bpm(void)
+{
+    return clk.per > 0.0f ? (int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f) : 0;
+}
+static void tempo_text(int32_t sync, int32_t own, char *b)
+{
+    char t[12];
+    b[0] = 0;
+    if (sync == ES_CLOCK && sync_i == SYNC_MIDI) {
+        text_cat(b, "MIDI ");
+        if (midi_bpm() > 0) {
+            int_text(midi_bpm(), t);
+            text_cat(b, t);
+        } else
+            text_cat(b, "--");
+    } else if (sync == ES_CLOCK) {
+        text_cat(b, "CLK ");
+        int_text((int32_t)mc_bpm(), t);
+        text_cat(b, t);
+    } else {
+        int_text(own, t);
+        text_cat(b, t);
+        text_cat(b, " BPM");
+    }
+}
+static int pul_on_clock(void) { return pul_sync == ES_CLOCK && pulse_mode_i != EASEL_PULSER_OFF; }
+static void pulse_knob_text(uint32_t kk, char *b)   /* kk 0 MODE, 1 PERIOD */
+{
+    b[0] = 0;
+    if (kk == 0u) {
+        if (pul_on_clock())
+            text_cat(b, "CLK ");
+        text_cat(b, PULSE_NAME[clamp(pulse_mode_i, 0, EASEL_PULSER_COUNT - 1)]);
+    } else if (pul_sync == ES_CLOCK) {        /* (OFF too: the division it takes when on) */
+        int32_t d = clamp(pul_div, 0, PUL_DIV_N - 1);
+        if (!d)
+            text_cat(b, "ARP ");
+        text_cat(b, CLK_DIV_NAME[d ? d - 1 : clamp(div_i, 0, CLK_DIV_N - 1)]);
+    } else
+        time_text(period_ms(), b);
+}
+static void pulse_knob_range(uint32_t kk, int32_t *v, int32_t *lo, int32_t *hi)
+{
+    *lo = 0;
+    if (kk == 0u) {
+        *v = pulse_mode_i;
+        *hi = EASEL_PULSER_COUNT - 1;
+    } else if (pul_sync == ES_CLOCK) {
+        *v = pul_div;
+        *hi = PUL_DIV_N - 1;
+    } else {
+        *v = pulse_per_i;
+        *hi = PERIOD_N - 1;
+    }
+}
+static void pulse_knob_turn(uint32_t kk, int32_t e)
+{
+    if (kk == 0u)
+        pulse_mode_i = clamp(pulse_mode_i + e, 0, EASEL_PULSER_COUNT - 1);
+    else if (pul_sync == ES_CLOCK)
+        pul_div = clamp(pul_div + e, 0, PUL_DIV_N - 1);
+    else
+        pulse_per_i = clamp(pulse_per_i + e, 0, PERIOD_N - 1);
+}
+
 static void knob_text(uint32_t k, char *b)   /* the page's knob k (EN_K1..EN_K4 as MOD_NAME numbers them) */
 {
     int32_t v, w;
     char *p = b;
-    if (page == PAGE_PATTERN) {              /* MODE, LENGTH, DIVISION, TEMPO (the MIDI clock's, measured, synced) */
-        char t[12];
+    if (page == PAGE_PATTERN) {              /* MODE, LENGTH, DIVISION, TEMPO (the clock's when on it) */
         b[0] = 0;
         switch (k - (uint32_t)EN_K1) {
         case 0:  text_cat(b, PAT_MODE_NAME[clamp(ptn_mode_i, 0, PAT_MODES - 1)]); break;
         case 1:  int_text(pat.steps, b); break;
         case 2:  text_cat(b, CLK_DIV_NAME[clamp(ptn_div_i, 0, CLK_DIV_N - 1)]); break;
-        default:
-            if (sync_i == SYNC_MIDI) {
-                text_cat(b, "MIDI ");
-                if (clk.per > 0.0f) {
-                    int_text((int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f), t);
-                    text_cat(b, t);
-                } else
-                    text_cat(b, "--");
-            } else {
-                int_text(ptn_bpm, b);
-                text_cat(b, " BPM");
-            }
-            break;
+        default: tempo_text(ptn_sync, ptn_bpm, b); break;
+        }
+        return;
+    }
+    if (page == PAGE_MCLK) {                 /* SOURCE, TEMPO, PATTERN, PULSER */
+        b[0] = 0;
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  text_cat(b, SYNC_NAME[clamp(sync_i, 0, SYNC_COUNT - 1)]); break;
+        case 1:  tempo_text(ES_CLOCK, 0, b); if (sync_i != SYNC_MIDI) { b[0] = 0; int_text((int32_t)mc_bpm(), b);
+                                                                             text_cat(b, " BPM"); } break;
+        case 2:  text_cat(b, ES_NAME[clamp(ptn_sync, 0, ES_COUNT - 1)]); break;
+        default: text_cat(b, ES_NAME[clamp(pul_sync, 0, ES_COUNT - 1)]); break;
         }
         return;
     }
@@ -3343,24 +3706,9 @@ static void knob_text(uint32_t k, char *b)   /* the page's knob k (EN_K1..EN_K4 
         } else {
             switch (kk) {
             case 0:  text_cat(b, ARP_NAME[arp_i]); break;
-            case 1:  text_cat(b, SYNC_NAME[sync_i]); break;
+            case 1:  text_cat(b, ES_NAME[clamp(arp_sync, 0, ES_COUNT - 1)]); break;
             case 2:  text_cat(b, CLK_DIV_NAME[clamp(div_i, 0, CLK_DIV_N - 1)]); break;
-            default:                         /* TEMPO: the arpeggiator's (INT); the MIDI clock's, measured (MIDI) */
-                if (sync_i == SYNC_MIDI) {
-                    text_cat(b, "MIDI ");
-                    if (clk.per > 0.0f) {
-                        char t[12];
-                        int_text((int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f), t);
-                        text_cat(b, t);
-                    } else
-                        text_cat(b, "--");
-                } else {
-                    char t[12];
-                    int_text(arp_bpm, t);
-                    text_cat(b, t);
-                    text_cat(b, " BPM");
-                }
-                break;
+            default: tempo_text(arp_sync, arp_bpm, b); break;   /* TEMPO: its own (FREE); the clock's (CLOCK) */
             }
         }
         return;
@@ -3415,8 +3763,8 @@ static void knob_text(uint32_t k, char *b)   /* the page's knob k (EN_K1..EN_K4 
     }
     if (page == PAGE_PULSE) {
         switch (k - (uint32_t)EN_K1) {
-        case 0:  b[0] = 0; text_cat(b, PULSE_NAME[pulse_mode_i]); break;
-        case 1:  time_text(period_ms(), b); break;
+        case 0:
+        case 1:  pulse_knob_text(k - (uint32_t)EN_K1, b); break;
         case 2:  b[0] = 0; text_cat(b, EXT_NAME[pulse_ext]); break;
         default: b[0] = 0; text_cat(b, TRIG_NAME[env_trig_src]); break;
         }
@@ -3510,8 +3858,12 @@ static int knob_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
         *hi = kk < 2 ? PCT_MAX : kk == 2 ? EASEL_LPG_COUNT - 1 : SRC_COUNT - 1;
         return 1;
     case PAGE_PULSE:
-        *v = kk == 0 ? pulse_mode_i : kk == 1 ? pulse_per_i : kk == 2 ? pulse_ext : env_trig_src;
-        *hi = kk == 0 ? EASEL_PULSER_COUNT - 1 : kk == 1 ? PERIOD_N - 1 : kk == 2 ? EXT_COUNT - 1 : TRIG_COUNT - 1;
+        if (kk < 2u) {
+            pulse_knob_range(kk, v, lo, hi);
+            return 1;
+        }
+        *v = kk == 2 ? pulse_ext : env_trig_src;
+        *hi = kk == 2 ? EXT_COUNT - 1 : TRIG_COUNT - 1;
         return 1;
     case PAGE_ROUTE:
         *v = kk == 0 ? rnd_trig_src : kk == 1 ? rnd_pitch_st : kk == 2 ? rnd_tim_pct : lpg1_src;
@@ -3560,15 +3912,20 @@ static int knob_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
         *hi = kk == 0 ? PORTA_MODES - 1 : kk == 1 ? GLIDE_N - 1 : 1;
         return 1;
     case PAGE_CLOCK:
-        *v = kk == 0 ? arp_i : kk == 1 ? sync_i : kk == 2 ? div_i : arp_bpm;
+        *v = kk == 0 ? arp_i : kk == 1 ? arp_sync : kk == 2 ? div_i : arp_bpm;
         *lo = kk == 3 ? ARP_BPM_MIN : 0;
-        *hi = kk == 0 ? EASEL_ARP_MODES - 1 : kk == 1 ? SYNC_COUNT - 1 : kk == 2 ? CLK_DIV_N - 1 : ARP_BPM_MAX;
-        return !(kk == 3 && sync_i == SYNC_MIDI);   /* (TEMPO under the MIDI clock: shown only) */
-    case PAGE_PATTERN:                       /* (TEMPO under the MIDI clock: shown only) */
+        *hi = kk == 0 ? EASEL_ARP_MODES - 1 : kk == 1 ? ES_COUNT - 1 : kk == 2 ? CLK_DIV_N - 1 : ARP_BPM_MAX;
+        return !(kk == 3 && arp_sync == ES_CLOCK);   /* (TEMPO on the clock: the clock's, shown only) */
+    case PAGE_MCLK:                          /* (TEMPO from MIDI: measured, shown only) */
+        *v = kk == 0 ? sync_i : kk == 1 ? (int32_t)mc_bpm() : kk == 2 ? ptn_sync : pul_sync;
+        *lo = kk == 1 ? MCLK_BPM_MIN : 0;
+        *hi = kk == 0 ? SYNC_COUNT - 1 : kk == 1 ? MCLK_BPM_MAX : ES_COUNT - 1;
+        return !(kk == 1 && sync_i == SYNC_MIDI);
+    case PAGE_PATTERN:                       /* (TEMPO on the clock: shown only) */
         *v = kk == 0 ? ptn_mode_i : kk == 1 ? pat.steps : kk == 2 ? ptn_div_i : ptn_bpm;
         *lo = kk == 1 ? 1 : kk == 3 ? PAT_BPM_MIN : 0;
         *hi = kk == 0 ? PAT_MODES - 1 : kk == 1 ? (int32_t)EASEL_PAT_STEPS : kk == 2 ? CLK_DIV_N - 1 : PAT_BPM_MAX;
-        return !(kk == 3 && sync_i == SYNC_MIDI);
+        return !(kk == 3 && ptn_sync == ES_CLOCK);
     default:
         *v = kk == 0 ? mod_ratio_i : kk == 1 ? pm_idx_q : kk == 2 ? fold_pct : am_pct;
         *hi = kk == 0 ? MOD_RATIO_N - 1 : kk == 1 ? PM_IDX_MAX : PCT_MAX;
@@ -3588,8 +3945,8 @@ static void knob_turn(uint32_t k, int32_t e) /* the page's knob k turned e deten
             app_say("PATTERN", "RECORDING");
             return;
         }
-        if (kk == 3u && sync_i == SYNC_MIDI) {
-            app_say("TEMPO", "MIDI CLOCK");
+        if (kk == 3u && ptn_sync == ES_CLOCK) {
+            app_say("TEMPO", sync_i == SYNC_MIDI ? "MIDI CLOCK" : "CLOCK PAGE");
             return;
         }
         switch (kk) {
@@ -3610,15 +3967,28 @@ static void knob_turn(uint32_t k, int32_t e) /* the page's knob k turned e deten
     } else if (page == PAGE_CLOCK) {
         switch (k - (uint32_t)EN_K1) {
         case 0:  arp_i = clamp(arp_i + e, 0, EASEL_ARP_MODES - 1); break;
-        case 1:  sync_i = clamp(sync_i + e, 0, SYNC_COUNT - 1); break;
+        case 1:  arp_sync = clamp(arp_sync + e, 0, ES_COUNT - 1); break;
         case 2:  div_i = clamp(div_i + e, 0, CLK_DIV_N - 1); break;
-        default:                             /* TEMPO (the MIDI clock's, when synced: shown only) */
-            if (sync_i == SYNC_MIDI) {
-                app_say("TEMPO", "MIDI CLOCK");
+        default:                             /* TEMPO (the clock's, when on it: shown only) */
+            if (arp_sync == ES_CLOCK) {
+                app_say("TEMPO", sync_i == SYNC_MIDI ? "MIDI CLOCK" : "CLOCK PAGE");
                 return;
             }
             arp_bpm = clamp(arp_bpm + e, ARP_BPM_MIN, ARP_BPM_MAX);
             break;
+        }
+    } else if (page == PAGE_MCLK) {
+        switch (k - (uint32_t)EN_K1) {
+        case 0:  sync_i = clamp(sync_i + e, 0, SYNC_COUNT - 1); break;
+        case 1:                              /* TEMPO (MIDI's: measured, shown only) */
+            if (sync_i == SYNC_MIDI) {
+                app_say("TEMPO", "MIDI CLOCK");
+                return;
+            }
+            mclk_bpm = clamp(mclk_bpm + e, MCLK_BPM_MIN, MCLK_BPM_MAX);
+            break;
+        case 2:  ptn_sync = clamp(ptn_sync + e, 0, ES_COUNT - 1); break;
+        default: pul_sync = clamp(pul_sync + e, 0, ES_COUNT - 1); break;
         }
     } else if (page == PAGE_PATCH) {
         int32_t s = pat_sel;
@@ -3654,8 +4024,8 @@ static void knob_turn(uint32_t k, int32_t e) /* the page's knob k turned e deten
         }
     } else if (page == PAGE_PULSE) {
         switch (k - (uint32_t)EN_K1) {
-        case 0:  pulse_mode_i = clamp(pulse_mode_i + e, 0, EASEL_PULSER_COUNT - 1); break;
-        case 1:  pulse_per_i = clamp(pulse_per_i + e, 0, PERIOD_N - 1); break;
+        case 0:
+        case 1:  pulse_knob_turn(k - (uint32_t)EN_K1, e); break;
         case 2:  pulse_ext = clamp(pulse_ext + e, 0, EXT_COUNT - 1); break;
         default: env_trig_src = clamp(env_trig_src + e, 0, TRIG_COUNT - 1); break;
         }
@@ -3726,16 +4096,24 @@ static uint32_t k_of(int f)                   /* a function's encoder number, as
 {
     return (uint32_t)EN_K1 + (uint32_t)(f >= 0 ? f : f == KM_ALGO ? algo_knob() : 3);
 }
+static int km_pulse(int f) { return f == KM_PPER ? 1 : f == KM_PMODE ? 0 : -1; }   /* the PULSER's knob there, -1 */
 static const char *mod_name(uint32_t k)       /* the name over k (a window: ALGO, or what it shows) */
 {
     int f = k_fn(k);
-    return f == KM_ALGO ? "ALGO" : knob_name(k_of(f));
+    return f == KM_ALGO ? "ALGO" : f == KM_PPER ? "PERIOD" : f == KM_PMODE ? "PULSER" : knob_name(k_of(f));
 }
-static void mod_text(uint32_t k, char *b) { knob_text(k_of(k_fn(k)), b); }
+static void mod_text(uint32_t k, char *b)
+{
+    int f = k_fn(k);
+    if (km_pulse(f) >= 0)
+        pulse_knob_text((uint32_t)km_pulse(f), b);
+    else
+        knob_text(k_of(f), b);
+}
 static const char *mod_caption(uint32_t k)    /* a window's: what its value is (0: k is a knob) */
 {
     int f = k_fn(k);
-    return f >= 0 ? 0 : f == KM_ALGO ? knob_name(k_of(f)) : "STAGE";
+    return f >= 0 || km_pulse(f) >= 0 ? 0 : f == KM_ALGO ? knob_name(k_of(f)) : "STAGE";
 }
 static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)   /* 1 a slider, 0 shown only, 2 a window */
 {
@@ -3744,6 +4122,10 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)   /* 1 a 
         *v = *lo = *hi = 0;
         return 2;
     }
+    if (km_pulse(f) >= 0) {
+        pulse_knob_range((uint32_t)km_pulse(f), v, lo, hi);
+        return 1;
+    }
     return knob_range(k_of(f), v, lo, hi);
 }
 static void mod_turn(uint32_t k, int32_t e)   /* K1..K4 turned e detents */
@@ -3751,7 +4133,12 @@ static void mod_turn(uint32_t k, int32_t e)   /* K1..K4 turned e detents */
     int f = k_fn(k);
     if (f == KM_ALGO)                         /* no knob there: it says which control it is */
         app_say(mod_caption(k), "TURN ALGO");
-    else
+    else if (km_pulse(f) >= 0) {              /* the PULSER's own knob, from another page */
+        char t[16];
+        pulse_knob_turn((uint32_t)km_pulse(f), e);
+        pulse_knob_text((uint32_t)km_pulse(f), t);
+        app_say(mod_name(k), t);
+    } else
         knob_turn(k_of(f), e);                /* (KM_SHOW: says the value, as ever) */
 }
 
@@ -4204,7 +4591,7 @@ static void ptn_play_short(void)              /* PLAY up, short: play / stop */
         app_say("PATTERN", "EMPTY: REC");
     else {
         ptn_post(PQ_PLAY);
-        app_say("PATTERN", sync_i == SYNC_MIDI && !clk.running ? "WAIT MIDI CLOCK" : "PLAY");
+        app_say("PATTERN", ptn_midi() && !clk.running ? "WAIT MIDI CLOCK" : "PLAY");
     }
 }
 /* input, each pass, after the presses and the count of the hands' events (ui.acts): holds and releases; the clear's
@@ -4459,6 +4846,19 @@ static void input(void)
                 app_say("BUTTON", "REC");
         }
     }
+#ifdef PLAT_HOST
+    if (host_clk_legacy >= 0) {              /* the tests' clk_legacy: as a knob's turn would be, here */
+        int on = host_clk_legacy;
+        host_clk_legacy = -1;
+        sync_i = on ? SYNC_MIDI : SYNC_INT;
+        arp_sync = ptn_sync = pul_sync = on ? ES_CLOCK : ES_FREE;
+        if (on)
+            pul_div = 0;
+        act = 1;
+        ui.acts++;
+        ui.redraw = 1;
+    }
+#endif
     for (k = 0; k < NE; k++) {               /* an encoder turned: its count; PRESET also changes the wave */
         char t[12];
         if ((e = plat_enc((int)k)) == 0)
@@ -4766,7 +5166,8 @@ static void pnl_labels_draw(void)             /* a new page: K1..K4's names, cen
     const char *s[4];
     int32_t w[4], i, pass;
     for (i = 0; i < 4; i++) {
-        s[i] = k_fn((uint32_t)EN_K1 + (uint32_t)i) < 0 ? "" : mod_name((uint32_t)EN_K1 + (uint32_t)i);
+        int fn = k_fn((uint32_t)EN_K1 + (uint32_t)i);
+        s[i] = fn < 0 && km_pulse(fn) < 0 ? "" : mod_name((uint32_t)EN_K1 + (uint32_t)i);
         f[i] = &ES_B12;                       /* (a window: no knob to name; it names itself) */
         w[i] = text_w(f[i], s[i]);
     }
@@ -5342,6 +5743,7 @@ static void pulse_box(uint32_t now, int all)
     h = sig_mix(h, v.p_age < LAMP_BLOCKS);
     h = sig_mix(h, (int32_t)v.pmode * 2 + v.pactive);
     h = sig_mix(h, (int32_t)v.pcount);
+    h = sig_mix(h, pul_on_clock() ? (int32_t)pul_div24() * 8 + pul_div + 1 : 0);
     if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
         return;
     scr.box = h;
@@ -5369,6 +5771,16 @@ static void pulse_box(uint32_t now, int all)
             qb = pb;
             pt = pb = y;
         }
+    }
+    if (pul_on_clock()) {                     /* on the master clock (task 07): what that changes, said under the ramp, on
+                                               * a band of its own (its division is PERIOD's value) */
+        static const char *const NOTE[4] = {"TRIG = CYCLE, PERIOD MOD OFF", "TRIG=CYCLE, PERIOD MOD OFF",
+                                            "TRIG=CYCLE PERIOD MOD OFF", "TRIG=CYCLE, NO PERIOD MOD"};
+        int32_t k = 0, y = SC_H - 2 - cap_h(&ES_R10) < PH_Y0 + 1 ? SC_H - 2 - cap_h(&ES_R10) : PH_Y0 + 1;
+        while (k < 3 && text_w(&ES_R10, NOTE[k]) > (int32_t)PH_N - 2)
+            k++;
+        cv_rect(1, PH_Y0 + 1, PH_X + (int32_t)PH_N + 1, SC_H - 2 - PH_Y0, C_ALU);   /* (under the ramp's 0) */
+        text_at(PH_X + 1, y, &ES_R10, NOTE[k], C_BLK, 0);
     }
     cv_rect(PH_X + PH_N + 3, 4, 1, SC_H - 8, O_GRID);   /* what it is doing */
     i = PH_X + PH_N + 9;
@@ -7528,11 +7940,11 @@ static void ck_box(uint32_t now, int all)
     static const char *const T[3] = {"ARP", "CLOCK", "PULSE"};
     uint32_t h = 2166136261u;
     vis_t v;
-    int32_t an = arp_note, midi = sync_i == SYNC_MIDI, run, bpm, lamp;
-    /* the clock: MIDI's (running or not, its measured tempo), or in INT the arpeggiator's own (running while it
-     * steps, ARP / CLOCK's TEMPO) */
-    run = midi ? clk.running : an >= 0;
-    bpm = !midi ? arp_bpm : clk.per > 0.0f ? (int32_t)(44100.0f * 60.0f / (clk.per * (float)EASEL_CLOCK_PPQN) + 0.5f) : 0;
+    int32_t an = arp_note, midi = arp_sync == ES_CLOCK && sync_i == SYNC_MIDI, run, bpm, lamp;
+    /* the clock the arpeggiator plays on: MIDI's (running or not, its measured tempo), the internal master's (always
+     * running, CLOCK's TEMPO), or its own (FREE: running while it steps, its TEMPO) */
+    run = midi ? clk.running && !clk_lost : arp_sync == ES_CLOCK ? 1 : an >= 0;
+    bpm = midi ? midi_bpm() : arp_sync == ES_CLOCK ? (int32_t)mc_bpm() : arp_bpm;
     char t[16];
     vis_take(&v);
     lamp = (v.valid & VIS_HOME) && v.p_age < LAMP_BLOCKS;
@@ -7542,6 +7954,8 @@ static void ck_box(uint32_t now, int all)
     h = sig_mix(h, sync_i * 64 + div_i * 2 + lamp);
     h = sig_mix(h, arp_bpm);
     h = sig_mix(h, pulse_mode_i);
+    h = sig_mix(h, arp_sync * 4 + pul_sync * 2 + clk_lost);
+    h = sig_mix(h, pul_div * 1000 + pulse_per_i);
     if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
         return;
     scr.box = h;
@@ -7565,11 +7979,89 @@ static void ck_box(uint32_t now, int all)
         text_set(t, "--");
     text_cat(t, " BPM");
     text_at(109, 33, &ES_R10, t, C_BLUE, 1);
-    text_at(109, 47, &ES_R10, SYNC_NAME[clamp(sync_i, 0, SYNC_COUNT - 1)], O_TICK, 1);
+    text_at(109, 47, &ES_R10, arp_sync != ES_CLOCK ? "FREE" : midi && clk_lost ? "MIDI LOST" :
+                              SYNC_NAME[clamp(sync_i, 0, SYNC_COUNT - 1)], midi && clk_lost ? C_RED : O_TICK, 1);
     cv_disk(161, 22, 64, C_BLK);              /* the pulser */
     cv_disk(161, 22, 36, lamp ? C_RED : C_ALU);
     text_at(171, 18, &ES_B10, PULSE_NAME[clamp(pulse_mode_i, 0, EASEL_PULSER_COUNT - 1)], C_BLK, 0);
-    text_at(182, 33, &ES_R10, CLK_DIV_NAME[clamp(div_i, 0, CLK_DIV_N - 1)], C_BLUE, 1);
+    pulse_knob_text(1u, t);                   /* its period, or its division on the clock */
+    text_at(182, 33, &ES_R10, t, C_BLUE, 1);
+    text_at(182, 47, &ES_R10, pul_sync == ES_CLOCK ? "CLOCK" : "FREE", O_TICK, 1);
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
+/* CLOCK (ARP, its second page; task 07): the master clock as the player needs to read it at a glance. Left: the beat (a
+ * lamp lit at each quarter while it runs), the tempo (INT: CLOCK's TEMPO; MIDI: measured, "--" before one), the source
+ * and its state (INT RUN; MIDI RUN, STOP, LOST in red, NO CLOCK before a tick). Right: the three engines, each FREE (its
+ * own tempo or period, grey) or CLOCK (its division on the clock, black) */
+static uint32_t mc_beats_seen, mc_beat_at;
+static void mc_box(uint32_t now, int all)
+{
+    static const char *const NM[3] = {"ARP", "PATTERN", "PULSER"};
+    uint32_t h = 2166136261u;
+    int32_t midi = sync_i == SYNC_MIDI, run, bpm, lamp, i;
+    const char *state;
+    char t[24], v[16];
+    if (mc_beats != mc_beats_seen) {
+        mc_beats_seen = mc_beats;
+        mc_beat_at = now;
+    }
+    run = midi ? clk.running && !clk_lost : 1;
+    bpm = midi ? midi_bpm() : (int32_t)mc_bpm();
+    lamp = run && now - mc_beat_at < 120u;
+    state = !midi ? "INT  RUN" : !clk.seen ? "MIDI  NO CLOCK" : clk_lost ? "MIDI  LOST" : clk.running ? "MIDI  RUN"
+          : "MIDI  STOP";
+    h = sig_mix(h, bpm * 4 + lamp * 2 + run);
+    h = sig_mix(h, midi * 16 + clk.seen * 8 + clk_lost * 4 + clk.running);
+    h = sig_mix(h, arp_sync * 4 + ptn_sync * 2 + pul_sync);
+    h = sig_mix(h, div_i * 64 + ptn_div_i * 8 + pul_div);
+    h = sig_mix(h, arp_bpm * 256 + ptn_bpm);
+    h = sig_mix(h, pulse_per_i * 4 + pulse_mode_i);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    cv_disk(14, 12, 64, C_BLK);               /* the beat */
+    cv_disk(14, 12, 36, lamp ? C_RED : C_ALU);
+    if (bpm > 0)
+        int_text(bpm, t);
+    else
+        text_set(t, "--");
+    text_at(54, 4, &ES_B21, t, run ? C_BLK : O_TICK, 1);
+    text_at(54, 30, &ES_R10, "BPM", C_BLUE, 1);
+    text_at(48, 44, &ES_B10, state, midi && clk_lost ? C_RED : C_BLK, 1);
+    cv_rect(97, 4, 1, SC_H - 8, O_GRID);
+    for (i = 0; i < 3; i++) {
+        int32_t s = i == 0 ? arp_sync : i == 1 ? ptn_sync : pul_sync, y = 6 + 18 * i;
+        text_at(103, y, &ES_B10, NM[i], C_BLUE, 0);
+        if (s == ES_CLOCK) {
+            if (i == 2)
+                pulse_knob_text(1u, v);
+            else
+                text_set(v, CLK_DIV_NAME[clamp(i == 0 ? div_i : ptn_div_i, 0, CLK_DIV_N - 1)]);
+            text_set(t, "CLOCK ");
+            text_cat(t, v);
+        } else {
+            if (i == 2) {
+                v[0] = 0;
+                time_text(period_ms(), v);
+            } else
+                tempo_text(ES_FREE, i == 0 ? arp_bpm : ptn_bpm, v);
+            text_set(t, "FREE ");
+            text_cat(t, v);
+            if (i < 2 && text_w(&ES_R10, t) > SC_W - 4 - 103 - text_w(&ES_B10, NM[i]) - 6) {
+                text_set(t, "FREE ");         /* (too long beside its name: the tempo without its unit) */
+                int_text(i == 0 ? arp_bpm : ptn_bpm, v);
+                text_cat(t, v);
+            }
+        }
+        if (text_w(&ES_R10, t) > SC_W - 4 - 103 - text_w(&ES_B10, NM[i]) - 6)
+            text_set(t, v);                   /* (still too long: the value alone) */
+        text_at(SC_W - 4, y + 1, &ES_R10, t, s == ES_CLOCK ? C_BLK : O_TICK, 2);
+    }
     box_frame();
     ui_blit(SC_X, SC_Y);
     scr.n_box++;
@@ -7623,7 +8115,7 @@ static void pb_status(const easel_pattern_t *p)
 {
     char t[24], n[12];
     uint8_t st = ptn_state;
-    int wait = st == PS_PLAY && sync_i == SYNC_MIDI && (!clk.running || ptn_mlost);
+    int wait = st == PS_PLAY && ptn_midi() && (!clk.running || ptn_mlost);
     uint16_t lamp = st == PS_PLAY ? C_GREEN : ptn_taking() ? C_RED : C_ALU;
     cv_begin(SC_W, PB_TOP, C_ALU);
     cv_rect(0, 0, SC_W, 1, C_BLUE);
@@ -7715,7 +8207,7 @@ static void ptn_box(uint32_t now, int all)
     uint32_t a = 2166136261u, b = 2166136261u;
     uint8_t st = ptn_state, ink;
     a = sig_mix(a, st * 64 + ptn_stepping * 8 + ptn_clr * 2 +
-                   (st == PS_PLAY && sync_i == SYNC_MIDI && (!clk.running || ptn_mlost)));
+                   (st == PS_PLAY && ptn_midi() && (!clk.running || ptn_mlost)));
     a = sig_mix(a, (int32_t)ptn_cur * 128 + p->n);
     if (all || a != pb_sig_a) {               /* the transport */
         pb_sig_a = a;
@@ -7736,7 +8228,7 @@ static void ptn_box(uint32_t now, int all)
     }
     if (ptn_stepping)                         /* the step lit: the cursor, the take's time, the player's */
         head = (int32_t)ptn_cur;
-    else if (st == PS_REC || (st == PS_PLAY && !ptn_cued && !(sync_i == SYNC_MIDI && (!clk.running || ptn_mlost))))
+    else if (st == PS_REC || (st == PS_PLAY && !ptn_cued && !(ptn_midi() && (!clk.running || ptn_mlost))))
         head = (int32_t)(ptn_pos / EASEL_PAT_POS_STEP);
     ink = st == PS_PLAY ? 1u : 2u;
     if (all || head != pb_head || view != pb_view_c || ink != pb_ink_c) {
@@ -7886,7 +8378,8 @@ static void screen(uint32_t now)
         else
             pnl_static(m == M_OSC ? "COMPLEX OSCILLATOR" : m == M_ENV ? "ENVELOPE GENERATOR" : page == PAGE_MIX ?
                        "DUAL LOW PASS GATE" : page == PAGE_PERF ? "KEYBOARD" : page == PAGE_SETUP ? "SETTINGS" :
-                       m == M_PERF ? "ARPEGGIATOR / CLOCK" : page == PAGE_PATTERN ? "PATTERN SEQUENCER" :
+                       page == PAGE_MCLK ? "MASTER CLOCK" : m == M_PERF ? "ARPEGGIATOR" :
+                       page == PAGE_PATTERN ? "PATTERN SEQUENCER" :
                        m == M_SEQ ? "FIVE STAGE SEQUENCER" : m == M_RVB ?
                        "SPRING REVERB" : page == PAGE_PULSE ? "PULSER" : "SOURCE OF UNCERTAINTY",
                        m != M_PULSE ? C_BLUE : page == PAGE_PULSE ? C_RED : C_GREEN);
@@ -7925,6 +8418,8 @@ static void screen(uint32_t now)
         kb_box(now, all);
     else if (page == PAGE_SETUP)
         st_box(now, all);
+    else if (page == PAGE_MCLK)
+        mc_box(now, all);
     else if (m == M_PERF)
         ck_box(now, all);
     else if (page == PAGE_PATTERN)
@@ -8135,6 +8630,29 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
             host_ba_seed = (uint32_t)strtoul(b, 0, 0);
         else
             return 0;
+        return 1;
+    }
+    if (!strcmp(cmd, "clk_legacy")) {           /* clk_legacy 1 | 0: SYNC MIDI / INT as before task 07 (the source MIDI
+                                                 * and the three engines on the clock, the pulser on the ARP's DIVISION /
+                                                 * the source INT and the three FREE), done where a knob's turn is (the
+                                                 * main loop's next input pass): the scripts written for the one SYNC */
+        host_clk_legacy = (int8_t)(atoi(a) ? 1 : 0);
+        return 1;
+    }
+    if (!strcmp(cmd, "clk_mark")) {             /* clk_mark: the timing record's counts and distances from here */
+        hx_mark_clk();
+        return 1;
+    }
+    if (!strcmp(cmd, "clk_log")) {              /* clk_log dump: each engine's events since the last dump (tick, arp,
+                                                 * pul, ptn: the sample of each, since boot), printed; then forgotten */
+        uint32_t i, n0 = hx_log_n < HX_LOG_N ? hx_log_n : HX_LOG_N;
+        static const char *const K[4] = {"tick", "arp", "pul", "ptn"};
+        if (strcmp(a, "dump"))
+            return 0;
+        for (i = 0; i < n0; i++)
+            printf("clk_log %s %u\n", K[hx_log[i] >> 30], (unsigned)(hx_log[i] & 0x3FFFFFFFu));
+        printf("clk_log end %u%s\n", (unsigned)n0, hx_log_n > HX_LOG_N ? " (full: later ones dropped)" : "");
+        hx_log_n = 0;
         return 1;
     }
     if (!strcmp(cmd, "act_skew")) {             /* act_skew MS: the hands' acts stamped MS ms past the clock, as the
@@ -8440,8 +8958,37 @@ int app_expect(const char *what, int *got)
         *got = (int)arp_steps;
     else if (!strcmp(what, "arp_steps_since"))   /* since "mark" */
         *got = (int)(arp_steps - hx_mark[6]);
-    else if (!strcmp(what, "sync"))          /* 0 internal, 1 MIDI */
+    else if (!strcmp(what, "sync"))          /* the master's SOURCE: 0 internal, 1 MIDI (SYNC before task 07) */
         *got = sync_i;
+    else if (!strcmp(what, "arp_sync"))      /* task 07: each engine's sync, 0 FREE, 1 CLOCK */
+        *got = arp_sync;
+    else if (!strcmp(what, "ptn_sync"))
+        *got = ptn_sync;
+    else if (!strcmp(what, "pul_sync"))
+        *got = pul_sync;
+    else if (!strcmp(what, "pul_div"))       /* the pulser's division on the clock: 0 the ARP's, 1.. its own */
+        *got = pul_div;
+    else if (!strcmp(what, "pul_div24"))     /* and in ticks */
+        *got = (int)pul_div24();
+    else if (!strcmp(what, "mclk_bpm"))      /* CLOCK's TEMPO */
+        *got = mclk_bpm;
+    else if (!strcmp(what, "mclk_ticks"))    /* the master's ticks since boot */
+        *got = (int)mc_ticks;
+    else if (!strcmp(what, "mclk_beats"))    /* quarters begun since boot */
+        *got = (int)mc_beats;
+    else if (!strcmp(what, "mclk_ph"))       /* the next tick's place in its quarter */
+        *got = mc_ph;
+    else if (!strcmp(what, "clk_lost"))      /* MIDI: running, no tick for three ticks' time */
+        *got = clk_lost;
+    else if (!strncmp(what, "n_", 2) || !strncmp(what, "omin_", 5) || !strncmp(what, "omax_", 5)) {
+        /* the timing record since clk_mark: n_tick, n_arp, n_pul, n_ptn (counts); omin_ / omax_ arp, pul, ptn (each one's
+         * least and most distance from the master's last tick, samples) */
+        const char *w = what + (what[0] == 'n' ? 2 : 5);
+        uint32_t k = !strcmp(w, "tick") ? 0u : !strcmp(w, "arp") ? 1u : !strcmp(w, "pul") ? 2u : !strcmp(w, "ptn") ? 3u : 9u;
+        if (k > 3u)
+            return 0;
+        *got = what[0] == 'n' ? (int)(hx_cnt[k] - hx_cnt0[k]) : what[1] == 'm' && what[2] == 'i' ? hx_omin[k] : hx_omax[k];
+    }
     else if (!strcmp(what, "clk_div"))       /* MIDI clock ticks per firing */
         *got = CLK_DIV[clamp(div_i, 0, CLK_DIV_N - 1)];
     else if (!strcmp(what, "clk_run"))       /* Start / Continue: 1, Stop: 0 */
@@ -8762,6 +9309,12 @@ int app_expect(const char *what, int *got)
         *got = pp_kind;
     else if (!strcmp(what, "pr_sel_num"))
         *got = pp_num + 1;
+    else if (!strncmp(what, "prm_macro", 9)) /* prm_macroN: parameter N can be a macro's target (in MACROS' list) */
+        *got = PRM_T[clamp(atoi(what + 9), 0, PRM_N - 1)].name != 0;
+    else if (!strncmp(what, "prm_mutate", 10))   /* prm_mutateN: MUTATE may change parameter N */
+        *got = EX_MUT[clamp(atoi(what + 10), 0, PRM_N - 1)].kind != EASEL_MUT_KEEP;
+    else if (!strcmp(what, "prm_n"))         /* the parameters a preset holds now */
+        *got = PRM_N;
     else if (!strcmp(what, "pm_mac"))        /* MACROS: the macro edited (ALGO), its slot (K1), 1.. */
         *got = pm_mac + 1;
     else if (!strcmp(what, "pm_slot"))
