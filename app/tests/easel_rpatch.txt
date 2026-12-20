@@ -1,0 +1,513 @@
+# EASEL RANDOM PATCH (v1.0, task 04): EXPERIMENT's second page (HOME, SELECT: PERFORMANCE, MACROS, EXPERIMENT, RANDOM
+# PATCH = page 20). ALGO the profile (0 ORGANIC, 1 RHYTHMIC, 2 CHAOTIC, 3 DRONE, 4 NOISE); K1 up GENERATE, down RESTORE
+# (a second turn); K2 INTENSITY; K3 up MUTATE, down CLEAR (a second turn); K4 EVOLVE (up: on and faster, down: off at
+# once). rp_seed N: its generator fixed. rp_cords: the table's cords; rp_tcords: where they are going; rp_moving:
+# cords still gliding; rp_valid: the table valid (ranges, no pair twice); rp_valid_prof: within the profile's caps too;
+# rp_crc: the table's CRC (16 bits); rp_back / rp_back_crc: RESTORE's patch; rp_arm: a question waiting (1 RESTORE,
+# 2 CLEAR); rp_pins: cords held (the player's, while EVOLVE ran); rp_ops / rp_events / rp_changes / rp_steps.
+# Screenshots rp_*.
+listen
+rp_seed 1234
+wait 600
+expect rp_cords 0
+expect rp_evolving 0
+tap HOME
+spin SELECT -1
+wait 30
+expect page 20
+said RANDOM PATCH
+shot rp_page.png
+
+# 1. intensity 0: nothing (GENERATE, MUTATE, EVOLVE's events: no cord changed)
+spin K2 -50
+wait 30
+expect rp_int 0
+spin K1 1
+wait 100
+said INTENSITY 0
+spin K3 1
+wait 100
+expect rp_cords 0
+expect rp_ops 0
+spin K4 1
+wait 3000
+expect rp_evolving 1
+expect rp_events >0
+expect rp_changes 0
+expect rp_cords 0
+spin K4 -1
+wait 30
+expect rp_evolving 0
+expect pr_mod 0
+
+# 2. GENERATE, each profile (intensity 100): its cords, valid, within its caps; the glide there (moving, then not)
+spin K2 100
+wait 30
+expect rp_int 100
+spin K1 1
+wait 10
+expect rp_prof 0
+expect rp_tcords 5
+expect rp_moving >0
+expect rp_back 1
+expect rp_back_crc 25398
+said GENERATED
+wait 4000
+expect rp_moving 0
+expect rp_cords 5
+expect rp_valid 1
+expect rp_valid_prof 1
+expect pr_mod 1
+shot rp_organic.png
+spin ALGO 1
+wait 30
+said RHYTHMIC
+spin K1 1
+wait 1500
+expect rp_prof 1
+expect rp_cords 6
+expect rp_valid_prof 1
+expect rp_moving 0
+shot rp_rhythmic.png
+spin ALGO 1
+spin K1 1
+wait 1500
+expect rp_prof 2
+expect rp_cords 9
+expect rp_valid_prof 1
+shot rp_chaotic.png
+spin ALGO 1
+spin K1 1
+wait 12000
+expect rp_prof 3
+expect rp_cords 5
+expect rp_valid_prof 1
+expect rp_moving 0
+shot rp_drone.png
+spin ALGO 1
+spin K1 1
+wait 1000
+expect rp_prof 4
+expect rp_cords 10
+expect rp_valid_prof 1
+shot rp_noise.png
+spin ALGO 1
+wait 30
+expect rp_prof 0
+said ORGANIC
+
+# 3. RESTORE: the patch before the session (empty: INIT's), a second turn; the first only asks, nothing else touched
+#    between; another control between: asked again
+expect rp_back_crc 25398
+spin K1 -1
+wait 30
+expect rp_arm 1
+expect rp_cords 10
+said RESTORE PATCH?
+shot rp_restore_ask.png
+spin K2 -1
+wait 30
+expect rp_arm 0
+spin K2 1
+spin K1 -1
+wait 30
+expect rp_arm 1
+spin K1 -1
+wait 2000
+expect rp_arm 0
+expect rp_cords 0
+expect rp_crc 25398
+said RESTORED
+#    (the time out: a turn after 2.5 s asks again)
+spin K1 -1
+wait 2600
+expect rp_arm 0
+spin K1 -1
+wait 30
+expect rp_arm 1
+spin K3 1
+wait 30
+expect rp_arm 0
+
+# 4. MUTATE keeps part: a patch, mutated at 30 %: changed, most routes kept, valid; again; at 100 %
+spin K1 1
+wait 1000
+expect rp_cords 5
+spin K2 -70
+wait 30
+expect rp_int 30
+mark
+spin K3 1
+wait 1000
+said MUTATED
+expect rp_valid_prof 1
+expect rp_cords >3
+spin K3 1
+spin K2 70
+spin K3 1
+wait 1500
+expect rp_valid 1
+expect rp_moving 0
+
+# 5. CLEAR: a second turn; all out (a session: RESTORE brings back the patch before its first operation: none)
+spin K3 -1
+wait 30
+expect rp_arm 2
+said CLEAR PATCH?
+expect rp_cords >0
+spin ALGO 1
+wait 30
+expect rp_arm 0
+spin ALGO -1
+spin K3 -1
+wait 30
+spin K3 -1
+wait 600
+expect rp_cords 0
+said CLEARED
+#    one session since 3 (RANDOM PATCH's own changes do not end it): RESTORE's patch still INIT's, empty
+expect rp_back_crc 25398
+
+# 6. EVOLVE: on (rate 3), events, the patch moving, valid all along; faster; off at once: the patch as it is then
+spin K1 1
+wait 1000
+spin K4 1
+wait 30
+expect rp_evolving 1
+expect rp_rate 3
+said EVOLVE
+mark
+wait 6000
+expect rp_events >1
+expect rp_valid 1
+expect rp_valid_prof 1
+spin K4 3
+wait 30
+expect rp_rate 6
+wait 6000
+expect rp_valid_prof 1
+shot rp_evolving.png
+spin K4 -1
+wait 1
+expect rp_evolving 0
+expect rp_moving 0
+said STOPPED
+mark
+wait 3000
+expect rp_events_since 0
+#    stopped: down sets the next start's rate; up starts at it
+spin K4 -4
+wait 30
+expect rp_rate 2
+expect rp_evolving 0
+spin K4 1
+wait 30
+expect rp_evolving 1
+expect rp_rate 2
+spin K4 -1
+wait 30
+expect rp_evolving 0
+
+# 7. the rate heard: NOISE at rate 1, then 8: many more events
+spin ALGO -1
+wait 30
+expect rp_prof 4
+spin K4 -1
+spin K4 1
+mark
+wait 10000
+expect rp_events_since <16
+spin K4 7
+wait 30
+expect rp_rate 8
+mark
+wait 10000
+expect rp_events_since >60
+spin K4 -1
+wait 30
+expect rp_valid 1
+expect rp_valid_prof 1
+
+# 8. a cord edited by hand on the PATCH page while EVOLVE runs: held (EVOLVE leaves it as set)
+spin ALGO 1
+spin K1 1
+wait 1000
+spin K4 3
+wait 100
+tap EDIT
+wait 30
+expect page 10
+spin K3 7
+wait 30
+expect rp_pins 1
+tap HOME
+spin SELECT -1
+wait 30
+expect page 20
+wait 8000
+expect rp_pins 1
+expect rp_evolving 1
+expect rp_valid 1
+shot rp_held.png
+spin K4 -1
+wait 30
+
+# 9. a preset loaded (the patch EDITED: the warning first, then PRESET again): EVOLVE stopped, the preset's patch as it
+#    is (nothing glides on); a RECALL the same
+spin K4 1
+wait 500
+expect rp_evolving 1
+spin PRESET 1
+wait 30
+expect pg_state 1
+expect rp_evolving 1
+wait 450
+spin PRESET 1
+wait 1600
+expect rp_evolving 0
+expect pr_kind 1
+expect rp_moving 0
+expect pr_mod 0
+tap HOME
+spin SELECT 2
+wait 30
+expect page 17
+spin K1 1
+wait 30
+said SNAPSHOT
+spin SELECT 1
+wait 30
+expect page 20
+spin K1 1
+wait 1000
+spin K4 3
+wait 2000
+expect rp_evolving 1
+spin SELECT -1
+wait 30
+expect page 17
+spin K1 -1
+wait 30
+spin K1 -1
+wait 300
+expect ex_recalls 1
+expect rp_evolving 0
+expect rp_moving 0
+spin SELECT 1
+wait 30
+expect page 20
+
+# 10. SAVE AS a user preset: the patch kept; power off and on: the same patch, EVOLVE off; loaded again: the same
+spin K1 1
+wait 2000
+expect rp_moving 0
+press SAVE
+wait 650
+release SAVE
+expect page 15
+tap SAVE
+wait 100
+expect pr_kind 2
+expect pr_mod 0
+tap HOME
+spin SELECT -1
+wait 30
+spin K4 1
+wait 3000
+expect rp_evolving 1
+reboot
+wait 600
+expect rp_evolving 0
+expect pr_kind 2
+expect pr_mod 0
+expect rp_cords >0
+mark
+wait 3000
+expect rp_events_since 0
+expect pr_mod 0
+
+# 11. rapid and mixed gestures: GENERATE again and again (each a patch, valid); K1 down then K3 down (each its own
+#     question: the second never confirms the first); PRESET turned under a question: it goes
+tap HOME
+spin SELECT -1
+wait 30
+spin K1 1
+wait 16
+spin K1 1
+wait 16
+spin K1 3
+wait 16
+spin K3 1
+wait 16
+spin K3 1
+wait 16
+spin K1 1
+wait 2000
+expect rp_valid 1
+expect rp_moving 0
+spin K1 -1
+wait 30
+expect rp_arm 1
+spin K3 -1
+wait 30
+expect rp_arm 2
+expect rp_cords >0
+spin K1 -1
+wait 30
+expect rp_arm 1
+expect rp_cords >0
+spin PRESET 1
+wait 30
+expect rp_arm 0
+expect rp_cords >0
+expect pg_state 1
+wait 3100
+expect pg_state 0
+expect rp_cords >0
+
+# 12. alongside: EVOLVE (CHAOTIC, rate 5) on while the arpeggiator plays held keys, the five-stage sequencer steps on
+#     the pulser, a pattern plays, FREEZE holds the random values, EXPERIMENT's MUTATE varies the sound, VOLTAGE ART
+#     comes and goes: each as it was (their counts going on), EVOLVE going on, the patch valid, no note stuck
+factory fixtures
+spin ALGO 2
+wait 30
+expect rp_prof 2
+spin K1 1
+spin K4 1
+spin K4 2
+wait 30
+expect rp_evolving 1
+expect rp_rate 5
+tap LFO
+spin ALGO 2
+wait 30
+expect pulser 2
+tap SEQ
+spin ALGO 2
+wait 30
+expect seq_adv 2
+tap ARP
+spin ALGO 1
+wait 30
+expect arp 1
+key 7 down
+key 11 down
+mark
+wait 4000
+expect arp_steps_since >5
+expect steps_since >5
+expect rp_events_since >2
+expect rp_valid 1
+key 7 up
+key 11 up
+spin ALGO -1
+wait 30
+expect arp 0
+tap REC
+wait 50
+tapkey 7
+wait 200
+tapkey 9
+wait 200
+tapkey 12
+wait 300
+press REC
+wait 10
+release REC
+wait 30
+expect ptn_state 0
+expect ptn_n 3
+tap PLAY
+wait 30
+expect ptn_state 1
+mark
+wait 4000
+expect ptn_strikes_since >3
+expect rp_events_since >2
+expect rp_valid 1
+tap PLAY
+wait 30
+expect ptn_state 0
+tap HOME
+spin SELECT 2
+wait 30
+expect page 17
+spin K4 1
+wait 30
+expect frozen 1
+mark
+wait 3000
+expect rnd_since 0
+expect rp_events_since >1
+spin K3 1
+wait 30
+said MUTATED
+spin K3 1
+wait 300
+expect rp_evolving 1
+expect rp_valid 1
+spin K4 -1
+wait 30
+expect frozen 0
+expect held 0
+mark
+wait 31000
+expect va_on 1
+expect rp_evolving 1
+expect rp_events_since >20
+expect rp_valid 1
+spin SELECT 1
+wait 30
+expect va_on 0
+expect page 20
+expect rp_evolving 1
+
+# 13. a long session: NOISE, intensity 100, rate 8, five minutes (valid at every check, within its caps, cords at
+#     most its ten); then ORGANIC at rate 1 for two; stopped: the patch stands
+spin ALGO 2
+wait 30
+expect rp_prof 4
+spin K4 5
+wait 30
+expect rp_rate 8
+mark
+wait 60000
+expect rp_valid_prof 1
+expect rp_cords <11
+wait 60000
+expect rp_valid_prof 1
+wait 60000
+expect rp_valid_prof 1
+expect rp_cords <11
+wait 60000
+expect rp_valid_prof 1
+wait 60000
+expect rp_valid_prof 1
+expect rp_events_since >2500
+expect rp_cords <11
+expect rp_cords >0
+spin ALGO 1
+spin K4 -1
+spin K4 -7
+spin K4 1
+wait 30
+expect rp_prof 0
+expect rp_rate 1
+expect rp_evolving 1
+mark
+wait 120000
+expect rp_valid_prof 1
+expect rp_events_since >10
+expect rp_events_since <40
+spin K4 -1
+wait 30
+expect rp_evolving 0
+expect rp_moving 0
+mark
+wait 2000
+expect rp_events_since 0
+expect rp_steps_since 0
+expect held 0
+
+expect kdrop 0
+expect ev_dropped 0

@@ -163,7 +163,7 @@ shot art_rnd_a.png
 wait 700
 shot art_rnd_b.png
 tap HOME
-spin SELECT -1
+spin SELECT -2
 spin K4 1
 wait 30
 expect frozen 1
@@ -175,11 +175,11 @@ wait 1000
 expect va_on 1
 expect va_vt_since 0
 tap HOME
-spin SELECT -1
+spin SELECT -2
 spin K4 -1
 wait 30
 expect frozen 0
-spin SELECT 1
+spin SELECT 2
 tap GLO
 spin PRESET 18
 wait 1700

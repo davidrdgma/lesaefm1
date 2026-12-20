@@ -1,0 +1,231 @@
+/* EASEL core: RANDOM PATCH (core/easel_rpatch). Intensity 0: nothing, nothing drawn; the same seed, the same
+ * patches; every patch valid (ranges, no pair twice, no negative LPG drive, every destination within its profile's
+ * cap) through long chains of every operation; kept cords never touched; the counts within the profile's; the
+ * profiles really different (destinations, depths, signs, MUTATE's and EVOLVE's sizes, the intervals); the activity
+ * heard (a source standing still rarely chosen); MUTATE keeps part of the patch; RHYTHMIC's pitch in intervals. */
+#include <string.h>
+#include "test_util.h"
+#include "../easel_rpatch.h"
+
+#define NC EASEL_PR_CORDS
+static easel_rp_act_t ALL = {{100, 100, 100, 100, 100, 100, 100, 100, 100}};
+
+static void t_zero_and_seed(void)
+{
+    easel_rp_t r, q;
+    easel_pr_cord_t a[NC], b[NC];
+    uint32_t prof, k, same = 1;
+    memset(a, 0, sizeof a);
+    for (prof = 0; prof < EASEL_RP_PROFILES; prof++) {
+        easel_rp_seed(&r, 99u);
+        easel_rp_generate(&r, a, prof, 60, &ALL);
+        memcpy(b, a, sizeof a);
+        q = r;
+        TU_CHECK(easel_rp_generate(&r, b, prof, 0, &ALL) == 0 && easel_rp_mutate(&r, b, prof, 0, &ALL, 0) == 0 &&
+                 easel_rp_evolve(&r, b, prof, 0, &ALL, 0) == 0 && easel_rp_interval(&r, prof, 0) == 0 &&
+                 !memcmp(a, b, sizeof a) && !memcmp(&r, &q, sizeof r), "%s: intensity 0 changes nothing, draws nothing",
+                 easel_rp_name(prof));
+    }
+    for (k = 0; k < 2000; k++) {              /* the same seed, the same calls: the same patches */
+        easel_pr_cord_t x[NC], y[NC];
+        uint32_t i;
+        memset(x, 0, sizeof x);
+        memset(y, 0, sizeof y);
+        easel_rp_seed(&r, 1000u + k);
+        easel_rp_seed(&q, 1000u + k);
+        prof = k % EASEL_RP_PROFILES;
+        easel_rp_generate(&r, x, prof, k % 101u, &ALL);
+        easel_rp_generate(&q, y, prof, k % 101u, &ALL);
+        for (i = 0; i < 20; i++) {
+            easel_rp_evolve(&r, x, prof, 70, &ALL, 0);
+            easel_rp_evolve(&q, y, prof, 70, &ALL, 0);
+            easel_rp_mutate(&r, x, prof, 40, &ALL, 0);
+            easel_rp_mutate(&q, y, prof, 40, &ALL, 0);
+        }
+        same &= !memcmp(x, y, sizeof x) && !memcmp(&r, &q, sizeof r);
+    }
+    TU_CHECK(same, "reproducible");
+    printf("intensity 0: nothing changed or drawn (5 profiles); 2000 seeds x 41 operations: reproducible\n");
+}
+
+static void t_valid_and_capacity(void)
+{
+    easel_rp_t r;
+    easel_pr_cord_t c[NC], was[NC];
+    uint32_t k, i, bad = 0, over = 0, kept_touched = 0, maxn[EASEL_RP_PROFILES] = {0};
+    easel_rp_seed(&r, 7u);
+    for (k = 0; k < 100000; k++) {            /* a profile a chain of 50 (its caps hold); the next chain another */
+        uint32_t prof = (k / 50u) % EASEL_RP_PROFILES, inten = (k * 37u) % 101u, keep = (k & 7u) ? 0u : 0x0005u;
+        uint32_t op = k % 3u;
+        easel_rp_act_t act;
+        for (i = 0; i < EASEL_MX_SRC_COUNT; i++)
+            act.a[i] = (uint8_t)((k >> i) & 1u ? 100 : 5);
+        if (k % 50u == 0)
+            easel_rp_generate(&r, c, prof, inten ? inten : 1, &act);
+        memcpy(was, c, sizeof c);
+        if (op == 0)
+            easel_rp_mutate(&r, c, prof, inten, &act, keep);
+        else if (op == 1)
+            easel_rp_evolve(&r, c, prof, inten, &act, keep);
+        else
+            easel_rp_evolve(&r, c, prof, 100, &act, keep);
+        if (k % 50u == 0)
+            continue;
+        bad += !easel_rp_valid(c, prof);
+        over += easel_rp_count(c) > NC;
+        for (i = 0; i < NC; i++)
+            if (keep >> i & 1u)
+                kept_touched += memcmp(&c[i], &was[i], sizeof c[i]) != 0;
+        if (easel_rp_count(c) > maxn[prof])
+            maxn[prof] = easel_rp_count(c);
+    }
+    TU_CHECK(!bad && !over && !kept_touched, "valid: %u bad, %u over, %u kept touched", (unsigned)bad, (unsigned)over,
+             (unsigned)kept_touched);
+    for (k = 0; k < 50000; k++) {             /* the profile changed at every call, a patch not its own: the matrix's
+                                               * rules hold whatever (ranges, no pair twice) */
+        uint32_t prof = k % EASEL_RP_PROFILES;
+        if (k % 97u == 0)
+            easel_rp_generate(&r, c, (k / 97u) % EASEL_RP_PROFILES, 100, &ALL);
+        if (k & 1u)
+            easel_rp_mutate(&r, c, prof, (k * 13u) % 101u, &ALL, 0);
+        else
+            easel_rp_evolve(&r, c, prof, 100, &ALL, 0);
+        bad += !easel_rp_valid(c, EASEL_RP_PROFILES);
+    }
+    TU_CHECK(!bad, "mixed profiles: %u invalid", (unsigned)bad);
+    TU_CHECK(maxn[EASEL_RP_ORGANIC] <= 6 && maxn[EASEL_RP_DRONE] <= 6 && maxn[EASEL_RP_NOISE] <= 11,
+             "counts: organic %u drone %u noise %u", (unsigned)maxn[0], (unsigned)maxn[3], (unsigned)maxn[4]);
+    printf("100000 operations (every profile, intensity, activity): every patch valid, kept cords untouched, cords at "
+           "most %u %u %u %u %u\n", (unsigned)maxn[0], (unsigned)maxn[1], (unsigned)maxn[2], (unsigned)maxn[3],
+           (unsigned)maxn[4]);
+}
+
+typedef struct { double n, depth, neg, dst[EASEL_MX_DST_COUNT], src[EASEL_MX_SRC_COUNT], mut, evo, ivl; } stat_t;
+static void profile_stats(uint32_t prof, stat_t *s)
+{
+    easel_rp_t r;
+    easel_pr_cord_t c[NC], was[NC];
+    uint32_t k, i, cords = 0, j;
+    memset(s, 0, sizeof *s);
+    easel_rp_seed(&r, 4242u + prof);
+    for (k = 0; k < 4000; k++) {
+        memset(c, 0, sizeof c);
+        easel_rp_generate(&r, c, prof, 100, &ALL);
+        s->n += easel_rp_count(c);
+        for (i = 0; i < NC; i++)
+            if (c[i].state) {
+                cords++;
+                s->depth += c[i].depth < 0 ? -c[i].depth : c[i].depth;
+                s->neg += c[i].depth < 0;
+                s->dst[c[i].dst]++;
+                s->src[c[i].src]++;
+            }
+        memcpy(was, c, sizeof c);
+        easel_rp_mutate(&r, c, prof, 100, &ALL, 0);
+        for (i = 0; i < NC; i++)
+            s->mut += c[i].state != was[i].state || c[i].src != was[i].src || c[i].dst != was[i].dst ||
+                      c[i].depth != was[i].depth;
+        memcpy(was, c, sizeof c);
+        for (j = 0; j < 4; j++)
+            easel_rp_evolve(&r, c, prof, 100, &ALL, 0);
+        for (i = 0; i < NC; i++)
+            s->evo += was[i].state ? (c[i].depth > was[i].depth ? c[i].depth - was[i].depth : was[i].depth - c[i].depth)
+                                   : 0;
+        s->ivl += easel_rp_interval(&r, prof, 4);
+    }
+    s->depth /= cords;
+    s->neg /= cords;
+    for (i = 0; i < EASEL_MX_DST_COUNT; i++)
+        s->dst[i] /= cords;
+    for (i = 0; i < EASEL_MX_SRC_COUNT; i++)
+        s->src[i] /= cords;
+    s->n /= 4000.0;
+    s->mut /= 4000.0;
+    s->evo /= 4000.0;
+    s->ivl /= 4000.0;
+}
+
+static void t_profiles(void)
+{
+    stat_t s[EASEL_RP_PROFILES];
+    uint32_t p;
+    for (p = 0; p < EASEL_RP_PROFILES; p++) {
+        profile_stats(p, &s[p]);
+        printf("  %-9s cords %.1f  |depth| %4.1f  neg %2.0f%%  pitch %2.0f%% timbre %2.0f%% lpg1 %2.0f%% modfreq %2.0f%% "
+               "period %2.0f%%  src pulser %2.0f%% seq %2.0f%% modosc %2.0f%%  mutate %.1f  evolve %5.1f  every %4.0f ms\n",
+               easel_rp_name(p), s[p].n, s[p].depth, 100 * s[p].neg, 100 * s[p].dst[EASEL_MX_DST_PITCH],
+               100 * s[p].dst[EASEL_MX_DST_TIMBRE], 100 * s[p].dst[EASEL_MX_DST_LPG1],
+               100 * s[p].dst[EASEL_MX_DST_MODFREQ], 100 * s[p].dst[EASEL_MX_DST_PERIOD],
+               100 * s[p].src[EASEL_MX_SRC_PULSER], 100 * s[p].src[EASEL_MX_SRC_SEQ],
+               100 * s[p].src[EASEL_MX_SRC_MODOSC], s[p].mut, s[p].evo, s[p].ivl);
+    }
+    TU_CHECK(s[EASEL_RP_DRONE].dst[EASEL_MX_DST_PITCH] == 0.0, "DRONE: never pitch");
+    TU_CHECK(s[EASEL_RP_NOISE].depth > s[EASEL_RP_ORGANIC].depth + 20 && s[EASEL_RP_NOISE].depth > s[EASEL_RP_DRONE].depth + 20,
+             "NOISE deepest");
+    TU_CHECK(s[EASEL_RP_NOISE].n > s[EASEL_RP_ORGANIC].n + 3 && s[EASEL_RP_CHAOTIC].n > s[EASEL_RP_DRONE].n + 2,
+             "NOISE, CHAOTIC: more cords");
+    TU_CHECK(s[EASEL_RP_RHYTHMIC].src[EASEL_MX_SRC_PULSER] + s[EASEL_RP_RHYTHMIC].src[EASEL_MX_SRC_SEQ] > 0.45 &&
+             s[EASEL_RP_RHYTHMIC].dst[EASEL_MX_DST_LPG1] > 0.15, "RHYTHMIC: pulser and sequencer into the gates");
+    TU_CHECK(s[EASEL_RP_CHAOTIC].dst[EASEL_MX_DST_MODFREQ] + s[EASEL_RP_CHAOTIC].dst[EASEL_MX_DST_PERIOD] > 0.3 &&
+             s[EASEL_RP_CHAOTIC].neg > 0.3, "CHAOTIC: modfreq and period, either sign");
+    TU_CHECK(s[EASEL_RP_DRONE].src[EASEL_MX_SRC_MODOSC] > 0.25 && s[EASEL_RP_DRONE].ivl > 4 * s[EASEL_RP_ORGANIC].ivl / 2 &&
+             s[EASEL_RP_DRONE].ivl > 10 * s[EASEL_RP_NOISE].ivl, "DRONE: the modulator, slowest");
+    TU_CHECK(s[EASEL_RP_ORGANIC].evo < s[EASEL_RP_CHAOTIC].evo && s[EASEL_RP_DRONE].evo < s[EASEL_RP_NOISE].evo,
+             "the walks: ORGANIC, DRONE small; CHAOTIC, NOISE large");
+    TU_CHECK(s[EASEL_RP_RHYTHMIC].neg < 0.2 && s[EASEL_RP_ORGANIC].dst[EASEL_MX_DST_TIMBRE] > 0.2,
+             "RHYTHMIC mostly positive; ORGANIC timbre");
+    printf("profiles: differ in routes, depths, signs, sizes and rates\n");
+}
+
+static void t_details(void)
+{
+    easel_rp_t r;
+    easel_pr_cord_t c[NC], was[NC];
+    easel_rp_act_t still = ALL;
+    uint32_t k, i, pulser = 0, total = 0, kept = 0, cords = 0, pitch_ok = 1, rates = 1, prev = 0xFFFFFFFFu;
+    still.a[EASEL_MX_SRC_PULSER] = 0;         /* the pulser switched off: rarely chosen */
+    easel_rp_seed(&r, 5u);
+    for (k = 0; k < 3000; k++) {
+        memset(c, 0, sizeof c);
+        easel_rp_generate(&r, c, EASEL_RP_RHYTHMIC, 100, &still);
+        for (i = 0; i < NC; i++)
+            if (c[i].state) {
+                total++;
+                pulser += c[i].src == EASEL_MX_SRC_PULSER;
+                if (c[i].dst == EASEL_MX_DST_PITCH && c[i].depth != 21 && c[i].depth != 29 && c[i].depth != 50 &&
+                    c[i].depth != -21 && c[i].depth != -29 && c[i].depth != -50)
+                    pitch_ok = 0;
+            }
+        memcpy(was, c, sizeof c);             /* MUTATE at 30 %: most of the patch as it was */
+        easel_rp_mutate(&r, c, EASEL_RP_RHYTHMIC, 30, &ALL, 0);
+        for (i = 0; i < NC; i++)
+            if (was[i].state) {
+                cords++;
+                kept += c[i].state == was[i].state && c[i].src == was[i].src && c[i].dst == was[i].dst;
+            }
+    }
+    TU_CHECK(pulser * 100u < total * 8u, "a pulser standing still: %u of %u cords", (unsigned)pulser, (unsigned)total);
+    TU_CHECK(pitch_ok, "RHYTHMIC pitch: a fourth, a fifth, an octave");
+    TU_CHECK(kept * 100u > cords * 75u, "MUTATE 30 %%: %u of %u routes kept", (unsigned)kept, (unsigned)cords);
+    for (k = 1; k <= EASEL_RP_RATES; k++) {   /* faster with the rate */
+        uint32_t m = 0, j;
+        for (j = 0; j < 200; j++)
+            m += easel_rp_interval(&r, EASEL_RP_ORGANIC, k);
+        rates &= m < prev;
+        prev = m;
+    }
+    TU_CHECK(rates, "the rate: each step faster");
+    printf("activity heard (a pulser off: %u of %u cords), RHYTHMIC pitch in intervals, MUTATE 30 %%: %u of %u routes "
+           "kept, the rates in order\n", (unsigned)pulser, (unsigned)total, (unsigned)kept, (unsigned)cords);
+}
+
+int main(void)
+{
+    t_zero_and_seed();
+    t_valid_and_capacity();
+    t_profiles();
+    t_details();
+    if (tu_fail) { printf("rpatch test FAILED\n"); return 1; }
+    printf("rpatch test ok\n");
+    return 0;
+}

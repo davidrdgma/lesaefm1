@@ -54,11 +54,14 @@ tail -1 build/test_preset.log
 $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_mutate core/tests/test_mutate.c core/easel_mutate.c -lm
 build/test_mutate > build/test_mutate.log || { cat build/test_mutate.log; echo "FAIL: test_mutate"; exit 1; }
 tail -1 build/test_mutate.log
+$CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_rpatch core/tests/test_rpatch.c core/easel_rpatch.c -lm
+build/test_rpatch > build/test_rpatch.log || { cat build/test_rpatch.log; echo "FAIL: test_rpatch"; exit 1; }
+tail -1 build/test_rpatch.log
 $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_pattern core/tests/test_pattern.c core/easel_pattern.c -lm
 build/test_pattern > build/test_pattern.log || { cat build/test_pattern.log; echo "FAIL: test_pattern"; exit 1; }
 tail -2 build/test_pattern.log
 echo "== 2/17 core has no undefined symbols (no libm, no libc calls)"
-for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring easel_matrix easel_glide easel_arp easel_clock easel_preset easel_mutate easel_pattern; do
+for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring easel_matrix easel_glide easel_arp easel_clock easel_preset easel_mutate easel_pattern easel_rpatch; do
   $CC -std=c99 -O2 -c core/$f.c -o build/$f.o
   if nm build/$f.o | grep -q " U "; then echo "FAIL: $f.o needs: $(nm build/$f.o | grep ' U ')"; exit 1; fi
 done
@@ -76,7 +79,7 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
          easel_pattern_demo easel_pattern_edge easel_pf_visual
          easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls
-         easel_art easel_ba_audio_on easel_ba_audio_off"
+         easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_demo"
 mkdir -p app/build/host/factory                                     # (FACTORY COLLECTION 01's demonstrations)
 for f in app/tests/fixtures/legacy_*.img.gz; do                     # (9d2442f's flash, for easel_upgrade)
   gunzip -c "$f" > "build/$(basename "$f" .gz)"
@@ -308,6 +311,16 @@ echo "the panel: the module's button lit, as the platform got it (easel_nav: led
 echo "VOLTAGE ART and the sound: 42 s of TEST MATRIX, VOLTAGE ART up 10 s of it (on) or never (off): the same bytes"
 cmp $H/va_audio_on.wav $H/va_audio_off.wav || { echo "FAIL: VOLTAGE ART changed the sound"; exit 1; }
 python3 tools/analyse_mix.py $H/va_audio_on.wav full=0:0 lr=1:1
+echo "RANDOM PATCH: each profile's demonstration never silent, never clipped; no click at GENERATE (NOISE: a deep"
+echo "  morph, spread over milliseconds, not a click)"
+for w in organic chaotic drone drone_long chaotic_long; do
+  python3 tools/analyse_level.py $H/rp_demo_$w.wav from=200 min=-65: full=0:0
+  python3 tools/analyse_step.py $H/rp_demo_$w.wav at=1000 ratio=:1.15
+done
+python3 tools/analyse_level.py $H/rp_demo_rhythmic.wav from=200 min=-75: full=0:0   # (gated by the pulser)
+python3 tools/analyse_step.py $H/rp_demo_rhythmic.wav at=1000 ratio=:1.15
+python3 tools/analyse_level.py $H/rp_demo_noise.wav from=200 min=-65: full=0:0
+python3 tools/analyse_step.py $H/rp_demo_noise.wav at=1000 ratio=:4 span_ms=5:
 echo "BOOT ART and the sound: the same MIDI notes from a boot, the art on (playing under them) or off: the same bytes"
 cmp $H/ba_audio_on.wav $H/ba_audio_off.wav || { echo "FAIL: BOOT ART changed the sound"; exit 1; }
 python3 tools/analyse_mix.py $H/ba_audio_on.wav full=0:0 lr=1:1
@@ -332,6 +345,7 @@ san test_matrix core/easel_matrix.c core/easel_cx.c core/easel_wave.c core/easel
 san test_perf core/easel_glide.c core/easel_arp.c core/easel_clock.c core/easel_matrix.c
 san test_preset core/easel_preset.c
 san test_mutate core/easel_mutate.c
+san test_rpatch core/easel_rpatch.c
 san test_pattern core/easel_pattern.c
 echo "core tests: ok"
 chmod +x tools/cc_san.sh                                            # (an editor may drop the bit)

@@ -205,7 +205,8 @@ wait 30
 expect arp 0
 expect arp_bpm 120
 
-# 8. HOME's round: PERFORMANCE, MACROS, EXPERIMENT (no PRESETS), round both ways; ALGO there: no function, no RESERVED
+# 8. HOME's round: PERFORMANCE, MACROS, EXPERIMENT, RANDOM PATCH (no PRESETS), round both ways; ALGO on EXPERIMENT:
+#    no function, no RESERVED (RANDOM PATCH's profile: on its own page, easel_rpatch_ui)
 tap HOME
 wait 30
 expect page 13
@@ -217,7 +218,13 @@ wait 30
 expect page 17
 spin SELECT 1
 wait 30
+expect page 20
+spin SELECT 1
+wait 30
 expect page 13
+spin SELECT -1
+wait 30
+expect page 20
 spin SELECT -1
 wait 30
 expect page 17

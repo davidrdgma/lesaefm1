@@ -1563,6 +1563,7 @@ static void settings_load(void)          /* the saved settings, or the defaults 
  * step and moves the base by it (the same feel with or without a macro on it). */
 #include "easel_preset.h"
 #include "easel_mutate.h"                /* EXPERIMENT's MUTATE (core/easel_mutate) */
+#include "easel_rpatch.h"                /* RANDOM PATCH (core/easel_rpatch) */
 enum { PU_IDX, PU_PCT, PU_TIME, PU_PERIOD, PU_GLIDE, PU_RVB, PU_ST, PU_RATIO, PU_PM, PU_OSC };
 typedef struct {
     volatile int32_t *v;
@@ -1945,11 +1946,13 @@ static int pr_get(int32_t kind, int32_t num, easel_preset_t *p)   /* a stored pr
     return 1;
 }
 
+static void rp_cancel(void);
 static int pr_load(int32_t kind, int32_t num) /* a preset in use: 1 done */
 {
     if (!pr_get(kind, num, &pr_a))
         return 0;
     pr_apply(&pr_a, PA_GLIDE);
+    rp_cancel();                              /* (RANDOM PATCH: EVOLVE stopped, nothing gliding: the preset as it is) */
     pr_kind = (uint8_t)kind;
     pr_num = kind == PK_INIT ? 0 : num;
     pr_capture(&pr_b, pr_name);               /* clean: the buffer as it now is (each value as it went in) */
@@ -2240,10 +2243,10 @@ static void int_text(int32_t v, char *b)     /* signed, no padding */
 /* The pages: K1..K4's names and values as shown and spoken, page by page */
 enum { PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_ROUTE, PAGE_SEQ, PAGE_STAGES, PAGE_RVB, PAGE_MODOSC, PAGE_MODDST,
        PAGE_PATCH, PAGE_PERF, PAGE_CLOCK, PAGE_HOME, PAGE_PRESET, PAGE_STORE, PAGE_MACRO, PAGE_EXPER, PAGE_SETUP,
-       PAGE_PATTERN, PAGES };   /* (the numbers kept: the tests and the speech name them) */
+       PAGE_PATTERN, PAGE_RPATCH, PAGES };   /* (the numbers kept: the tests and the speech name them) */
 static const char *const PAGE_NAME[PAGES] = {"OSC", "ENV", "MIX", "PULSER", "UNCERTAINTY", "SEQ", "STAGES", "REVERB", "MODOSC",
                                              "MODDST", "PATCH", "PERF", "CLOCK", "HOME", "PRESETS", "SAVE AS", "MACROS",
-                                             "EXPERIMENT", "SETUP", "PATTERN"};
+                                             "EXPERIMENT", "SETUP", "PATTERN", "RANDOM PATCH"};
 static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, {"ATTACK", "SUSTAIN", "DECAY", "LPG 1"},
                                                {"LEVEL 1", "LEVEL 2", "LPG 2", "SRC 2"},
                                                {"MODE", "PERIOD", "EXT", "ENV TRIG"},
@@ -2262,7 +2265,8 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"MACRO", "SLOT", "TARGET", "DEPTH"},
                                                {"SNAPSHOT", "AMOUNT", "MUTATE", "FREEZE"},
                                                {"VOLT ART", "PREVIEW", "AFTER", "SETTING"},
-                                               {"MODE", "LENGTH", "DIVISION", "TEMPO"}};
+                                               {"MODE", "LENGTH", "DIVISION", "TEMPO"},
+                                               {"GENERATE", "INTENSITY", "MUTATE", "EVOLVE"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
 /* THE CONTROLS (v1.0, task 02): SELECT the pages, ALGORITHM the page's structure (a mode, a wave, an item), PRESET the
@@ -2292,7 +2296,8 @@ static int km_find(uint32_t pg)               /* its row in KMAP, -1: none */
 }
 /* THE PANEL (phase 1 of the UX redesign; v1.0 task 02): a button a module, the module's pages on SELECT, the page's
  * structural control on ALGO (KMAP), presets on PRESET from anywhere.
- *   HOME  PERFORMANCE (the four macros), always; SELECT: MACROS (their targets; ALGO the macro), EXPERIMENT. SAVE AS
+ *   HOME  PERFORMANCE (the four macros), always; SELECT: MACROS (their targets; ALGO the macro), EXPERIMENT, RANDOM
+ *         PATCH (ALGO the profile). SAVE AS
  *         (outside the round): SAVE held, or SAVE on a protected preset edited. (The PRESETS page is gone: PRESET
  *         browses, ALGO over its overlay jumps by category, REVERT is in the edits' warning)
  *   SEL   the oscillators: MAIN, MOD OSC (ALGO its wave), MOD DEST; ALGO the main wave (round) on MAIN and MOD DEST
@@ -2314,16 +2319,16 @@ static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", 
 static const uint8_t MODULE_PAGES[MODULES][5] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV},
                                                  {PAGE_MIX, PAGE_PERF, PAGE_SETUP}, {PAGE_PULSE, PAGE_ROUTE},
                                                  {PAGE_SEQ, PAGE_STAGES, PAGE_PATTERN}, {PAGE_RVB}, {PAGE_CLOCK}, {PAGE_PATCH},
-                                                 {PAGE_HOME, PAGE_MACRO, PAGE_EXPER, PAGE_STORE}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 4};
-static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 3};   /* the pages SELECT goes round (not SAVE AS) */
+                                                 {PAGE_HOME, PAGE_MACRO, PAGE_EXPER, PAGE_RPATCH, PAGE_STORE}};
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 5};
+static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 4};   /* the pages SELECT goes round (not SAVE AS) */
 static const uint8_t MODULE_BUTTON[MODULES] = {B_SEL, B_ENV, B_GLO, B_LFO, B_SEQ, B_FX, B_ARP, B_EDIT, B_HOME};
 static uint8_t mod_last[MODULES] = {PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_SEQ, PAGE_RVB, PAGE_CLOCK, PAGE_PATCH,
                                     PAGE_HOME};   /* the page each module was last on */
 static const char *const TAB_NAME[PAGES] = {"MAIN", "ENVELOPE", "LEVELS", "PULSER", "UNCERTAINTY", "STEPS", "STAGES",
                                             "SPRINGS", "MOD OSC", "MOD DEST", "SLOT", "KEYBOARD", "ARP / CLOCK",
                                             "PERFORMANCE", "PRESETS", "SAVE AS", "MACROS", "EXPERIMENT", "SETTINGS",
-                                            "PATTERN"};
+                                            "PATTERN", "RANDOM PATCH"};
 static uint32_t module_of(uint32_t pg)
 {
     uint32_t m, i;
@@ -2674,6 +2679,7 @@ static void ex_recall(void)
         return;
     }
     pr_apply(&ex_snap, PA_GLIDE | PA_KEEP);  /* (the preset in use stays the one in use: EDITED if it differs) */
+    rp_cancel();                              /* (RANDOM PATCH: EVOLVE stopped, the snapshot's patch as it is) */
     ex_count = 0;
     ex_recalls++;
     app_say("RECALLED", "SNAPSHOT");
@@ -2705,6 +2711,374 @@ static void ex_mutate(void)
     text_set(t, n);
     text_cat(t, ex_last == 1 ? " CHANGE" : " CHANGES");
     app_say("MUTATED", t);
+}
+
+/* RANDOM PATCH (v1.0, task 04: EXPERIMENT's second page, after it on SELECT): the matrix's routing made, varied and
+ * evolved by chance with a character (core/easel_rpatch: its own generator, five profiles), never a parameter.
+ *   ALGO      the PROFILE: ORGANIC, RHYTHMIC, CHAOTIC, DRONE, NOISE (round)
+ *   K1        up: GENERATE, a new patch (the whole table); down: RESTORE, the patch before RANDOM PATCH's operations
+ *             (a second turn within RP_ARM_MS, nothing else touched between: as EXPERIMENT's RECALL)
+ *   K2        INTENSITY 0..100 %: how many cords, how deep, how much a MUTATE or an EVOLVE moves; 0: nothing changes
+ *   K3        up: MUTATE, a part of the patch changed, the rest kept; down: CLEAR, every cord out (a second turn,
+ *             as RESTORE)
+ *   K4        EVOLVE: up starts it (at its rate), further up faster (RATE 1..8); down stops it at once, the patch as it
+ *             is then (stopped, down: a slower rate for the next start)
+ * The patch moves to what an operation made by gliding (rp_frame, the main loop): each cord's depth at the profile's
+ * rate (CLEAR, RESTORE faster), a route changed by fading the old one to 0 first, a new cord from 0; the matrix fades
+ * each step further (its own 10 ms): no phase, envelope, sequencer or transport reset, nothing in the audio interrupt
+ * but the table it already follows. The table is the PATCH page's (its Virtual Patch Field shows it, its knobs edit it;
+ * a cord edited there while EVOLVE runs is held: EVOLVE leaves it as the player set it), a preset's (SAVE keeps it
+ * as any edit). RESTORE's patch: the table as it was before the first operation since the table last changed by
+ * other hands (a session: GENERATE, MUTATE, EVOLVE in a row come back to before the first). EVOLVE stops at a preset's
+ * load, a RECALL, a CLEAR, a RESTORE, and is off at power-on: never resumed by itself. Nothing written to the flash */
+#define RP_ARM_MS 2500u
+#define RP_FAST 400u                          /* CLEAR, RESTORE: % a second */
+/* GENERATE's, MUTATE's glide: 150..400 % a second (the player's turn heard at once, a new patch never in less than a
+ * quarter of a second); EVOLVE's own glides are the profile's (DRONE's 10 % a second, NOISE's 900) */
+#define RP_OP_GLIDE 150u
+#define RP_OP_GLIDE_MAX 400u
+enum { RP_ARM_NONE, RP_ARM_RESTORE, RP_ARM_CLEAR };
+static easel_rp_t rp;                         /* the generator and the walks: RANDOM PATCH's own */
+static easel_pr_cord_t rp_tgt[EASEL_PR_CORDS];   /* where each cord is going */
+static easel_pr_cord_t rp_w[EASEL_PR_CORDS];  /* the table as RANDOM PATCH last saw (or wrote) it */
+static easel_pr_cord_t rp_back[EASEL_PR_CORDS];  /* RESTORE's */
+static float rp_acc[EASEL_PR_CORDS];          /* each glide's fraction of a % */
+static uint8_t rp_prof, rp_int = 50, rp_rate = 3, rp_evolving, rp_have_back, rp_extern = 1, rp_arm, rp_seeded;
+static uint16_t rp_glide = 100;               /* % a second now */
+static uint32_t rp_pin;                       /* cords the player edited while EVOLVE ran: left alone */
+static uint32_t rp_next, rp_at, rp_arm_until, rp_arm_acts, rp_beat_mark, rp_beat_at;
+static uint32_t rp_ops, rp_events, rp_changes, rp_steps;   /* (counted: the tests, the report) */
+#ifdef PLAT_HOST
+static uint32_t host_rp_seed;                 /* (rp_seed N: a fixed seed for the next operation's first) */
+#endif
+
+static void rp_read(uint32_t k, easel_pr_cord_t *c)
+{
+    c->state = pat_state[k] < PAT_STATES ? pat_state[k] : PAT_EMPTY;
+    c->src = c->state ? (uint8_t)pat_src[k] : 0;
+    c->dst = c->state ? (uint8_t)pat_dst[k] : 0;
+    c->depth = c->state ? (int8_t)pat_depth[k] : 0;
+}
+static int rp_same(const easel_pr_cord_t *a, const easel_pr_cord_t *b)
+{
+    return a->state == b->state && (a->state == PAT_EMPTY ||
+                                    (a->src == b->src && a->dst == b->dst && a->depth == b->depth));
+}
+static void rp_write(uint32_t k, const easel_pr_cord_t *c)   /* one cord into the table, whole (the interrupt reads it
+                                                              * at its blocks: never half a cord) */
+{
+    uint32_t f = plat_lock();
+    pat_src[k] = (int8_t)c->src;
+    pat_dst[k] = (int8_t)c->dst;
+    pat_depth[k] = c->depth;
+    pat_state[k] = c->state;
+    plat_unlock(f);
+    rp_w[k] = *c;
+}
+
+static void rp_activity(easel_rp_act_t *a)   /* which sources move now (the routes worth making) */
+{
+    float mh = easel_cx_mod_hz(&osc);
+    int pul = pulse_mode_i != EASEL_PULSER_OFF, sq = seq_adv_i != ADV_OFF, i;
+    int rn = !rnd_freeze && (rnd_trig_src == TRIG_KEYS || rnd_trig_src == TRIG_BOTH || (rnd_trig_src == TRIG_PULSE && pul) ||
+                             (rnd_trig_src == TRIG_SEQ && sq));
+    a->a[EASEL_MX_SRC_MODOSC] = (uint8_t)(mh <= 40.0f ? 100 : mh >= 80.0f ? 5 : (int32_t)(100.0f - (mh - 40.0f) * 2.375f));
+    a->a[EASEL_MX_SRC_ENV] = 100;             /* (the keys, the pulser: there is always a note to come) */
+    a->a[EASEL_MX_SRC_PULSER] = (uint8_t)(pul ? 100 : 5);
+    for (i = 0; i < 4; i++)
+        a->a[EASEL_MX_SRC_RND1 + i] = (uint8_t)(rn ? 100 : 10);
+    a->a[EASEL_MX_SRC_SEQ] = (uint8_t)(sq ? 100 : 10);
+    a->a[EASEL_MX_SRC_PRESSURE] = 50;
+}
+
+static void rp_seed_once(void)                /* the generator's seed: at the first operation (the clock then: a
+                                               * different patch each session; rp_seed: a fixed one) */
+{
+    if (rp_seeded)
+        return;
+    rp_seeded = 1;
+#ifdef PLAT_HOST
+    if (host_rp_seed) {
+        easel_rp_seed(&rp, host_rp_seed);
+        return;
+    }
+#endif
+    easel_rp_seed(&rp, plat_ms() * 2654435761u ^ ui.acts * 40503u ^ 0x52504154u);
+}
+
+static void rp_session(void)                  /* an operation begins: RESTORE's patch, unless this session's */
+{
+    uint32_t k;
+    if (rp_extern || !rp_have_back) {
+        for (k = 0; k < EASEL_PR_CORDS; k++)
+            rp_read(k, &rp_back[k]);
+        rp_have_back = 1;
+        rp_extern = 0;
+    }
+    rp_seed_once();
+}
+
+static void rp_hold(void)                     /* every cord where it is now (EVOLVE stopped: the patch as it is) */
+{
+    uint32_t k;
+    for (k = 0; k < EASEL_PR_CORDS; k++) {
+        rp_read(k, &rp_tgt[k]);
+        rp_w[k] = rp_tgt[k];
+        rp_acc[k] = 0.0f;
+    }
+}
+
+static void rp_cancel(void)                   /* the sound replaced (a preset, a RECALL): EVOLVE off, nothing gliding */
+{
+    rp_evolving = 0;
+    rp_arm = RP_ARM_NONE;
+    rp_hold();
+    rp_extern = 1;
+}
+
+static void rp_move(uint32_t k, uint32_t dt)  /* cord k a glide's step toward its target */
+{
+    easel_pr_cord_t w = rp_w[k];
+    const easel_pr_cord_t *t = &rp_tgt[k];
+    float f = (float)rp_glide * (float)dt * 0.001f + rp_acc[k];
+    int32_t st = (int32_t)f, to;
+    if (rp_same(&w, t)) {
+        rp_acc[k] = 0.0f;
+        return;
+    }
+    rp_acc[k] = f - (float)st;
+    if (w.state == PAT_EMPTY) {               /* a new cord: from 0 */
+        w.src = t->src;
+        w.dst = t->dst;
+        w.state = t->state;
+        w.depth = 0;
+        st = 0;
+    }
+    to = t->state == PAT_EMPTY || w.src != t->src || w.dst != t->dst ? 0 : t->depth;   /* (a route: out first) */
+    if (w.dst == EASEL_MX_DST_PITCH)
+        st = 200;                             /* (pitch: a step, an interval, not a glide through the others) */
+    if (to != w.depth && st) {
+        int32_t d = to - w.depth;
+        w.depth = (int8_t)(w.depth + (d > st ? st : d < -st ? -st : d));
+    }
+    if (w.depth == 0 && to == 0) {            /* out: the cord gone, or its new route */
+        if (t->state == PAT_EMPTY) {
+            w.src = w.dst = 0;
+            w.state = PAT_EMPTY;
+        } else if (w.src != t->src || w.dst != t->dst) {
+            w.src = t->src;
+            w.dst = t->dst;
+        }
+    }
+    if (w.state != PAT_EMPTY && t->state != PAT_EMPTY && w.src == t->src && w.dst == t->dst)
+        w.state = t->state;
+    rp_steps++;
+    rp_write(k, &w);
+}
+
+static uint32_t rp_ival(void) { return easel_rp_interval(&rp, rp_prof, rp_rate); }
+static uint16_t rp_op_glide(void)             /* GENERATE's, MUTATE's: the profile's, within RP_OP_GLIDE..RP_OP_GLIDE_MAX */
+{
+    uint32_t g = easel_rp_glide(rp_prof);
+    return (uint16_t)(g < RP_OP_GLIDE ? RP_OP_GLIDE : g > RP_OP_GLIDE_MAX ? RP_OP_GLIDE_MAX : g);
+}
+
+static void rp_frame(uint32_t now)            /* main loop, each frame: other hands' edits taken, EVOLVE, the glides */
+{
+    uint32_t k, dt = now - rp_at;
+    easel_pr_cord_t c;
+    rp_at = now;
+    dt = dt > 100u ? 100u : dt;
+    for (k = 0; k < EASEL_PR_CORDS; k++) {    /* the table changed by others (the PATCH page, a preset, MUTATE...) */
+        rp_read(k, &c);
+        if (rp_same(&c, &rp_w[k]))
+            continue;
+        rp_w[k] = rp_tgt[k] = c;
+        rp_acc[k] = 0.0f;
+        rp_extern = 1;
+        if (rp_evolving)
+            rp_pin |= 1u << k;                /* (the player's: EVOLVE leaves it) */
+    }
+    if (rp_evolving) {
+        int due = (int32_t)(now - rp_next) >= 0;
+        if (easel_rp_on_beat(rp_prof)) {      /* RHYTHMIC: on a beat (the pulser, the sequencer, the arpeggiator), the
+                                               * interval its least spacing; no beat for a while: the clock */
+            uint32_t b = pulser.count + seq.steps + arp_steps;
+            int beat = b != rp_beat_mark;
+            if (beat) {
+                rp_beat_mark = b;
+                rp_beat_at = now;
+            }
+            due = due && (beat || now - rp_beat_at > 2000u);
+        }
+        if (due) {
+            easel_rp_act_t a;
+            rp_activity(&a);
+            rp_changes += easel_rp_evolve(&rp, rp_tgt, rp_prof, rp_int, &a, rp_pin);
+            rp_events++;
+            rp_glide = (uint16_t)easel_rp_glide(rp_prof);
+            rp_next = now + (easel_rp_on_beat(rp_prof) ? rp_ival() / 2u : rp_ival());
+        }
+    }
+    for (k = 0; k < EASEL_PR_CORDS; k++)
+        rp_move(k, dt);
+}
+
+static int rp_armed(uint32_t now)             /* RESTORE / CLEAR waiting for its second turn */
+{
+    return rp_arm && (int32_t)(rp_arm_until - now) > 0 && ui.acts == rp_arm_acts;
+}
+static int rp_confirm(int what, const char *q)   /* a second turn of the same, nothing else between: 1 do it */
+{
+    uint32_t now = plat_ms();
+    if (rp_arm == what && (int32_t)(rp_arm_until - now) > 0 && ui.acts == rp_arm_acts + 1u) {
+        rp_arm = RP_ARM_NONE;
+        return 1;
+    }
+    rp_arm = (uint8_t)what;
+    rp_arm_until = now + RP_ARM_MS;
+    rp_arm_acts = ui.acts;
+    app_say(q, "TURN AGAIN");
+    return 0;
+}
+
+static void rp_say_n(const char *a, uint32_t n, const char *unit)
+{
+    char t[24], d[12];
+    int_text((int32_t)n, d);
+    text_set(t, d);
+    text_cat(t, unit);
+    app_say(a, t);
+}
+
+static void rp_generate(void)
+{
+    easel_rp_act_t a;
+    if (!rp_int) {
+        app_say("RANDOM PATCH", "INTENSITY 0");
+        return;
+    }
+    rp_session();
+    rp_activity(&a);
+    rp_changes += easel_rp_generate(&rp, rp_tgt, rp_prof, rp_int, &a);
+    rp_pin = 0;
+    rp_glide = rp_op_glide();
+    rp_ops++;
+    rp_say_n("GENERATED", easel_rp_count(rp_tgt), " CORDS");
+}
+
+static void rp_mutate(void)
+{
+    easel_rp_act_t a;
+    uint32_t n;
+    if (!rp_int) {
+        app_say("RANDOM PATCH", "INTENSITY 0");
+        return;
+    }
+    rp_session();
+    rp_activity(&a);
+    n = easel_rp_mutate(&rp, rp_tgt, rp_prof, rp_int, &a, rp_pin);
+    rp_changes += n;
+    rp_glide = rp_op_glide();
+    rp_ops++;
+    rp_say_n("MUTATED", n, n == 1 ? " CORD" : " CORDS");
+}
+
+static void rp_evolve(int on)
+{
+    char t[24], d[12];
+    if (!on) {
+        if (rp_evolving) {
+            rp_evolving = 0;
+            rp_hold();                        /* at once: the patch as it is now */
+            app_say("EVOLVE", "STOPPED");
+        }
+        return;
+    }
+    rp_session();
+    if (!rp_evolving) {
+        rp_evolving = 1;
+        rp_pin = 0;
+        rp_next = plat_ms() + 200u;           /* (the first event soon: it is heard to start) */
+        rp_beat_mark = pulser.count + seq.steps + arp_steps;
+        rp_beat_at = plat_ms();
+        rp_ops++;
+    }
+    int_text(rp_rate, d);
+    text_set(t, rp_int ? "RATE " : "INTENSITY 0, RATE ");
+    text_cat(t, d);
+    app_say("EVOLVE", t);
+}
+
+static void rp_clear(void)
+{
+    uint32_t k;
+    if (!rp_confirm(RP_ARM_CLEAR, "CLEAR PATCH?"))
+        return;
+    rp_session();
+    rp_evolving = 0;
+    for (k = 0; k < EASEL_PR_CORDS; k++) {
+        rp_tgt[k].state = PAT_EMPTY;
+        rp_tgt[k].src = rp_tgt[k].dst = 0;
+        rp_tgt[k].depth = 0;
+    }
+    rp_glide = RP_FAST;
+    rp_ops++;
+    app_say("PATCH", "CLEARED");
+}
+
+static void rp_restore(void)
+{
+    uint32_t k;
+    if (!rp_have_back) {
+        app_say("RESTORE", "NOTHING YET");
+        return;
+    }
+    if (!rp_confirm(RP_ARM_RESTORE, "RESTORE PATCH?"))
+        return;
+    rp_evolving = 0;
+    for (k = 0; k < EASEL_PR_CORDS; k++)
+        rp_tgt[k] = rp_back[k];
+    rp_pin = 0;
+    rp_glide = RP_FAST;
+    rp_ops++;
+    rp_say_n("RESTORED", easel_rp_count(rp_back), " CORDS");
+}
+
+static void rp_turn(uint32_t kk, int32_t e)   /* RANDOM PATCH's K1..K4 */
+{
+    char t[24], d[12];
+    if (kk == 0) {
+        if (e > 0)
+            rp_generate();
+        else
+            rp_restore();
+    } else if (kk == 1) {
+        rp_int = (uint8_t)clamp(rp_int + e, 0, 100);
+        int_text(rp_int, d);
+        text_set(t, d);
+        text_cat(t, "%");
+        app_say("INTENSITY", t);
+    } else if (kk == 2) {
+        if (e > 0)
+            rp_mutate();
+        else
+            rp_clear();
+    } else if (e < 0 && rp_evolving)          /* EVOLVE: down stops it, at once */
+        rp_evolve(0);
+    else if (e < 0) {                         /* (stopped: the rate for the next start) */
+        rp_rate = (uint8_t)clamp(rp_rate + e, 1, (int32_t)EASEL_RP_RATES);
+        int_text(rp_rate, d);
+        text_set(t, "OFF, RATE ");
+        text_cat(t, d);
+        app_say("EVOLVE", t);
+    } else {
+        if (rp_evolving)                      /* running: faster */
+            rp_rate = (uint8_t)clamp(rp_rate + e, 1, (int32_t)EASEL_RP_RATES);
+        else if (e > 1)                       /* (a turn of more than one: the first starts it, the rest faster) */
+            rp_rate = (uint8_t)clamp(rp_rate + e - 1, 1, (int32_t)EASEL_RP_RATES);
+        rp_evolve(1);
+    }
 }
 
 /* SETUP (HOME's page before EXPERIMENT): the instrument's settings that are not a sound's. K1 VOLT ART: which of
@@ -2753,6 +3127,22 @@ static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values *
         case 2:  text_cat(b, set.va == VA_OFF ? "NEVER" : "30 S"); break;
         default: text_cat(b, set_dirty ? "UNSAVED" : "SAVED"); break;
         }
+    } else if (page == PAGE_RPATCH) {
+        uint32_t now = plat_ms();
+        switch (kk) {
+        case 0:  text_cat(b, rp_armed(now) && rp_arm == RP_ARM_RESTORE ? "RESTORE?" : "TURN UP"); break;
+        case 1:  int_text(rp_int, b); text_cat(b, "%"); break;
+        case 2:  text_cat(b, rp_armed(now) && rp_arm == RP_ARM_CLEAR ? "CLEAR?" : "TURN UP"); break;
+        default:
+            if (!rp_evolving)
+                text_cat(b, "OFF");
+            else {
+                text_cat(b, "RATE ");
+                int_text(rp_rate, t);
+                text_cat(b, t);
+            }
+            break;
+        }
     } else if (page == PAGE_EXPER) {
         switch (kk) {
         case 0:  text_cat(b, !ex_have ? "EMPTY" : ex_same() ? "= NOW" : "STORED"); break;
@@ -2798,6 +3188,11 @@ static int home_range(uint32_t kk, int32_t *v, int32_t *lo, int32_t *hi)
         *v = kk == 0 ? set.va : 0;
         *hi = kk == 0 ? VA_MODES - 1 : 1;
         return kk < 2;
+    }
+    if (page == PAGE_RPATCH) {                /* K1, K3: levers (up, down); K2 the intensity; K4 EVOLVE's rate (0: off) */
+        *v = kk == 0 ? rp_have_back : kk == 1 ? rp_int : kk == 2 ? 0 : rp_evolving ? rp_rate : 0;
+        *hi = kk == 1 ? 100 : kk == 3 ? (int32_t)EASEL_RP_RATES : 1;
+        return 1;
     }
     if (page == PAGE_EXPER) {                 /* K1: snapshot there (up: take, down: recall); K3: a lever */
         *v = kk == 0 ? ex_have : kk == 1 ? ex_amount : kk == 2 ? 0 : rnd_freeze;
@@ -2860,6 +3255,9 @@ static void home_turn(uint32_t kk, int32_t e) /* HOME's pages: K1..K4 turned e *
             else
                 va_preview_req = 1;
         }
+        return;
+    } else if (page == PAGE_RPATCH) {
+        rp_turn(kk, e);                       /* (its own messages) */
         return;
     } else if (page == PAGE_EXPER) {
         if (kk == 0) {                        /* up: take; down: recall (each says what it did, or asks) */
@@ -3148,6 +3546,7 @@ static int knob_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
     case PAGE_STORE:
     case PAGE_MACRO:
     case PAGE_EXPER:                         /* (EXPERIMENT was missing here: its caps showed OSC's RATIO .. AM) */
+    case PAGE_RPATCH:
     case PAGE_SETUP:
         return home_range(kk, v, lo, hi);
     case PAGE_PATCH:
@@ -3888,6 +4287,12 @@ static void algo_turn(int32_t e)              /* ALGO: the page's structural con
     int a = algo_knob();
     if (page == PAGE_PATTERN && ptn_stepping) {   /* a STEP take: silences (back: undo) */
         ptn_step_rest(e);
+        return;
+    }
+    if (page == PAGE_RPATCH) {                /* RANDOM PATCH: the profile, round */
+        rp_prof = (uint8_t)(((int32_t)rp_prof + e % (int32_t)EASEL_RP_PROFILES + (int32_t)EASEL_RP_PROFILES) %
+                            (int32_t)EASEL_RP_PROFILES);
+        app_say("PROFILE", easel_rp_name(rp_prof));
         return;
     }
     if (page == PAGE_MODOSC) {                /* the modulator's wave, round (as the main one's) */
@@ -4675,7 +5080,10 @@ static void pnl_footer(int all)
         text_set(c, "ALGO REST");                /* (a STEP take: ALGO's silences) */
     else if (m == M_SEQ)
         text_set(c, "SEQ STEP");
-    else if (algo_knob() >= 0 || m == M_OSC || m == M_ENV) {   /* ALGO: what it sets here, now */
+    else if (page == PAGE_RPATCH) {          /* (RANDOM PATCH: ALGO the profile) */
+        text_set(c, "ALGO ");
+        text_cat(c, easel_rp_name(rp_prof));
+    } else if (algo_knob() >= 0 || m == M_OSC || m == M_ENV) {   /* ALGO: what it sets here, now */
         text_set(c, "ALGO ");
         if (algo_knob() >= 0)
             knob_text(k_of(KM_ALGO), c + 5);
@@ -5966,6 +6374,64 @@ static void pm_box(uint32_t now, int all)
  * taken; MUTATE: the amount as a bar and a word (SUBTLE, MEDIUM, DEEP), the mutations since the snapshot; FREEZE: a
  * lamp (lit: on), ON / OFF, the four random values as they are (held still while on). A panel asking for its second
  * turn: framed red, TURN AGAIN */
+/* RANDOM PATCH: the profile and what it does now (EVOLVING and its rate, or READY), the cords (held ones: the player's,
+ * left alone by EVOLVE), what the knobs' other ways do (or the question waiting for its second turn, red); at the
+ * right the patch as the matrix has it now: the sources down (MODOSC .. PRESSURE), the destinations across (PITCH ..
+ * PERIOD), each cord a bar as wide as its depth, blue up, red down, grey switched off. (The whole field, to read
+ * and edit: the PATCH page) */
+static void rp_box(uint32_t now, int all)
+{
+    uint32_t h = 2166136261u, k;
+    int32_t armed = rp_armed(now), n = 0, held = 0, x, y;
+    char t[32], d[12];
+    for (k = 0; k < EASEL_PR_CORDS; k++) {
+        h = sig_mix(h, pat_state[k] | pat_src[k] << 2 | pat_dst[k] << 6 | (pat_depth[k] / 8) << 10);
+        n += pat_state[k] != PAT_EMPTY;
+        held += (int32_t)(rp_pin >> k & 1u) && pat_state[k] != PAT_EMPTY;
+    }
+    h = sig_mix(h, rp_prof | rp_evolving << 4 | rp_rate << 5 | armed << 9 | (armed ? rp_arm : 0) << 10 | rp_have_back << 12);
+    h = sig_mix(h, rp_int * 64 + held);
+    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
+        return;
+    scr.box = h;
+    scr.box_at = now;
+    cv_begin(SC_W, SC_H, C_ALU);
+    text_at(8, 5, &ES_B14, easel_rp_name(rp_prof), C_BLUE, 0);
+    int_text(rp_rate, d);                     /* (stopped: the rate the next start takes) */
+    text_set(t, rp_evolving ? "EVOLVING  RATE " : rp_int ? "READY  RATE " : "INTENSITY 0  RATE ");
+    text_cat(t, d);
+    text_at(8, 24, &ES_B10, t, rp_evolving ? C_RED : C_BLK, 0);
+    int_text(n, d);
+    text_set(t, d);
+    text_cat(t, n == 1 ? " CORD" : " CORDS");
+    if (held) {
+        int_text(held, d);
+        text_cat(t, ", ");
+        text_cat(t, d);
+        text_cat(t, " HELD");
+    }
+    text_at(8, 36, &ES_R10, t, C_BLUE, 0);
+    text_at(8, 47, &ES_R10, armed ? (rp_arm == RP_ARM_RESTORE ? "AGAIN: RESTORE" : "AGAIN: CLEAR")
+            : rp_have_back ? "DN: RESTORE, CLEAR" : "DN K3: CLEAR", armed ? C_RED : O_TICK, 0);   /* (K1, K3 down) */
+    cv_rect(118, 4, 1, SC_H - 8, O_GRID);
+    for (y = 0; y < (int32_t)EASEL_MX_SRC_COUNT; y++)   /* the grid: a point a pair */
+        for (x = 0; x < (int32_t)EASEL_MX_DST_COUNT; x++)
+            cv_rect(127 + 11 * x, 6 + 6 * y, 2, 2, O_TICK);
+    for (k = 0; k < EASEL_PR_CORDS; k++) {
+        int32_t s, q, v, z;
+        if (pat_state[k] == PAT_EMPTY)
+            continue;
+        s = clamp(pat_src[k], 0, EASEL_MX_SRC_COUNT - 1);
+        q = clamp(pat_dst[k], 0, EASEL_MX_DST_COUNT - 1);
+        v = pat_depth[k];
+        z = 3 + (v < 0 ? -v : v) * 7 / 100;   /* 3..10 pixels */
+        cv_rect(128 + 11 * q - z / 2, 5 + 6 * s, z, 4, pat_state[k] != PAT_ON ? O_TICK : v < 0 ? C_RED : C_BLUE);
+    }
+    box_frame();
+    ui_blit(SC_X, SC_Y);
+    scr.n_box++;
+}
+
 static void ex_box(uint32_t now, int all)
 {
     vis_t v;
@@ -7360,6 +7826,8 @@ static void screen(uint32_t now)
             ps_box(now, all);
         else if (page == PAGE_MACRO)
             pm_box(now, all);
+        else if (page == PAGE_RPATCH)
+            rp_box(now, all);
         else
             ex_box(now, all);
     } else if (m == M_OSC)
@@ -7408,6 +7876,7 @@ void app_frame(void)
     prm_sync();                              /* the knobs' steps into the bases, the macros onto them */
     pr_track();                              /* EDITED */
     pr_guard_frame(now);                     /* the edits' warning: ready, cancelled, gone */
+    rp_frame(now);                           /* RANDOM PATCH: other hands' edits taken, EVOLVE, the glides */
     if (po_on && (acts_other(PG_ENCS) != po_mark || (int32_t)(po_until - now) <= 0)) {
         po_on = 0;                           /* PRESET's overlay: another control (it has acted), or its time out */
         scr_again();
@@ -7559,11 +8028,17 @@ static int32_t fc_audit(int32_t n)
  * A/B copies are fm1-base's: these reach past them, to the app's own checks). pr_damage_rec U BYTE: user preset U's
  * record (1..64), one byte flipped, its CRC left; pr_newer_rec U: its version made newer (its CRC made right);
  * pr_damage_bank B: bank B's header (0..4); pr_damage_state: the state's last byte; pr_rescan: the flash read again */
-static uint32_t hx_mark[8];
+static uint32_t hx_mark[10];
 int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
 {
     int n;
     (void)c, (void)d;
+    if (!strcmp(cmd, "rp_seed")) {              /* rp_seed N: RANDOM PATCH's generator from N at its next first
+                                                 * operation (0: from the clock, as the device's) */
+        host_rp_seed = (uint32_t)strtoul(a, 0, 0);
+        rp_seeded = 0;
+        return 1;
+    }
     if (!strcmp(cmd, "boot_art")) {             /* boot_art on | off | seed N: BOOT ART at the boots to come (the host:
                                                  * off unless asked, the tests' boots as ever), its seed (a device's
                                                  * comes from the RAM, MASTER and the clock) */
@@ -7682,6 +8157,8 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         hx_mark[5] = man_ons;
         hx_mark[6] = arp_steps;               /* (the arpeggiator's steps: arp_steps_since) */
         hx_mark[7] = va_vt;                   /* (UNCERTAINTY's motion clock: va_vt_since) */
+        hx_mark[8] = rp_events;               /* (RANDOM PATCH's EVOLVE events: rp_events_since) */
+        hx_mark[9] = rp_steps;                /* (its glide steps written: rp_steps_since) */
         return 1;
     }
     if (!strcmp(cmd, "mut_seed")) {           /* mut_seed N: MUTATE's generator from N (reproducible variations) */
@@ -7736,6 +8213,14 @@ void app_host_reboot(void)
     va_gain = 1.0f;
     va_xy_k = 1.0f;
     ba_on = ba_done = 0;                      /* BOOT ART: at the next boot again */
+    rp_evolving = rp_have_back = rp_arm = rp_seeded = 0;   /* RANDOM PATCH: RAM only (EVOLVE off at power-on) */
+    rp_extern = 1;
+    rp_prof = 0;
+    rp_int = 50;
+    rp_rate = 3;
+    rp_pin = rp_ops = rp_events = rp_changes = rp_steps = 0;
+    memset(rp_w, 0, sizeof rp_w);
+    memset(rp_tgt, 0, sizeof rp_tgt);
     ex_have = ex_arm = 0;                     /* EXPERIMENT: RAM only, gone at power-off */
     ex_amount = 30;
     ex_count = ex_last = 0;
@@ -8073,6 +8558,51 @@ int app_expect(const char *what, int *got)
         *got = (int)(1.0f / va_xy_k + 0.5f);
     else if (!strcmp(what, "va_xy_len"))
         *got = (int)va_xy_len;
+    else if (!strcmp(what, "rp_prof"))       /* RANDOM PATCH: profile 0.., intensity, rate, EVOLVE on */
+        *got = rp_prof;
+    else if (!strcmp(what, "rp_int"))
+        *got = rp_int;
+    else if (!strcmp(what, "rp_rate"))
+        *got = rp_rate;
+    else if (!strcmp(what, "rp_evolving"))
+        *got = rp_evolving;
+    else if (!strcmp(what, "rp_cords") || !strcmp(what, "rp_tcords") || !strcmp(what, "rp_valid") ||
+             !strcmp(what, "rp_valid_prof") || !strcmp(what, "rp_moving") || !strcmp(what, "rp_crc") ||
+             !strcmp(what, "rp_back_crc")) {  /* the table's cords in use; the targets'; the table valid (the matrix's
+                                               * rules); the targets within the profile's caps too; cords still
+                                               * gliding; the table's CRC (16 bits); RESTORE's */
+        static easel_pr_cord_t c[EASEL_PR_CORDS];
+        uint32_t k, n = 0;
+        for (k = 0; k < EASEL_PR_CORDS; k++)
+            rp_read(k, &c[k]);
+        if (!strcmp(what, "rp_cords"))
+            *got = (int)easel_rp_count(c);
+        else if (!strcmp(what, "rp_tcords"))
+            *got = (int)easel_rp_count(rp_tgt);
+        else if (!strcmp(what, "rp_valid"))
+            *got = easel_rp_valid(c, EASEL_RP_PROFILES);
+        else if (!strcmp(what, "rp_valid_prof"))
+            *got = easel_rp_valid(rp_tgt, rp_prof);
+        else if (!strcmp(what, "rp_moving")) {
+            for (k = 0; k < EASEL_PR_CORDS; k++)
+                n += !rp_same(&c[k], &rp_tgt[k]);
+            *got = (int)n;
+        } else
+            *got = (int)(easel_pr_crc32((const uint8_t *)(what[3] == 'b' ? rp_back : c), sizeof c) & 0xFFFFu);
+    } else if (!strcmp(what, "rp_back"))     /* RESTORE has a patch; the question waiting (1 RESTORE, 2 CLEAR) */
+        *got = rp_have_back;
+    else if (!strcmp(what, "rp_arm"))
+        *got = rp_armed(plat_ms()) ? rp_arm : 0;
+    else if (!strcmp(what, "rp_pins"))       /* cords held (edited by hand while EVOLVE ran) */
+        *got = (int)__builtin_popcount(rp_pin);
+    else if (!strcmp(what, "rp_ops"))        /* operations; EVOLVE's events; cords changed; glide steps written */
+        *got = (int)rp_ops;
+    else if (!strcmp(what, "rp_events"))
+        *got = (int)rp_events;
+    else if (!strcmp(what, "rp_changes"))
+        *got = (int)rp_changes;
+    else if (!strcmp(what, "rp_steps"))
+        *got = (int)rp_steps;
     else if (!strcmp(what, "ba_on"))         /* BOOT ART up; its frames drawn; its pixels sent (k) */
         *got = ba_on;
     else if (!strcmp(what, "ba_frames"))
@@ -8113,6 +8643,10 @@ int app_expect(const char *what, int *got)
         *got = (int)(rnd.count - hx_mark[0]) - (int)(ptn_strikes - hx_mark[4]) - (int)(man_ons - hx_mark[5]);
     else if (!strcmp(what, "va_frames_since"))
         *got = (int)(va_frames - hx_mark[3]);
+    else if (!strcmp(what, "rp_events_since"))   /* RANDOM PATCH: EVOLVE's events since "mark" */
+        *got = (int)(rp_events - hx_mark[8]);
+    else if (!strcmp(what, "rp_steps_since"))    /* its glide steps written to the table since "mark" */
+        *got = (int)(rp_steps - hx_mark[9]);
     else if (!strcmp(what, "va_vt_since"))   /* UNCERTAINTY's motion clock, ms since "mark" (still while frozen) */
         *got = (int)(va_vt - hx_mark[7]);
     else if (!strcmp(what, "ex_crc16"))      /* the sound now as a preset: its CRC's low 16 bits (the name aside) */
