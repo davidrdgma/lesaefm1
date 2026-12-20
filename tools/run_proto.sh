@@ -79,7 +79,8 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
          easel_pattern_demo easel_pattern_edge easel_pf_visual
          easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls
-         easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_demo"
+         easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_demo
+         easel_rpatch_view easel_rpview_audio_switch easel_rpview_audio_still"
 mkdir -p app/build/host/factory                                     # (FACTORY COLLECTION 01's demonstrations)
 for f in app/tests/fixtures/legacy_*.img.gz; do                     # (9d2442f's flash, for easel_upgrade)
   gunzip -c "$f" > "build/$(basename "$f" .gz)"
@@ -321,6 +322,10 @@ python3 tools/analyse_level.py $H/rp_demo_rhythmic.wav from=200 min=-75: full=0:
 python3 tools/analyse_step.py $H/rp_demo_rhythmic.wav at=1000 ratio=:1.15
 python3 tools/analyse_level.py $H/rp_demo_noise.wav from=200 min=-65: full=0:0
 python3 tools/analyse_step.py $H/rp_demo_noise.wav at=1000 ratio=:4 span_ms=5:
+echo "RANDOM PATCH's two views: SELECT between them every half second while EVOLVE runs, or never: the same bytes;"
+echo "  sixteen cords after NOISE at rate 8, still: the field as a whole redraw draws it (no stale cable)"
+cmp $H/rpview_audio_switch.wav $H/rpview_audio_still.wav || { echo "FAIL: RANDOM PATCH's view changed the sound"; exit 1; }
+cmp $H/rv_noise16_a.png $H/rv_noise16_b.png || { echo "FAIL: the patch field: a stale cable"; exit 1; }
 echo "BOOT ART and the sound: the same MIDI notes from a boot, the art on (playing under them) or off: the same bytes"
 cmp $H/ba_audio_on.wav $H/ba_audio_off.wav || { echo "FAIL: BOOT ART changed the sound"; exit 1; }
 python3 tools/analyse_mix.py $H/ba_audio_on.wav full=0:0 lr=1:1
@@ -365,6 +370,7 @@ done
 torn build/easelproto_host_san build/san > /dev/null
 cmp build/san/va_audio_on.wav build/san/va_audio_off.wav || { echo "FAIL: san: VOLTAGE ART changed the sound"; exit 1; }
 cmp build/san/ba_audio_on.wav build/san/ba_audio_off.wav || { echo "FAIL: san: BOOT ART changed the sound"; exit 1; }
+cmp build/san/rpview_audio_switch.wav build/san/rpview_audio_still.wav || { echo "FAIL: san: RANDOM PATCH's view changed the sound"; exit 1; }
 echo "scripted runs: ok"
 echo "all ok. Listen: explorer.exe app/build/host  (demo_pf_press, demo_pf_porta, demo_pf_seqcont, demo_pf_arp .wav;"
 echo "  the pattern sequencer: demo_ptn_live, demo_ptn_step, demo_ptn_vseq, demo_ptn_manual .wav)"

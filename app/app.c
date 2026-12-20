@@ -2296,14 +2296,14 @@ static int km_find(uint32_t pg)               /* its row in KMAP, -1: none */
 }
 /* THE PANEL (phase 1 of the UX redesign; v1.0 task 02): a button a module, the module's pages on SELECT, the page's
  * structural control on ALGO (KMAP), presets on PRESET from anywhere.
- *   HOME  PERFORMANCE (the four macros), always; SELECT: MACROS (their targets; ALGO the macro), EXPERIMENT, RANDOM
- *         PATCH (ALGO the profile). SAVE AS
+ *   HOME  PERFORMANCE (the four macros), always; SELECT: MACROS (their targets; ALGO the macro), EXPERIMENT. SAVE AS
  *         (outside the round): SAVE held, or SAVE on a protected preset edited. (The PRESETS page is gone: PRESET
  *         browses, ALGO over its overlay jumps by category, REVERT is in the edits' warning)
  *   SEL   the oscillators: MAIN, MOD OSC (ALGO its wave), MOD DEST; ALGO the main wave (round) on MAIN and MOD DEST
  *   ENV   the envelope; ALGO its mode (SUSTAINED / TRANSIENT)
  *   LFO   the pulser (ALGO its mode), UNCERTAINTY (ALGO its trigger); LFO again: the pulser's manual trigger
- *   EDIT  the modulation matrix; ALGO the slot
+ *   EDIT  the modulation matrix: SELECT, the manual patch field (ALGO the slot) or RANDOM PATCH (ALGO the profile),
+ *         the same cables
  *   GLO   the mixer (DUAL LPG), KEYBOARD (portamento, glide, pressure, the sequencer's pitch), SETTINGS (VOLTAGE ART)
  *   ARP   the arpeggiator and the clock; ALGO the arpeggiator's mode
  *   SEQ   the five-stage sequencer: STEPS (ALGO the advance), STAGES (ALGO the stage); the pattern sequencer: PATTERN
@@ -2318,10 +2318,10 @@ static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", 
                                                  "SEQUENCER", "SPRING REVERB", "ARPEGGIATOR", "MODULATION PATCH", "HOME"};
 static const uint8_t MODULE_PAGES[MODULES][5] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV},
                                                  {PAGE_MIX, PAGE_PERF, PAGE_SETUP}, {PAGE_PULSE, PAGE_ROUTE},
-                                                 {PAGE_SEQ, PAGE_STAGES, PAGE_PATTERN}, {PAGE_RVB}, {PAGE_CLOCK}, {PAGE_PATCH},
-                                                 {PAGE_HOME, PAGE_MACRO, PAGE_EXPER, PAGE_RPATCH, PAGE_STORE}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 5};
-static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 4};   /* the pages SELECT goes round (not SAVE AS) */
+                                                 {PAGE_SEQ, PAGE_STAGES, PAGE_PATTERN}, {PAGE_RVB}, {PAGE_CLOCK},
+                                                 {PAGE_PATCH, PAGE_RPATCH}, {PAGE_HOME, PAGE_MACRO, PAGE_EXPER, PAGE_STORE}};
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 3, 1, 1, 2, 4};
+static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 3, 1, 1, 2, 3};   /* the pages SELECT goes round (not SAVE AS) */
 static const uint8_t MODULE_BUTTON[MODULES] = {B_SEL, B_ENV, B_GLO, B_LFO, B_SEQ, B_FX, B_ARP, B_EDIT, B_HOME};
 static uint8_t mod_last[MODULES] = {PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_SEQ, PAGE_RVB, PAGE_CLOCK, PAGE_PATCH,
                                     PAGE_HOME};   /* the page each module was last on */
@@ -2713,7 +2713,7 @@ static void ex_mutate(void)
     app_say("MUTATED", t);
 }
 
-/* RANDOM PATCH (v1.0, task 04: EXPERIMENT's second page, after it on SELECT): the matrix's routing made, varied and
+/* RANDOM PATCH (v1.0, tasks 04, 05: EDIT's second page, the patch field's generative view): the matrix's routing made, varied and
  * evolved by chance with a character (core/easel_rpatch: its own generator, five profiles), never a parameter.
  *   ALGO      the PROFILE: ORGANIC, RHYTHMIC, CHAOTIC, DRONE, NOISE (round)
  *   K1        up: GENERATE, a new patch (the whole table); down: RESTORE, the patch before RANDOM PATCH's operations
@@ -3365,7 +3365,8 @@ static void knob_text(uint32_t k, char *b)   /* the page's knob k (EN_K1..EN_K4 
         }
         return;
     }
-    if (module_of(page) == M_HOME || page == PAGE_SETUP) {   /* PERFORMANCE, SAVE AS, MACROS, EXPERIMENT,
+    if (module_of(page) == M_HOME || page == PAGE_SETUP || page == PAGE_RPATCH) {   /* PERFORMANCE, SAVE AS, MACROS,
+                                                                                      * EXPERIMENT, RANDOM PATCH,
                                                                * SETTINGS */
         home_text(k - (uint32_t)EN_K1, b);
         return;
@@ -3578,7 +3579,7 @@ static int knob_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
 static void knob_turn(uint32_t k, int32_t e) /* the page's knob k turned e detents (mod_turn, algo_turn) */
 {
     char t[12];
-    if (module_of(page) == M_HOME || page == PAGE_SETUP) {   /* (their own messages) */
+    if (module_of(page) == M_HOME || page == PAGE_SETUP || page == PAGE_RPATCH) {   /* (their own messages) */
         home_turn(k - (uint32_t)EN_K1, e);
         return;
     } else if (page == PAGE_PATTERN) {       /* (not during a take: its clock and grid hold still) */
@@ -5604,10 +5605,9 @@ static void rvb_box(uint32_t now, int all)
  * drop, a pull: half a second at most) only the rows they cover between the names, 25 times a second; otherwise only a
  * lamp that moved a step, its 11 x 11 pixels (the same drawing, clipped to them: the same pixels as a whole redraw).
  * All in the main loop, from fixed arrays; the audio interrupt does nothing for it. */
-#define PF_X 10                               /* the field on the screen, and its size */
+#define PF_X 10                               /* the field on the screen, and its size (its height: the view's) */
 #define PF_Y 32
 #define PF_W 220
-#define PF_H 86
 #define PF_SJ 67                              /* the sources' jacks (column of their centres), names right-aligned to */
 #define PF_SN 57
 #define PF_DJ 153                             /* the destinations' jacks, names from */
@@ -5621,16 +5621,23 @@ typedef struct {
     int32_t sel;
 } pf_t;
 static int32_t pf_ox;                         /* the field's column at the canvas's left (0, or a lamp's box) */
+/* the field's height and its jacks' rows: the PATCH page's (86 rows, the knobs' sliders under it) or RANDOM PATCH's
+ * (144: the cables the picture, a compact strip under it); the same drawing, the same cables, scaled in rows only */
+typedef struct { int32_t h, sy0, ss, dy0, ds; } pf_geom_t;
+static const pf_geom_t PF_G_EDIT = {86, 6, 9, 7, 10}, PF_G_RP = {144, 11, 15, 12, 17};
+static const pf_geom_t *pf_g = &PF_G_EDIT;
+#define PF_H (pf_g->h)
 
-static int32_t pf_sy(int32_t s) { return 6 + 9 * s; }       /* a source's row (its jack's centre), in the field */
-static int32_t pf_dy(int32_t d) { return 7 + 10 * d; }      /* a destination's */
+static int32_t pf_sy(int32_t s) { return pf_g->sy0 + pf_g->ss * s; }   /* a source's row (its jack's centre), in the
+                                                                        * field */
+static int32_t pf_dy(int32_t d) { return pf_g->dy0 + pf_g->ds * d; }   /* a destination's */
 static int pf_live(const pf_t *p, int32_t i) { return p->state[i] == PAT_ON && !p->dup[i]; }   /* it adds */
 static uint16_t pf_pol(int32_t depth) { return depth > 0 ? C_RED : depth < 0 ? C_NEG : C_BLK; }
 
-static void pf_take(pf_t *p)                  /* the table, once, for the frame */
+static void pf_take(pf_t *p)                  /* the table, once, for the frame (RANDOM PATCH: no slot picked, -1) */
 {
     int32_t i;
-    p->sel = clamp(pat_sel, 0, (int32_t)EASEL_MX_SLOTS - 1);
+    p->sel = page == PAGE_RPATCH ? -1 : clamp(pat_sel, 0, (int32_t)EASEL_MX_SLOTS - 1);
     for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
         p->src[i] = (int8_t)clamp(pat_src[i], 0, EASEL_MX_SRC_COUNT - 1);
         p->dst[i] = (int8_t)clamp(pat_dst[i], 0, EASEL_MX_DST_COUNT - 1);
@@ -5798,8 +5805,8 @@ static float pf_drop_m(uint32_t dt)           /* the sag's multiple dt ms into a
 
 static void pf_render(int32_t ox, int32_t oy, int32_t w, int32_t h, const pf_t *p, const int8_t *lamp, uint32_t now)
 {                                             /* the field's pixels ox..ox+w-1, oy..oy+h-1 onto the canvas */
-    int32_t i, pass, sel = p->sel, has = p->state[sel] != PAT_EMPTY;
-    int32_t ss = p->src[sel], sd = p->dst[sel];
+    int32_t i, pass, sel = p->sel, has = sel >= 0 && p->state[sel] != PAT_EMPTY;   /* (sel -1: none picked) */
+    int32_t ss = has ? p->src[sel] : 0, sd = has ? p->dst[sel] : 0;
     uint8_t s_in[EASEL_MX_SRC_COUNT], d_in[EASEL_MX_DST_COUNT];
     uint16_t d_col[EASEL_MX_DST_COUNT];
     uint16_t ring = PF_SRC_C[ss];
@@ -5860,7 +5867,7 @@ static void pf_render(int32_t ox, int32_t oy, int32_t w, int32_t h, const pf_t *
             text_at(PF_DN - pf_ox, pf_dy(i) - cap_h(f) / 2, f, easel_mx_dst_info((uint32_t)i)->name,
                     has && i == sd ? C_BLK : C_BLUE, 0);
         }
-    {                                         /* the tag, at the picked cable's middle: its depth (OFF, DUP), or EMPTY */
+    if (sel >= 0) {                           /* the tag, at the picked cable's middle: its depth (OFF, DUP), or EMPTY */
         char t[24], n[12];
         int32_t cx = (PF_SJ + PF_DJ) / 2, cy, tw, th = cap_h(&ES_B10) + 6;
         cy = has ? (int32_t)(0.25f * (csel.y0 + 2.0f * csel.yc + csel.y1) + 0.5f) : PF_H / 2;
@@ -5891,6 +5898,7 @@ static void pf_render(int32_t ox, int32_t oy, int32_t w, int32_t h, const pf_t *
 
 static void pf_static(void)                   /* a new page: the names over the knobs, the margins */
 {
+    pf_g = &PF_G_EDIT;                        /* (the PATCH page's field) */
     pnl_labels_draw();
     lcd_fill(0, PF_Y, PF_X, 120 - PF_Y, C_ALU);
     lcd_fill(PF_X + PF_W, PF_Y, 240 - PF_X - PF_W, 120 - PF_Y, C_ALU);
@@ -5904,9 +5912,10 @@ static void pf_footer(const pf_t *p, int all) /* rows 229..239: the module, the 
 {
     char t[24], n[12], sig[40];
     int32_t i;
-    text_set(t, "PATCH SLOT ");
+    text_set(t, p->sel < 0 ? "RANDOM PATCH" : "PATCH SLOT ");
     int_text(p->sel + 1, n);
-    text_cat(t, n);
+    if (p->sel >= 0)
+        text_cat(t, n);
     text_set(sig, "PF");                      /* its signature: each slot's look, the one picked */
     for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
         char c[2] = {'e', 0};
@@ -5987,62 +5996,82 @@ static void pf_span(int32_t k, int32_t s, int32_t d, int32_t *y0, int32_t *y1)  
     *y1 = hi + 8 > *y1 ? hi + 8 : *y1;
 }
 
+/* the field, each frame: the view's geometry; whole (in strips of 120 rows at most: the canvas) when a route, a state
+ * or the slot picked changes, 25 a second at most; while cords move (a drop, a pull), or when only depths changed
+ * (RANDOM PATCH's glides, K3: no route changed, nothing restarts) only the rows of the cords concerned, between the
+ * names (the same drawing, clipped: the same pixels as a whole redraw), 25 a second at most; else a lamp's box */
+static int8_t pf_dep[EASEL_MX_SLOTS];         /* each cord's depth as last drawn */
+static void pf_rows_drawn(const pf_t *p, const int8_t *lamp, int32_t oy, int32_t hh)   /* what those rows now show */
+{
+    int32_t i;
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++)
+        pf_dep[i] = p->depth[i];
+    for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++)
+        if (pf_dy(i) - PF_LB >= oy && pf_dy(i) + PF_LB < oy + hh)
+            scr.pf_lamp[i] = lamp[i];
+}
 static void pf_box(uint32_t now, int all)
 {
     pf_t p;
     vis_t v;
     int8_t lamp[EASEL_MX_DST_COUNT];
     uint32_t h = 2166136261u;
-    int32_t i, moved = 0, moving;
+    int32_t i, moved = 0, moving, dep = 0;
+    pf_g = page == PAGE_RPATCH ? &PF_G_RP : &PF_G_EDIT;
     pf_take(&p);
     vis_take(&v);
     for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++) {   /* the lamps: the snapshot's sums, in steps (none yet: dark) */
         float x = (v.valid & VIS_MX) ? fm_clampf(v.mxo[i], -1.0f, 1.0f) * (float)PF_LAMP : 0.0f;
         lamp[i] = (int8_t)(x < 0.0f ? x - 0.5f : x + 0.5f);
     }
-    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++)
-        h = sig_mix(h, p.state[i] == PAT_EMPTY ? -1 : p.src[i] | p.dst[i] << 4 | (p.depth[i] + 128) << 8 | p.state[i] << 16);
+    for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {   /* the routes, the states, the slot picked (not the depths) */
+        h = sig_mix(h, p.state[i] == PAT_EMPTY ? -1 : p.src[i] | p.dst[i] << 4 | p.state[i] << 16);
+        dep |= p.state[i] != PAT_EMPTY && p.depth[i] != pf_dep[i];
+    }
     h = sig_mix(h, p.sel);
-    if (all || h != scr.box) {                /* the table or the slot changed: the field whole */
+    if (all || h != scr.box) {                /* a route, a state or the slot changed: the field whole */
+        int32_t oy;
         if (!all && now - scr.pf_at < SCOPE_MS)
             return;                           /* (soon: no lamp meanwhile, it would show the table ahead of the rest) */
         pf_moving = (uint8_t)pf_motion(&p, now, all);
         scr.box = h;
         scr.pf_at = scr.lamp_at = pf_anim_at = now;
         pf_footer(&p, all);                   /* (the footer with the field: they show one table) */
-        pf_render(0, 0, PF_W, PF_H, &p, lamp, now);
-        ui_blit(PF_X, PF_Y);
-        for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++)
-            scr.pf_lamp[i] = lamp[i];
-        scr.pf_px += PF_W * PF_H;
+        for (oy = 0; oy < PF_H; oy += 120) {
+            int32_t hh = PF_H - oy < 120 ? PF_H - oy : 120;
+            pf_render(0, oy, PF_W, hh, &p, lamp, now);
+            ui_blit(PF_X, PF_Y + (uint32_t)oy);
+        }
+        pf_rows_drawn(&p, lamp, 0, PF_H);
+        scr.pf_px += PF_W * (uint32_t)PF_H;
         scr.n_pf++;
         scr.n_box++;
         return;
     }
     moving = pf_motion(&p, now, 0);
-    if ((moving || pf_moving) && now - pf_anim_at >= SCOPE_MS) {   /* cords moving (or just come to rest): only the
-                                                                  * rows they cover, 25 times a second at most */
-        int32_t y0 = PF_H, y1 = -1, oy, hh;
+    if ((moving || pf_moving || dep) && now - pf_anim_at >= SCOPE_MS) {   /* cords moving (or just come to rest), or
+                                                                         * depths changed: only the rows they cover */
+        int32_t y0 = PF_H, y1 = -1, oy, hh, settle = !moving && pf_moving;
         for (i = 0; i < (int32_t)EASEL_MX_SLOTS; i++) {
-            if (pf_an[i].drop || (!moving && p.state[i] != PAT_EMPTY))
+            if (pf_an[i].drop || (settle && p.state[i] != PAT_EMPTY) ||
+                (p.state[i] != PAT_EMPTY && p.depth[i] != pf_dep[i]))
                 pf_span(i, p.src[i], p.dst[i], &y0, &y1);
-            if (pf_an[i].pull || !moving)
+            if (pf_an[i].pull || settle)
                 pf_span(i, pf_an[i].gsrc, pf_an[i].gdst, &y0, &y1);
         }
-        if (!moving)                          /* (at rest: the whole field once, as a still page draws it) */
+        if (settle)                           /* (at rest: the whole field once, as a still page draws it) */
             y0 = 0, y1 = PF_H - 1;
         oy = clamp(y0, 0, PF_H - 1);
         hh = clamp(y1, 0, PF_H - 1) - oy + 1;
         pf_render(PF_SJ - 9, oy, PF_DJ - PF_SJ + 19, hh, &p, lamp, now);   /* (between the names: the jacks, the cords,
                                                                               * the tag) */
         ui_blit(PF_X + PF_SJ - 9, PF_Y + (uint32_t)oy);
+        pf_footer(&p, 0);                     /* (a depth's sign: its slot's square) */
+        pf_rows_drawn(&p, lamp, oy, hh);
         scr.pf_px += (PF_DJ - PF_SJ + 19) * (uint32_t)hh;
         scr.n_pfa++;
         pf_anim_at = now;
         pf_moving = (uint8_t)moving;
-        if (!moving)
-            for (i = 0; i < (int32_t)EASEL_MX_DST_COUNT; i++)
-                scr.pf_lamp[i] = lamp[i];
         return;
     }
     if (now - scr.lamp_at < SCOPE_MS)
@@ -6059,6 +6088,117 @@ static void pf_box(uint32_t now, int all)
     }
     if (moved)
         scr.lamp_at = now;
+}
+
+/* RANDOM PATCH, the generative view of the patch field (EDIT, SELECT: the manual PATCH page and this one show the same
+ * matrix, the same cables): the field taller (PF_G_RP: rows 32..175, the cables the picture), no cord picked (no slot
+ * edited here: the cables as they are), and under it, in place of the sliders, a strip (rows 176..228): the profile
+ * (ALGO) and the cords (HELD: the player's, left alone by EVOLVE); then the knobs, each its name over its value, in
+ * line with the knobs below the screen: K1 GENERATE (down: RESTORE, a second turn: its question red), K2 INTENSITY,
+ * K3 MUTATE (down: CLEAR, the same), K4 EVOLVE (ON red, OFF) and its RATE. Drawn when what it shows changes. */
+#define RP_STRIP_Y 176
+#define RP_STRIP_H 53
+static void rp_static(void)                   /* a new page: the field's margins (the strip: rp_strip, whole) */
+{
+    lcd_fill(0, PF_Y, PF_X, RP_STRIP_Y - PF_Y, C_ALU);
+    lcd_fill(PF_X + PF_W, PF_Y, 240 - PF_X - PF_W, RP_STRIP_Y - PF_Y, C_ALU);
+    scr.px += 2u * 10u * (uint32_t)(RP_STRIP_Y - PF_Y);
+}
+
+static void rp_text(int32_t cx, int32_t y, const felucca_font_t *f, const char *t, uint16_t c)   /* centred on cx,
+                                              * within the panel's margins (10..230) */
+{
+    int32_t w = text_w(f, t);
+    cx = cx - w / 2 < 10 ? 10 + w / 2 : cx + (w + 1) / 2 > 230 ? 230 - (w + 1) / 2 : cx;
+    text_at(cx, y, f, t, c, 1);
+}
+
+static void rp_strip(uint32_t now, int all)
+{
+    static char sig_was[64];
+    char sig[64], t[24], d[12];
+    int32_t armed = rp_armed(now), n = 0, held = 0, k;
+    static const char *const NAME[4] = {"GENERATE", "INTENSITY", "MUTATE", "EVOLVE"};
+    for (k = 0; k < (int32_t)EASEL_PR_CORDS; k++) {
+        n += pat_state[k] != PAT_EMPTY;
+        held += (int32_t)(rp_pin >> k & 1u) && pat_state[k] != PAT_EMPTY;
+    }
+    sig[0] = (char)('A' + rp_prof);
+    sig[1] = (char)('A' + (armed ? rp_arm : 0));
+    sig[2] = (char)('A' + rp_evolving);
+    sig[3] = (char)('A' + rp_rate);
+    sig[4] = (char)('A' + n);
+    sig[5] = (char)('A' + held);
+    sig[6] = (char)('A' + rp_have_back);
+    int_text(rp_int, sig + 7);
+    if (!all && text_same(sig, sig_was))
+        return;
+    text_set(sig_was, sig);
+    cv_begin(240, RP_STRIP_H, C_ALU);
+    cv_rect(10, 0, 220, 1, C_BLUE);
+    text_at(10, 5 + cap_h(&ES_B12) - cap_h(&ES_R10), &ES_R10, "ALGO", O_TICK, 0);   /* the profile, ALGO's */
+    text_at(14 + text_w(&ES_R10, "ALGO"), 5, &ES_B12, easel_rp_name(rp_prof), C_BLUE, 0);
+    int_text(n, d);
+    text_set(t, d);
+    text_cat(t, n == 1 ? " CORD" : " CORDS");
+    if (held) {
+        int_text(held, d);
+        text_cat(t, ", ");
+        text_cat(t, d);
+        text_cat(t, " HELD");
+    }
+    text_at(230, 5 + cap_h(&ES_B12) - cap_h(&ES_B10), &ES_B10, t, C_BLUE, 2);
+    {                                         /* the names: each over its knob, a pair that would touch (5 pixels at
+                                              * least between) spread apart, within the margins */
+        int32_t x[4], w[4], pass, j;
+        for (k = 0; k < 4; k++) {
+            w[k] = text_w(&ES_R10, NAME[k]);
+            x[k] = O_COL_X + O_COL_W * k + O_COL_W / 2 - w[k] / 2;
+        }
+        for (pass = 0; pass < 4; pass++) {
+            for (j = 0; j < 3; j++) {
+                int32_t over = x[j] + w[j] + 5 - x[j + 1];
+                if (over > 0) {
+                    x[j] -= over / 2;
+                    x[j + 1] += over - over / 2;
+                }
+            }
+            x[0] = x[0] < 10 ? 10 : x[0];
+            x[3] = x[3] + w[3] > 230 ? 230 - w[3] : x[3];
+        }
+        for (k = 0; k < 4; k++)
+            text_at(x[k], 20, &ES_R10, NAME[k], C_BLUE, 0);
+    }
+    for (k = 0; k < 4; k++) {                 /* the knobs' values, in line with their own below the screen */
+        int32_t cx = O_COL_X + O_COL_W * k + O_COL_W / 2;
+        const char *val, *sub = "";
+        uint16_t vc = C_BLK;
+        if (k == 0) {
+            val = armed && rp_arm == RP_ARM_RESTORE ? "RESTORE?" : "TURN UP";
+            vc = armed && rp_arm == RP_ARM_RESTORE ? C_RED : C_BLK;
+            sub = rp_have_back ? "DN RESTORE" : "";
+        } else if (k == 1) {
+            int_text(rp_int, t);
+            text_cat(t, "%");
+            val = t;
+        } else if (k == 2) {
+            val = armed && rp_arm == RP_ARM_CLEAR ? "CLEAR?" : "TURN UP";
+            vc = armed && rp_arm == RP_ARM_CLEAR ? C_RED : C_BLK;
+            sub = "DN CLEAR";
+        } else {
+            val = rp_evolving ? "ON" : "OFF";
+            vc = rp_evolving ? C_RED : C_BLK;
+            int_text(rp_rate, d);
+            text_set(t + 12, "RATE ");
+            text_cat(t + 12, d);
+            sub = t + 12;
+        }
+        rp_text(cx, 31, text_w(&ES_B12, val) <= O_COL_W - 2 ? &ES_B12 : &ES_B10, val, vc);
+        if (sub[0])
+            rp_text(cx, 44, &ES_R10, sub, k == 3 ? C_BLK : O_TICK);
+    }
+    ui_blit(0, RP_STRIP_Y);
+    scr.px += 240u * RP_STRIP_H;
 }
 
 /* HOME, the performance screen (at boot, and from anywhere with HOME): the instrument at a glance and four knobs to play
@@ -6374,64 +6514,6 @@ static void pm_box(uint32_t now, int all)
  * taken; MUTATE: the amount as a bar and a word (SUBTLE, MEDIUM, DEEP), the mutations since the snapshot; FREEZE: a
  * lamp (lit: on), ON / OFF, the four random values as they are (held still while on). A panel asking for its second
  * turn: framed red, TURN AGAIN */
-/* RANDOM PATCH: the profile and what it does now (EVOLVING and its rate, or READY), the cords (held ones: the player's,
- * left alone by EVOLVE), what the knobs' other ways do (or the question waiting for its second turn, red); at the
- * right the patch as the matrix has it now: the sources down (MODOSC .. PRESSURE), the destinations across (PITCH ..
- * PERIOD), each cord a bar as wide as its depth, blue up, red down, grey switched off. (The whole field, to read
- * and edit: the PATCH page) */
-static void rp_box(uint32_t now, int all)
-{
-    uint32_t h = 2166136261u, k;
-    int32_t armed = rp_armed(now), n = 0, held = 0, x, y;
-    char t[32], d[12];
-    for (k = 0; k < EASEL_PR_CORDS; k++) {
-        h = sig_mix(h, pat_state[k] | pat_src[k] << 2 | pat_dst[k] << 6 | (pat_depth[k] / 8) << 10);
-        n += pat_state[k] != PAT_EMPTY;
-        held += (int32_t)(rp_pin >> k & 1u) && pat_state[k] != PAT_EMPTY;
-    }
-    h = sig_mix(h, rp_prof | rp_evolving << 4 | rp_rate << 5 | armed << 9 | (armed ? rp_arm : 0) << 10 | rp_have_back << 12);
-    h = sig_mix(h, rp_int * 64 + held);
-    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
-        return;
-    scr.box = h;
-    scr.box_at = now;
-    cv_begin(SC_W, SC_H, C_ALU);
-    text_at(8, 5, &ES_B14, easel_rp_name(rp_prof), C_BLUE, 0);
-    int_text(rp_rate, d);                     /* (stopped: the rate the next start takes) */
-    text_set(t, rp_evolving ? "EVOLVING  RATE " : rp_int ? "READY  RATE " : "INTENSITY 0  RATE ");
-    text_cat(t, d);
-    text_at(8, 24, &ES_B10, t, rp_evolving ? C_RED : C_BLK, 0);
-    int_text(n, d);
-    text_set(t, d);
-    text_cat(t, n == 1 ? " CORD" : " CORDS");
-    if (held) {
-        int_text(held, d);
-        text_cat(t, ", ");
-        text_cat(t, d);
-        text_cat(t, " HELD");
-    }
-    text_at(8, 36, &ES_R10, t, C_BLUE, 0);
-    text_at(8, 47, &ES_R10, armed ? (rp_arm == RP_ARM_RESTORE ? "AGAIN: RESTORE" : "AGAIN: CLEAR")
-            : rp_have_back ? "DN: RESTORE, CLEAR" : "DN K3: CLEAR", armed ? C_RED : O_TICK, 0);   /* (K1, K3 down) */
-    cv_rect(118, 4, 1, SC_H - 8, O_GRID);
-    for (y = 0; y < (int32_t)EASEL_MX_SRC_COUNT; y++)   /* the grid: a point a pair */
-        for (x = 0; x < (int32_t)EASEL_MX_DST_COUNT; x++)
-            cv_rect(127 + 11 * x, 6 + 6 * y, 2, 2, O_TICK);
-    for (k = 0; k < EASEL_PR_CORDS; k++) {
-        int32_t s, q, v, z;
-        if (pat_state[k] == PAT_EMPTY)
-            continue;
-        s = clamp(pat_src[k], 0, EASEL_MX_SRC_COUNT - 1);
-        q = clamp(pat_dst[k], 0, EASEL_MX_DST_COUNT - 1);
-        v = pat_depth[k];
-        z = 3 + (v < 0 ? -v : v) * 7 / 100;   /* 3..10 pixels */
-        cv_rect(128 + 11 * q - z / 2, 5 + 6 * s, z, 4, pat_state[k] != PAT_ON ? O_TICK : v < 0 ? C_RED : C_BLUE);
-    }
-    box_frame();
-    ui_blit(SC_X, SC_Y);
-    scr.n_box++;
-}
-
 static void ex_box(uint32_t now, int all)
 {
     vis_t v;
@@ -7797,6 +7879,8 @@ static void screen(uint32_t now)
         scr.n_full++;
         if (m == M_HOME)
             hm_static();
+        else if (page == PAGE_RPATCH)
+            rp_static();
         else if (m == M_PATCH)
             pf_static();
         else
@@ -7815,10 +7899,13 @@ static void screen(uint32_t now)
     }
     if (m != M_PATCH)
         pnl_footer(all);
-    pnl_sliders(all);
-    if (m == M_PATCH)
+    if (page != PAGE_RPATCH)                  /* (RANDOM PATCH: its strip, not the sliders) */
+        pnl_sliders(all);
+    if (m == M_PATCH) {                       /* the field (both views); RANDOM PATCH's strip */
         pf_box(now, all);
-    else if (m == M_HOME) {                   /* the band; the display of the page shown */
+        if (page == PAGE_RPATCH)
+            rp_strip(now, all);
+    } else if (m == M_HOME) {                   /* the band; the display of the page shown */
         hm_band(all);
         if (page == PAGE_HOME)
             hm_box(now, all);
@@ -7826,8 +7913,6 @@ static void screen(uint32_t now)
             ps_box(now, all);
         else if (page == PAGE_MACRO)
             pm_box(now, all);
-        else if (page == PAGE_RPATCH)
-            rp_box(now, all);
         else
             ex_box(now, all);
     } else if (m == M_OSC)
@@ -8028,7 +8113,7 @@ static int32_t fc_audit(int32_t n)
  * A/B copies are fm1-base's: these reach past them, to the app's own checks). pr_damage_rec U BYTE: user preset U's
  * record (1..64), one byte flipped, its CRC left; pr_newer_rec U: its version made newer (its CRC made right);
  * pr_damage_bank B: bank B's header (0..4); pr_damage_state: the state's last byte; pr_rescan: the flash read again */
-static uint32_t hx_mark[10];
+static uint32_t hx_mark[13];
 int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
 {
     int n;
@@ -8159,6 +8244,9 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         hx_mark[7] = va_vt;                   /* (UNCERTAINTY's motion clock: va_vt_since) */
         hx_mark[8] = rp_events;               /* (RANDOM PATCH's EVOLVE events: rp_events_since) */
         hx_mark[9] = rp_steps;                /* (its glide steps written: rp_steps_since) */
+        hx_mark[10] = scr.n_pf;               /* (the patch field: drawn whole, its rows only, its pixels: pf_*_since) */
+        hx_mark[11] = scr.n_pfa;
+        hx_mark[12] = scr.pf_px;
         return 1;
     }
     if (!strcmp(cmd, "mut_seed")) {           /* mut_seed N: MUTATE's generator from N (reproducible variations) */
@@ -8645,6 +8733,12 @@ int app_expect(const char *what, int *got)
         *got = (int)(va_frames - hx_mark[3]);
     else if (!strcmp(what, "rp_events_since"))   /* RANDOM PATCH: EVOLVE's events since "mark" */
         *got = (int)(rp_events - hx_mark[8]);
+    else if (!strcmp(what, "pf_full_since"))   /* the patch field since "mark": whole, rows only, pixels / 100 */
+        *got = (int)(scr.n_pf - hx_mark[10]);
+    else if (!strcmp(what, "pf_rows_since"))
+        *got = (int)(scr.n_pfa - hx_mark[11]);
+    else if (!strcmp(what, "pf_px_since"))
+        *got = (int)((scr.pf_px - hx_mark[12]) / 100u);
     else if (!strcmp(what, "rp_steps_since"))    /* its glide steps written to the table since "mark" */
         *got = (int)(rp_steps - hx_mark[9]);
     else if (!strcmp(what, "va_vt_since"))   /* UNCERTAINTY's motion clock, ms since "mark" (still while frozen) */

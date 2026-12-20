@@ -6,7 +6,7 @@
 # store_writes / pr_writes: no flash written (no SAVE here). mut_seed N: MUTATE's generator from N. Screenshots ui_ex_*.
 wait 600
 expect page 13
-spin SELECT -2
+spin SELECT -1
 wait 100
 expect page 17
 expect ex_have 0
@@ -213,11 +213,11 @@ spin K4 1
 wait 100
 expect frozen 1
 shot ui_ex_freeze.png
-spin SELECT 2
+spin SELECT 1
 wait 200
 expect page 13
 shot ui_home_frozen.png
-spin SELECT -2
+spin SELECT -1
 spin K4 -1
 wait 100
 expect frozen 0

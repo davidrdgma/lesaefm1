@@ -1,5 +1,5 @@
-# EASEL RANDOM PATCH (v1.0, task 04): EXPERIMENT's second page (HOME, SELECT: PERFORMANCE, MACROS, EXPERIMENT, RANDOM
-# PATCH = page 20). ALGO the profile (0 ORGANIC, 1 RHYTHMIC, 2 CHAOTIC, 3 DRONE, 4 NOISE); K1 up GENERATE, down RESTORE
+# EASEL RANDOM PATCH (v1.0, tasks 04, 05): EDIT's second page, the patch field's generative view (EDIT, SELECT: the
+# manual PATCH page 10, RANDOM PATCH page 20; EDIT again: the one last shown). ALGO the profile (0 ORGANIC, 1 RHYTHMIC, 2 CHAOTIC, 3 DRONE, 4 NOISE); K1 up GENERATE, down RESTORE
 # (a second turn); K2 INTENSITY; K3 up MUTATE, down CLEAR (a second turn); K4 EVOLVE (up: on and faster, down: off at
 # once). rp_seed N: its generator fixed. rp_cords: the table's cords; rp_tcords: where they are going; rp_moving:
 # cords still gliding; rp_valid: the table valid (ranges, no pair twice); rp_valid_prof: within the profile's caps too;
@@ -11,8 +11,8 @@ rp_seed 1234
 wait 600
 expect rp_cords 0
 expect rp_evolving 0
-tap HOME
-spin SELECT -1
+tap EDIT
+spin SELECT 1
 wait 30
 expect page 20
 said RANDOM PATCH
@@ -234,13 +234,12 @@ spin K1 1
 wait 1000
 spin K4 3
 wait 100
-tap EDIT
+spin SELECT 1
 wait 30
 expect page 10
 spin K3 7
 wait 30
 expect rp_pins 1
-tap HOME
 spin SELECT -1
 wait 30
 expect page 20
@@ -275,7 +274,7 @@ expect page 17
 spin K1 1
 wait 30
 said SNAPSHOT
-spin SELECT 1
+tap EDIT
 wait 30
 expect page 20
 spin K1 1
@@ -283,7 +282,8 @@ wait 1000
 spin K4 3
 wait 2000
 expect rp_evolving 1
-spin SELECT -1
+tap HOME
+spin SELECT 2
 wait 30
 expect page 17
 spin K1 -1
@@ -293,7 +293,7 @@ wait 300
 expect ex_recalls 1
 expect rp_evolving 0
 expect rp_moving 0
-spin SELECT 1
+tap EDIT
 wait 30
 expect page 20
 
@@ -309,9 +309,9 @@ tap SAVE
 wait 100
 expect pr_kind 2
 expect pr_mod 0
-tap HOME
-spin SELECT -1
+tap EDIT
 wait 30
+expect page 20
 spin K4 1
 wait 3000
 expect rp_evolving 1
@@ -327,10 +327,12 @@ expect rp_events_since 0
 expect pr_mod 0
 
 # 11. rapid and mixed gestures: GENERATE again and again (each a patch, valid); K1 down then K3 down (each its own
-#     question: the second never confirms the first); PRESET turned under a question: it goes
-tap HOME
-spin SELECT -1
+#     question: the second never confirms the first); PRESET turned under a question: it goes (after a power-on:
+#     EDIT opens its first page, the manual one; SELECT: RANDOM PATCH)
+tap EDIT
+spin SELECT 1
 wait 30
+expect page 20
 spin K1 1
 wait 16
 spin K1 1
@@ -456,7 +458,7 @@ expect va_on 1
 expect rp_evolving 1
 expect rp_events_since >20
 expect rp_valid 1
-spin SELECT 1
+tap EDIT
 wait 30
 expect va_on 0
 expect page 20

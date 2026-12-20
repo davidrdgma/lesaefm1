@@ -1,0 +1,66 @@
+# EASEL RANDOM PATCH and its two views (pair: easel_rpview_audio_switch / _still, the same events at the same times
+# but SELECT: turned every half second here between the manual field and RANDOM PATCH (this one), not at all there).
+# FACTORY 20, CHAOTIC generated, EVOLVE at rate 6, the drone: tools/run_proto.sh: the two WAVs the same bytes (the view changes
+# nothing of the sound, the matrix or EVOLVE)
+rp_seed 99
+factory collection
+wait 600
+press PLAY
+wait 650
+release PLAY
+wait 100
+spin PRESET 20
+wait 1700
+expect pr_num 20
+tap EDIT
+spin SELECT 1
+wait 30
+expect page 20
+spin ALGO 2
+spin K2 30
+spin K1 1
+wait 30
+spin K4 1
+spin K4 3
+wait 30
+expect rp_evolving 1
+expect rp_rate 6
+wav rpview_audio_switch.wav
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+spin SELECT 1
+wait 499
+wavstop
+expect rp_evolving 1
+expect rp_events >10
+spin K4 -1
+expect kdrop 0
+expect ev_dropped 0

@@ -206,7 +206,7 @@ wait 5995
 shot va_random_10s.png
 press HOME
 release HOME
-spin SELECT -2
+spin SELECT -1
 wait 1
 spin K4 1
 press GLO
@@ -221,7 +221,7 @@ press PLAY
 wait 64
 press HOME
 release HOME
-spin SELECT -2
+spin SELECT -1
 expect rnd_since 0
 expect va_frames_since 0
 expect pulses_since >5

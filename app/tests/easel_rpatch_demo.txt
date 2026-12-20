@@ -16,8 +16,8 @@ wait 650
 release PLAY
 wait 100
 expect drone 1
-tap HOME
-spin SELECT -1
+tap EDIT
+spin SELECT 1
 wait 30
 expect page 20
 # rp_demo_organic

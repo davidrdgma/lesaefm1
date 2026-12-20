@@ -1,0 +1,220 @@
+# EASEL RANDOM PATCH in the patch field (v1.0, task 05): EDIT's two views of one matrix, SELECT between them: the manual
+# PATCH page (10: ALGO the slot, K1..K4 its cord) and RANDOM PATCH (20: the field taller, no cord picked, the strip:
+# ALGO the profile, K1 GENERATE / RESTORE, K2 INTENSITY, K3 MUTATE / CLEAR, K4 EVOLVE and its rate). The same cables,
+# the same animations: a cord made drops, one taken out pulls back, a route changed does both; a depth alone only
+# redraws its cord's rows (nothing restarts). pf_full_since, pf_rows_since, pf_px_since (/100): the field drawn whole,
+# its rows only, its pixels, since "mark"; pf_moving: cords moving now. Screenshots rv_* (rv_noise16_a and _b: the same
+# pixels, the second after a whole redraw: no stale cable; tools/run_proto.sh compares them).
+listen
+rp_seed 77
+factory collection
+wait 600
+expect page 13
+
+# 1. navigation: EDIT the manual page; SELECT RANDOM PATCH, again the manual one, round; EDIT again: the one last shown
+tap EDIT
+wait 30
+expect page 10
+expect module 7
+spin SELECT 1
+wait 30
+expect page 20
+expect module 7
+said RANDOM PATCH
+shot rv_rp_empty.png
+spin SELECT 1
+wait 30
+expect page 10
+spin SELECT -1
+wait 30
+expect page 20
+tap HOME
+wait 30
+expect page 13
+tap EDIT
+wait 30
+expect page 20
+
+# 2. one matrix: GENERATE here (ORGANIC), its cables drop (moving, then still); on the manual page the same cords; a cord
+#    made there (slot 16) is here too
+spin K2 30
+wait 30
+expect rp_int 80
+mark
+spin K1 1
+wait 100
+expect pf_moving 1
+wait 1500
+expect pf_moving 0
+expect pf_full_since >0
+expect rp_cords 4
+shot rv_organic.png
+spin SELECT 1
+wait 30
+expect page 10
+expect pat_state 2
+expect mx_used 4
+shot rv_manual_after.png
+spin ALGO 15
+spin K1 3
+wait 300
+expect pat_sel 16
+expect pat_state 2
+spin SELECT 1
+wait 30
+expect page 20
+expect rp_cords 5
+shot rv_manual_cord.png
+
+# 3. a depth alone (K3 on the manual page): the field's rows of that cord only, never whole; nothing moving
+spin SELECT 1
+wait 600
+mark
+spin K3 40
+wait 300
+expect pf_full_since 0
+expect pf_rows_since >0
+expect pf_moving 0
+spin K3 -40
+wait 300
+expect pf_full_since 0
+spin SELECT 1
+wait 30
+expect page 20
+
+# 4. each profile's GENERATE: its cables
+spin ALGO 1
+spin K1 1
+wait 1500
+expect rp_prof 1
+shot rv_rhythmic.png
+spin ALGO 1
+spin K1 1
+wait 1500
+expect rp_prof 2
+shot rv_chaotic.png
+spin ALGO 1
+spin K1 1
+wait 3000
+expect rp_prof 3
+shot rv_drone.png
+spin ALGO 1
+spin K1 1
+wait 1500
+expect rp_prof 4
+expect rp_valid 1
+shot rv_noise.png
+
+# 5. EVOLVE: the cables follow the matrix; on the manual page EVOLVE runs on; a cord edited there: HELD (the strip
+#    says so); back: the same patch, EVOLVE still on
+spin K4 1
+wait 2000
+expect rp_evolving 1
+shot rv_evolving.png
+spin SELECT 1
+wait 30
+expect page 10
+expect rp_evolving 1
+mark
+wait 2000
+expect rp_events_since >2
+spin ALGO -15
+spin K3 5
+wait 300
+expect rp_pins 1
+spin SELECT 1
+wait 30
+expect page 20
+expect rp_evolving 1
+wait 1000
+shot rv_held.png
+
+# 6. RESTORE and CLEAR: their questions (the strip, red), then the cables going (pulled back) or the patch recovered
+#    (the session began at the hand's edit in 5: RESTORE gives back the seven cords there before CLEAR)
+spin K4 -1
+wait 30
+expect rp_evolving 0
+spin K3 -1
+wait 30
+expect rp_arm 2
+shot rv_clear_ask.png
+spin K3 -1
+wait 120
+shot rv_clearing.png
+wait 1500
+expect rp_cords 0
+shot rv_cleared.png
+spin K1 -1
+wait 30
+expect rp_arm 1
+shot rv_restore_ask.png
+spin K1 -1
+wait 200
+shot rv_restoring.png
+wait 1500
+expect rp_cords 7
+shot rv_restored.png
+spin K1 1
+wait 1500
+expect rp_cords >0
+spin K1 -1
+wait 30
+spin K1 -1
+wait 100
+expect pf_moving 1
+wait 1500
+expect rp_cords 7
+
+# 7. sixteen cords, NOISE at rate 8: GENERATE (ten), six more by hand on the manual page; EVOLVE ten seconds: the
+#    table always valid, the field whole at most 25 times a second, the rest rows only; stopped and still: the field as
+#    a whole redraw draws it (rv_noise16_a = rv_noise16_b: no stale cable, no artefact)
+spin K2 20
+spin K1 1
+wait 1000
+expect rp_int 100
+expect rp_cords 10
+spin SELECT 1
+wait 30
+spin ALGO 10
+spin K1 1
+spin ALGO 1
+spin K1 2
+spin ALGO 1
+spin K1 4
+spin ALGO 1
+spin K1 5
+spin ALGO 1
+spin K1 6
+spin ALGO 1
+spin K1 8
+wait 300
+expect mx_used 16
+spin SELECT 1
+wait 30
+expect page 20
+expect rp_cords 16
+shot rv_sixteen.png
+spin K4 1
+spin K4 5
+wait 30
+expect rp_rate 8
+mark
+wait 10000
+expect rp_valid 1
+expect rp_events_since >60
+expect pf_full_since <251
+expect pf_px_since <100000
+shot rv_noise_rate8.png
+spin K4 -1
+wait 2000
+expect pf_moving 0
+expect rp_moving 0
+shot rv_noise16_a.png
+spin SELECT 1
+spin SELECT -1
+wait 2000
+expect page 20
+shot rv_noise16_b.png
+
+expect kdrop 0
+expect ev_dropped 0
