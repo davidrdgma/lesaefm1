@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """analyse_rvb.py FILE.wav from=MS [CHECK=LO:HI ...]
 The reverb's tail in a WAV of the EASEL prototype, from `from` (ms: after the dry sound has stopped) to the end.
   tail_db   the RMS of the 200 ms from `from`, dB re the file's loudest 100 ms (the tail is there, or not)

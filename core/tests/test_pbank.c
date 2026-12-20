@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* EASEL core: the pattern bank's bytes (core/easel_pbank, task 08): round trips (none, one, 64 notes; every MODE,
  * DIVISION, TEMPO byte kept), the slots apart (writing one leaves the others' bytes), empty and cleared slots, every
  * single-bit error in a slot caught, the header's checks (magic, version: a newer one refused, index, sizes, CRC),

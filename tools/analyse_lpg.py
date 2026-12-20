@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """analyse_lpg.py FILE.wav [f0=HZ] [early=MS] [late=MS] [from=MS] [to=MS] [METRIC=LO:HI ...]
 Amplitude and brightness of a WAV from the EASEL low pass gate. Envelope: RMS * sqrt(2) on windows of one period of
 f0 when given (no ripple), else 5 ms; brightness:

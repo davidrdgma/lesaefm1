@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* EASEL core: the preset's bytes (core/easel_preset): round trips at the limits, every single-bit error caught, empty
  * slots, versions, ranges, names, banks, random fuzz (nothing out of range ever decodes). */
 #include <string.h>

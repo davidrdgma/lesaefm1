@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Writes app/tests/easel_factory_demo.txt: FACTORY COLLECTION 01's 32 demonstrations, one WAV each in
 app/build/host/factory/ (NN_NAME.wav), from the simulator's engine as it is (no processing). Each preset from a fresh
 power-on (reboot), loaded by PRESET from INIT; then by its kind:

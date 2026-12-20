@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """analyse_osc.py FILE.wav vibrato F0 [from=MS] [CHECK=LO:HI ...]
    analyse_osc.py FILE.wav beats F0 [from=MS] [CHECK=LO:HI ...]
    analyse_osc.py FILE.wav bright F0 [from=MS] [CHECK=LO:HI ...]

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """analyse_factory.py DIR [--check]
 FACTORY COLLECTION 01's demonstrations (DIR/NN_NAME.wav, 32): each one's length, its RMS (all of it, and where it
 sounds: 50 ms windows above -60 dBFS), its peak, its DC (the mean), clipped samples (|x| >= 32767), its longest run of

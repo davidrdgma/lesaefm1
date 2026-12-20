@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """analyse_mix.py FILE.wav [from=MS] [to=MS] [CHECK=LO:HI ...]
 Levels in a steady stretch of a WAV of the EASEL mixer (default 150..550 ms), dBFS (a full-scale sine = 0 dBFS):
   aF        the component at F Hz (Hann-windowed DFT evaluated at F: no scalloping), e.g. a220, a330

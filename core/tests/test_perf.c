@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of the performance cores: core/easel_glide (portamento), core/easel_arp (arpeggiator), core/easel_clock
  * (MIDI clock follower), and the matrix's PRESSURE source. libm only as reference.
  * cc -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off core/tests/test_perf.c core/easel_glide.c core/easel_arp.c \

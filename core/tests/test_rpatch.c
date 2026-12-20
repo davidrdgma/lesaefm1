@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* EASEL core: RANDOM PATCH (core/easel_rpatch). Intensity 0: nothing, nothing drawn; the same seed, the same
  * patches; every patch valid (ranges, no pair twice, no negative LPG drive, every destination within its profile's
  * cap) through long chains of every operation; kept cords never touched; the counts within the profile's; the

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_cx (whole Complex Oscillator). libm only as reference.
  * cc -std=c99 -Wall -Wextra -pedantic -ffp-contract=off core/tests/test_cx.c core/easel_cx.c core/easel_wave.c core/easel_osc.c -lm */
 #include <string.h>

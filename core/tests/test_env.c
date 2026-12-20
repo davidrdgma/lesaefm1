@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_env: the 208's modes, retrigger, short and held gates, strikes from the pulser and the
  * sequencer, continuous changes, slow and fast times, block-size independence, the time curve, and the envelope into
  * both low pass gates. libm only as reference.

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_env, core/easel_vactrol, core/easel_lpg. libm only as reference.
  * cc -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off core/tests/test_lpg.c core/easel_env.c core/easel_vactrol.c \
  *    core/easel_lpg.c core/easel_cx.c core/easel_wave.c -lm */

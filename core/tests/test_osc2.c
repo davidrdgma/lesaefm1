@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_cx's oscillator controls as the app now uses them: the four main waves and pulse width, the
  * modulation oscillator's wave (cross-faded), its free frequency (sub-audio to audio) and its ratio mode, pitch and
  * timbre modulation from it. libm only as reference.

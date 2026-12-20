@@ -4009,7 +4009,7 @@ static void rp_turn(uint32_t kk, int32_t e)   /* RANDOM PATCH's K1..K4 */
  * settings, and the state if it changed (no preset). K4 SETTING (saved or not): shown only. (VOLTAGE ART's 30 s: in the
  * display) */
 static const char *const VA_SHORT[VA_MODES] = {"SCOPE", "XY", "RANDOM", "ART", "OFF"};
-static const char *const VA_LONG[VA_MODES] = {"OSCILLOSCOPE", "LISSAJOUS", "UNCERTAINTY", "GENERATIVE EASEL", "OFF"};
+static const char *const VA_LONG[VA_MODES] = {"OSCILLOSCOPE", "LISSAJOUS", "UNCERTAINTY", "GENERATIVE ART", "OFF"};
 static uint8_t va_preview_req;                /* SETUP's PREVIEW: VOLTAGE ART at this frame's end */
 
 static const char *ex_depth_name(int32_t a) { return a == 0 ? "NONE" : a < 34 ? "SUBTLE" : a < 67 ? "MEDIUM" : "DEEP"; }
@@ -5934,11 +5934,20 @@ static void cv_disk(int32_t cx, int32_t cy, int32_t q, uint16_t c)   /* the pixe
     }
 }
 
+/* THE NAME (task 09): LESAEFM1, one word: LESAE in the silkscreen's blue, FM1 in the caps' red (as BOOT ART writes it),
+ * at the top left of every page, VOLTAGE ART and the overlays */
+static int32_t brand_w(const felucca_font_t *f) { return text_w(f, "LESAE") + text_w(f, "FM1"); }
+static void brand_at(int32_t x, int32_t y, const felucca_font_t *f)
+{
+    text_at(x, y, f, "LESAE", C_BLUE, 0);
+    text_at(x + text_w(f, "LESAE"), y, f, "FM1", C_RED, 0);
+}
+
 static void pnl_header_draw(void)            /* rows 0..31 */
 {
     cv_begin(240, 32, C_ALU);
-    int32_t room = 230 - (10 + text_w(&ES_B21, "EASEL")) - 10;   /* right of EASEL, 10 pixels clear of it */
-    text_at(10, 7, &ES_B21, "EASEL", C_BLUE, 0);
+    int32_t room = 230 - (10 + brand_w(&ES_B21)) - 10;   /* right of the name, 10 pixels clear of it */
+    brand_at(10, 7, &ES_B21);
     if (ui.msg_until) {                       /* a message: what was done (if it fits), and its value */
         const felucca_font_t *f1 = text_w(&ES_B14, ui.msg[1]) <= room ? &ES_B14 : &ES_B12;
         int32_t w0 = text_w(&ES_B12, ui.msg[0]), w1 = text_w(f1, ui.msg[1]);
@@ -8373,7 +8382,7 @@ static void va_band(uint32_t m, const vis_t *v, int32_t by0)
 static void va_static(uint32_t m)             /* the header, the margins, the caption: once */
 {
     cv_begin(240, VA_PY, C_ALU);
-    text_at(12, 9, &ES_B21, "EASEL", C_BLUE, 0);
+    brand_at(12, 9, &ES_B21);
     text_at(228, 13, &ES_R14, "VOLTAGE ART", C_BLUE, 2);
     ui_blit(0, 0);
     lcd_fill(0, VA_PY, VA_PX, VA_PH, C_ALU);
@@ -8627,9 +8636,9 @@ static float ba_ease(float x) { x = x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; retur
 static void ba_band(uint32_t t, int32_t by0)  /* one 240 x 120 strip of the frame at t ms */
 {
     static const uint16_t INK[BA_CURVES] = {C_BLUE, C_RED, C_GREEN, C_YEL};
-    const char *name = "EASEL", *tag = "FM1";
+    const char *name = "LESAE", *tag = "FM1";   /* (task 09: LESAEFM1, one word: no gap between the two) */
     float grow = ba_ease((float)t / 1150.0f);
-    int32_t c, i, n, we = text_w(&ES_B21, name), wt = text_w(&ES_B21, tag), x0 = 120 - (we + 9 + wt) / 2;
+    int32_t c, i, n, we = text_w(&ES_B21, name), wt = text_w(&ES_B21, tag), x0 = 120 - (we + wt) / 2;
     int32_t ty = 112, th = cap_h(&ES_B21);
     cv_begin(240, 120, C_ALU);
     cv_oy = -by0;
@@ -8651,7 +8660,7 @@ static void ba_band(uint32_t t, int32_t by0)  /* one 240 x 120 strip of the fram
     }
     if (t >= 480u) {                          /* the plate: the curves under the name fade back (its edges feathered) */
         int32_t a = (int32_t)(225.0f * ba_ease((float)(t - 480u) / 220.0f)), x, y;
-        int32_t l = x0 - 18, r = x0 + we + 9 + wt + 18, top = ty - 14, bot = ty + th + 16;
+        int32_t l = x0 - 18, r = x0 + we + wt + 18, top = ty - 14, bot = ty + th + 16;
         for (y = top; y < bot; y++)
             for (x = l; x < r; x++) {
                 int32_t e = x - l < r - 1 - x ? x - l : r - 1 - x, f = y - top < bot - 1 - y ? y - top : bot - 1 - y;
@@ -8659,7 +8668,7 @@ static void ba_band(uint32_t t, int32_t by0)  /* one 240 x 120 strip of the fram
                 cv_mix(x, y, C_ALU, e >= 9 ? a : a * (e + 1) / 10);
             }
     }
-    if (t >= 560u) {                          /* the name, a letter every 70 ms: EASEL, then FM1 */
+    if (t >= 560u) {                          /* the name, a letter every 70 ms: LESAE, then FM1 */
         char a[6], b[4];
         int32_t k = (int32_t)((t - 560u) / 70u) + 1, ne = k < 5 ? k : 5, nf = k > 6 ? (k - 6 < 3 ? k - 6 : 3) : 0;
         for (i = 0; i < ne; i++)
@@ -8669,10 +8678,10 @@ static void ba_band(uint32_t t, int32_t by0)  /* one 240 x 120 strip of the fram
             b[i] = tag[i];
         b[nf] = 0;
         text_at(x0, ty, &ES_B21, a, C_BLUE, 0);
-        text_at(x0 + we + 9, ty, &ES_B21, b, C_RED, 0);
+        text_at(x0 + we, ty, &ES_B21, b, C_RED, 0);
     }
     if (t >= 1150u) {                         /* the rule under it, drawn out; a green and a yellow point at its end */
-        int32_t len = (int32_t)((float)(we + 9 + wt) * ba_ease((float)(t - 1150u) / 320.0f));
+        int32_t len = (int32_t)((float)(we + wt) * ba_ease((float)(t - 1150u) / 320.0f));
         cv_rect(x0, ty + th + 6, len, 2, C_BLUE);
         if (len > 6) {
             va_dot((float)(x0 + len + 5), (float)(ty + th + 7), 1.8f, C_GREEN);
@@ -9161,7 +9170,7 @@ static void ov_draw(int warn, uint32_t left_ms, uint32_t total_ms, uint32_t now)
         ov_bar = 0xFFFFu;
         scr.page = 0xFEu;
         cv_begin(240, 59, C_ALU);             /* rows 0..58: EASEL, what this is; the band */
-        text_at(10, 7, &ES_B21, "EASEL", C_BLUE, 0);
+        brand_at(10, 7, &ES_B21);
         text_at(230, 12, &ES_B14, warn ? "EDITED" : "PRESET", warn ? C_RED : C_BLUE, 2);
         cv_rect(10, 32, 220, 20, warn ? C_RED : C_BLUE);
         if (warn)

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of the second channel: the modulation oscillator's own output (easel_cx_render_mod), two independent
  * vactrol + LPG channels, and the mixer (core/easel_mix). libm only as reference.
  * cc -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off core/tests/test_mix.c core/easel_mix.c core/easel_cx.c \

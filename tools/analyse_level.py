@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """analyse_level.py FILE.wav [from=MS] [win=MS] [CHECK=LO:HI ...]
 The level of a WAV in windows (default 500 ms, from 0 ms), dBFS RMS of both channels (a full-scale sine = -3 dBFS):
   min   the quietest window (silence: very low)      max   the loudest

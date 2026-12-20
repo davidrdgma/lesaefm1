@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_wave. cc -std=c99 -Wall -Wextra -pedantic ... -lm (libm only here, as reference). */
 #include "test_util.h"
 #include "../easel_wave.h"

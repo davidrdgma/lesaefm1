@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_seq (and easel_ev_merge), driven by core/easel_pulser as in the app. libm only as reference.
  * cc -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off core/tests/test_seq.c core/easel_seq.c core/easel_pulser.c -lm */
 #include <string.h>

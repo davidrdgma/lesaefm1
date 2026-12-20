@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MPL-2.0
 # Reproducible check of the EASEL prototype (no device, no flashing). Linux / WSL2 Ubuntu 24.04.
 # Needs: build-essential python3 python3-pil ; fm1-base (with its bsp submodule) at ./base or $FM1_BASE.
 set -eu
@@ -96,7 +97,7 @@ for f in app/tests/fixtures/legacy_*.img.gz; do                     # (9d2442f's
   gunzip -c "$f" > "build/$(basename "$f" .gz)"
 done
 for t in $SCRIPTS; do
-  app/build/host/easelproto_host app/tests/$t.txt app/build/host > build/$t.log
+  app/build/host/lesaefm1_host app/tests/$t.txt app/build/host > build/$t.log
   ! grep -q FAIL build/$t.log
   echo "$t: checks ok: $(grep -c '  ok' build/$t.log)"
 done
@@ -316,7 +317,7 @@ torn() {   # torn SIM: a SAVE cut by a power loss half way (the store's copy B t
     || { cat build/pn_torn2.log; echo "FAIL: easel_pbank_torn2"; exit 1; }
   echo "a pattern's save cut half way: the save before, whole: checks ok: $(cat build/pn_torn1.log build/pn_torn2.log | grep -c '  ok')"
 }
-torn app/build/host/easelproto_host app/build/host
+torn app/build/host/lesaefm1_host app/build/host
 python3 tools/analyse_rnd.py $H/ex_freeze.wav pitch 220 12 plateaus=10: match=1:1        # free, frozen, free: the values
 python3 tools/analyse_rnd.py $H/ex_freeze_held.wav pitch 220 12 plateaus=1:1 match=1:1   # consecutive; frozen: one held
 python3 tools/analyse_step.py $H/ex_mutate.wav at=800,1601,2402,3203 ratio=:1.15        # mutations at 30 30 70 100 %
@@ -378,20 +379,20 @@ san test_pattern core/easel_pattern.c
 san test_pbank core/easel_pbank.c core/easel_pattern.c core/easel_preset.c
 echo "core tests: ok"
 chmod +x tools/cc_san.sh                                            # (an editor may drop the bit)
-cp app/build/host/easelproto_host build/easelproto_host.plain      # the plain simulator stays where it was
+cp app/build/host/lesaefm1_host build/lesaefm1_host.plain      # the plain simulator stays where it was
 # (shift-base left out of the simulator only: fm1-base's include/fastmath.h fm_exp2_nf shifts a negative int, n << 23,
 #  for lib/touch.c's key sensing; not this project's code. The core tests above keep every check.)
 SAN_EXTRA=-fno-sanitize=shift-base CC="$ROOT/tools/cc_san.sh" python3 "$BASE/tools/build.py" "$ROOT/app" --host \
   > build/host_build_san.out 2>&1 \
   || { cat build/host_build_san.out; echo "FAIL: sanitized host build"; exit 1; }
-mv app/build/host/easelproto_host build/easelproto_host_san
-mv build/easelproto_host.plain app/build/host/easelproto_host
+mv app/build/host/lesaefm1_host build/lesaefm1_host_san
+mv build/lesaefm1_host.plain app/build/host/lesaefm1_host
 mkdir -p build/san build/san/factory
 for t in $SCRIPTS; do
-  build/easelproto_host_san app/tests/$t.txt build/san > build/san_$t.log 2>&1 || { tail -30 build/san_$t.log; echo "FAIL: san $t"; exit 1; }
+  build/lesaefm1_host_san app/tests/$t.txt build/san > build/san_$t.log 2>&1 || { tail -30 build/san_$t.log; echo "FAIL: san $t"; exit 1; }
   ! grep -q FAIL build/san_$t.log
 done
-torn build/easelproto_host_san build/san > /dev/null
+torn build/lesaefm1_host_san build/san > /dev/null
 cmp build/san/va_audio_on.wav build/san/va_audio_off.wav || { echo "FAIL: san: VOLTAGE ART changed the sound"; exit 1; }
 cmp build/san/ba_audio_on.wav build/san/ba_audio_off.wav || { echo "FAIL: san: BOOT ART changed the sound"; exit 1; }
 cmp build/san/rpview_audio_switch.wav build/san/rpview_audio_still.wav || { echo "FAIL: san: RANDOM PATCH's view changed the sound"; exit 1; }

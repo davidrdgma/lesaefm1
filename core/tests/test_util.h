@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Test helpers (host only; libm is allowed here as the reference). */
 #ifndef TEST_UTIL_H
 #define TEST_UTIL_H

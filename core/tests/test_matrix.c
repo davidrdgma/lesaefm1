@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_matrix: empty by default, polarity and units, sums and saturation, continuity when routes
  * change while sounding, one cord per pair, capacity, smoothing, independence of how the audio is split, loops through
  * the matrix (with the complex oscillator and the pulser), cost. libm only as reference.

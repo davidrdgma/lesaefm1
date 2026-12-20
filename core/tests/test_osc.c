@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_osc (libm is used here only, as the reference). cc -std=c99 -Wall -Wextra -pedantic */
 #include <math.h>
 #include <stdio.h>

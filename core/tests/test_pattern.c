@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* EASEL core: the pattern sequencer (core/easel_pattern). The player against a reference walked block by block; a
  * LIVE take played back on the very blocks it was played (any tempo 40..240 BPM, any division: no quantisation), notes
  * shorter than a block kept, legato, the loop's wrap; the recorder's ends (the nearest step, notes past it dropped or

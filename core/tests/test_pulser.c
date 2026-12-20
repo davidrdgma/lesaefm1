@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_pulser, core/easel_random and core/easel_events.h. libm only as reference.
  * cc -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off core/tests/test_pulser.c core/easel_pulser.c \
  *    core/easel_random.c -lm */

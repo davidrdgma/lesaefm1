@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_math.h and easel_fold.h. cc -std=c99 -Wall -Wextra -pedantic */
 #include "test_util.h"
 #include "../easel_math.h"

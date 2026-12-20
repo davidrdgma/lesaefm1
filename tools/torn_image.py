@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """A power cut in the middle of a SAVE, as a flash image: python3 torn_image.py OLD.img NEW.img OUT.img OFFSET MODE
 
 OLD and NEW: the simulator's flash_dump before and after one save of the store object at OFFSET (hex, its copy A:

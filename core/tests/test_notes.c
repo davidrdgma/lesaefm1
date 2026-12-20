@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* Host test of core/easel_notes and core/easel_pitch. cc -std=c99 -Wall -Wextra -pedantic (libm only as reference) */
 #include <math.h>
 #include <stdio.h>

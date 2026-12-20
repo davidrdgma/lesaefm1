@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """analyse_wav.py FILE.wav EXPECTED_HZ [TOL_HZ]: frequency by interpolated zero crossings (skips the first 100 ms).
 EXPECTED_HZ = 0: the file must be silent (peak below 4 of 32767)."""
 import sys, wave, struct

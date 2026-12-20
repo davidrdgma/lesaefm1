@@ -1,4 +1,4 @@
-# Fonts in EASEL
+# Fonts in LESAEFM1
 
 ## TeX Gyre Heros (the Complex Oscillator's screens)
 
@@ -16,7 +16,7 @@ TeX Gyre Heros is (c) the GUST e-foundry, based on URW Nimbus Sans L (c) URW++ D
 distributed under the **GUST Font License** (`GUST-FONT-LICENSE.txt`), an instance of the **LaTeX Project Public
 License 1.3c or later** (<https://www.latex-project.org/lppl.txt>).
 
-### What EASEL derives from it, and how it meets the licence
+### What LESAEFM1 derives from it, and how it meets the licence
 
 `tools/gen_easel_fonts.py` rasterises the two faces, with fm1-base's own rasteriser (`tools/gen_font.py`, imported,
 unchanged), into bitmap tables at seven pixel sizes (`app/easel_font.h`), which are compiled into the firmware. The
@@ -30,7 +30,7 @@ tables are a Derived Work of TeX Gyre Heros, and the firmware a Compiled Work ge
 - **The Compiled Work (LPPL 7):** whoever receives the firmware must receive the Derived Work too: the firmware's
   source, with `app/easel_font.h`, goes with any firmware we distribute (the repository, or the tables beside a
   release's `.fwsc`), with this directory.
-- **Renaming (GUST Font License, requested, not required):** the derived faces are called "EASEL Sans" (`ES_*`), not
+- **Renaming (GUST Font License, requested, not required):** the derived faces are called "LESAE Sans" (`ES_*`; "EASEL Sans" before task 09), not
   TeX Gyre Heros, and the derived file has a name of its own.
 
 ## Barlow Semi Condensed (the other pages)

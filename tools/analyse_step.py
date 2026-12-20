@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """A discontinuity at a change of sound, whatever the timbre:
 python3 analyse_step.py FILE.wav at=MS,MS,... [ratio=LO:HI] [span_ms=LO:HI]
 

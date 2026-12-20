@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 /* EASEL core: MUTATE (core/easel_mutate): nothing at 0, the same variations from the same seed, every value in its
  * range and its safe range (never further out), KEEP never, CHOICE only above 50, the size growing with the amount,
  * the matrix's protected destinations never touched or routed to. */

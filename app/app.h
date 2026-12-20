@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include "plat.h"
 
-#define APP_NAME "EASELPROTO"
+#define APP_NAME "LESAEFM1"               /* (task 09) the splash, crash and safe-mode screens, the companion */
 #define APP_SPLASH_RGB RGB(242, 120, 72)
 #define APP_BLOCK 256u                   /* frames per audio block: 5.8 ms at 44.1 kHz */
 #define APP_CANVAS_PX (240u * 120u)      /* the UI's largest strip, K1..K4's sliders: 57,600 B of the pool (default 69,120) */

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """analyse_rnd.py FILE.wav pitch BASE_HZ DEPTH_ST [CHECK=LO:HI ...]
    analyse_rnd.py FILE.wav timbre [CHECK=LO:HI ...]
    analyse_rnd.py FILE.wav steps BASE_HZ ST,ST,.. exact|cyclic [CHECK=LO:HI ...]

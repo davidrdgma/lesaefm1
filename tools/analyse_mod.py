@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """analyse_mod.py FILE.wav F0 [wave=sine|tri|saw|pulse] [pw=0..1] [ratio=R] [pm=TURNS] [fold=0..1] [am=0..1]
 Checks a steady note of the EASEL complex oscillator against a model of core/easel_cx (sine or triangle carrier, PM by
 a sine modulator at R * F0, smooth fold, unipolar AM, clip), on the partials of F0 / L (L: the smallest number of carrier
