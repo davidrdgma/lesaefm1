@@ -68,7 +68,7 @@ expect ptn_strikes 2
 tap SEQ
 wait 30
 expect page 5
-spin K1 3
+spin ALGO 3
 wait 30
 expect seq_adv 3
 expect ptn_state 1
@@ -81,17 +81,17 @@ expect seq_steps 3
 expect note 57
 key 4 up
 wait 30
-spin K1 -3
+spin ALGO -3
 wait 30
 
 # 4. the arpeggiator (UP, the pulser cycling at 250 ms): the held keys arpeggiated, the pattern silent under them; let go:
 #    the pattern again, its notes striking as ever (no key: the arpeggiator has none)
 tap LFO
-spin K1 2
+spin ALGO 2
 wait 30
 expect pulser 2
 tap ARP
-spin K1 1
+spin ALGO 1
 wait 30
 expect arp 1
 expect ptn_state 1
@@ -111,9 +111,9 @@ expect note -1
 wait 2000
 expect ptn_strikes 6
 expect ptn_state 1
-spin K1 -1
+spin ALGO -1
 tap LFO
-spin K1 -2
+spin ALGO -2
 wait 30
 expect arp 0
 expect pulser 0
@@ -147,10 +147,10 @@ tap LFO
 spin SELECT 1
 wait 30
 expect page 4
-spin K1 -1
+spin ALGO -1
 spin SELECT -1
-spin K1 1
-spin K3 1
+spin ALGO 1
+spin K2 1
 wait 30
 expect rnd_trig 0
 expect pulser 1
@@ -294,10 +294,10 @@ expect kdrop 0
 expect ev_dropped 0
 #    back: TRIGGER PULSE, the pulser off, the envelope SUSTAINED at 5 ms
 tap LFO
-spin K1 -1
-spin K3 -1
+spin ALGO -1
+spin K2 -1
 spin SELECT 1
-spin K1 1
+spin ALGO 1
 tap ENV
 spin ALGO -1
 spin K1 -6

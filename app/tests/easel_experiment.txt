@@ -24,16 +24,16 @@ shot ui_ex_warn.png
 wait 2600
 
 # 2. a preset with cords (FACTORY 6, TEST MATRIX), its snapshot: = NOW
-spin SELECT 2
+spin SELECT 0
 wait 30
-expect page 14
-spin K1 1
-spin K2 5
+expect page 17
+spin PRESET 1
+spin PRESET 5
 wait 300
 expect pr_kind 1
 expect pr_num 6
 expect mx_used 2
-spin SELECT 2
+spin SELECT 0
 wait 30
 expect page 17
 spin K1 1
@@ -117,17 +117,17 @@ expect ex_same 1
 
 # 7. reproducible: the same sound, the same seed, the same amount: the same variation (M1 as the snapshot; the preset
 #    loaded again (EDITED: the first turn warns; left still, then 5, then 6); the same mutation: equal to it)
-spin SELECT 2
+spin SELECT 0
 wait 30
-spin K2 -1
+spin PRESET -1
 wait 500
-spin K2 -1
+spin PRESET -1
 wait 300
-spin K2 1
+spin PRESET 1
 wait 300
 expect pr_num 6
 expect pr_mod 0
-spin SELECT 2
+spin SELECT 0
 wait 30
 mut_seed 42
 spin K3 1
@@ -136,16 +136,16 @@ spin K1 1
 spin K1 1
 wait 100
 expect ex_takes 3
-spin SELECT 2
+spin SELECT 0
 wait 30
-spin K2 -1
+spin PRESET -1
 wait 500
-spin K2 -1
+spin PRESET -1
 wait 300
-spin K2 1
+spin PRESET 1
 wait 300
 expect pr_mod 0
-spin SELECT 2
+spin SELECT 0
 wait 30
 expect ex_same 0
 mut_seed 42

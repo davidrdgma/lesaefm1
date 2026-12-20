@@ -37,14 +37,14 @@ release ARP
 wait 1
 wait 30
 expect page 12
+spin ALGO 1
 spin K1 1
-spin K2 1
 wait 30
 expect arp 1
 expect sync 1
 tap LFO
 wait 30
-spin K1 2
+spin ALGO 2
 wait 30
 key 4 down 100
 key 7 down 90
@@ -448,7 +448,7 @@ press ARP
 release ARP
 wait 1
 wait 30
-spin K1 2
+spin ALGO 2
 midi F8
 wait 19
 midi F8
@@ -641,7 +641,7 @@ midi F8
 wait 19
 midi F8
 wait 19
-spin K1 1
+spin ALGO 1
 midi F8
 wait 19
 midi F8
@@ -932,7 +932,7 @@ wait 19
 midi F8
 wait 19
 midi FB
-spin K1 -3
+spin ALGO -3
 midi F8
 wait 19
 midi F8

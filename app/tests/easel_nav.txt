@@ -116,9 +116,6 @@ expect page 6
 tap HOME
 spin SELECT 1
 wait 30
-expect page 14
-spin SELECT 1
-wait 30
 expect page 16
 spin SELECT 1
 wait 30
@@ -171,7 +168,7 @@ tap SEQ
 wait 30
 expect page 6
 spin SELECT -1
-spin K1 1
+spin ALGO 1
 wait 30
 expect seq_adv 1
 tap SEQ
@@ -186,18 +183,18 @@ wait 30
 expect seq_stage 1
 expect seq_steps 2
 tap SEQ
-spin K1 -1
+spin ALGO -1
 tap LFO
 wait 30
 expect page 4
 spin SELECT 1
-spin K1 1
+spin ALGO 1
 wait 30
 expect pulser 1
 tap LFO
 wait 300
 expect pulses 1
-spin K1 -1
+spin ALGO -1
 
 # 6. PRESET from any page (here the envelope's): the presets there, round: INIT, F1..F8; the page stays
 tap ENV
@@ -307,7 +304,7 @@ wait 200
 shot ui_nav_keyboard.png
 key 7 up
 tap ARP
-spin K1 1
+spin ALGO 1
 wait 30
 expect arp 1
 midi FA 00 00
@@ -321,7 +318,7 @@ shot ui_nav_arp.png
 key 7 up
 key 11 up
 key 14 up
-spin K1 -1
+spin ALGO -1
 midi FC 00 00
 tap GLO
 spin SELECT 1

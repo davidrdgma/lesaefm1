@@ -144,9 +144,9 @@ wait 1
 spin K2 -8
 spin K3 -20
 spin SELECT 1
-spin K2 1
-spin K3 72
-spin K4 3
+spin K1 1
+spin K2 72
+spin K3 3
 wait 96
 expect mod_mode 1
 expect mod_note 64
@@ -168,9 +168,9 @@ release SEL
 spin SELECT -1
 wait 1
 spin SELECT 1
-spin K2 -1
-spin K3 -72
-spin K4 -3
+spin K1 -1
+spin K2 -72
+spin K3 -3
 spin SELECT -1
 spin K1 -3
 wait 100
@@ -180,7 +180,7 @@ expect ratio1000 1000
 # 5. UNCERTAINTY: the pulser cycling (250 ms) draws the random values; RND1 -> PITCH +30 % moves the hub. Nodes come
 #    with the draws (pictures at 1 s and 4 s); FREEZE: no draw, no new picture
 tap LFO
-spin K1 2
+spin ALGO 2
 press HOME
 release HOME
 press EDIT
@@ -241,15 +241,15 @@ expect va_mode 3
 tap ENV
 spin K4 1
 tap LFO
-spin K4 1
+spin K3 1
 spin SELECT 1
 wait 79
-spin K3 40
+spin K2 40
 press SEQ
 release SEQ
 wait 76
-spin K1 2
-spin K3 7
+spin ALGO 2
+spin K2 7
 wait 38
 release PLAY
 wait 40
@@ -274,7 +274,7 @@ press LFO
 release LFO
 spin SELECT 1
 wait 1
-spin K1 -2
+spin ALGO -2
 wait 100
 expect page 3
 expect pulser 0

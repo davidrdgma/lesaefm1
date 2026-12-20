@@ -2261,18 +2261,45 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"MODE", "LENGTH", "DIVISION", "TEMPO"}};
 /* the MODOSC / MODDST pages' K1..K4: rows of OSC_PARAM (-1: K4 of MODDST is the main wave, as PRESET) */
 static const int8_t PAGE_PARAM[2][4] = {{P_MOD_WAVE, P_MOD_MODE, P_MOD_NOTE, P_MOD_FINE}, {P_PITCH_MOD, P_TIM_MOD, P_PW, -1}};
-/* THE PANEL (phase 1 of the UX redesign): a button a module, the module's pages on SELECT, its second control on
- * ALGO, presets on PRESET from anywhere.
- *   HOME  PERFORMANCE (the four macros), always; SELECT: PRESETS (the list, REVERT), MACROS (their targets),
- *         EXPERIMENT. SAVE AS (outside the round): SAVE held, or SAVE on a protected preset edited
- *   SEL   the oscillators: MAIN, MOD OSC, MOD DEST; ALGO the main wave (round)
+/* THE CONTROLS (v1.0, task 02): SELECT the pages, ALGORITHM the page's structure (a mode, a wave, an item), PRESET the
+ * sounds, K1..K4 the shaping. A page's own functions keep their numbers above (MOD_NAME, knob_*: "the page's knob kk");
+ * where one of them moved to ALGO, the knobs after it moved left by one and the last column has no knob: it is a window
+ * on what ALGO sets there (KM_ALGO), or on a value only shown (KM_SHOW: STAGES' NOW). No duplicates: a function is on one
+ * control. A page not listed: K1..K4 as they were, ALGO as the module's (algo_turn) */
+#define KM_ALGO (-1)
+#define KM_SHOW (-2)
+static const struct { uint8_t page; int8_t algo, k[4]; } KMAP[] = {
+    {PAGE_MODOSC, 0, {1, 2, 3, KM_ALGO}},     /* ALGO MOD WAVE;  MODE, FREQ, FINE */
+    {PAGE_MODDST, 3, {0, 1, 2, KM_ALGO}},     /* ALGO the main wave (as MAIN's);  PITCH, TIMBRE MOD, PW */
+    {PAGE_PULSE, 0, {1, 2, 3, KM_ALGO}},      /* ALGO MODE;  PERIOD, EXT, ENV TRIG */
+    {PAGE_ROUTE, 0, {1, 2, 3, KM_ALGO}},      /* ALGO TRIGGER (the random source's);  PITCH, TIMBRE, SRC 1 */
+    {PAGE_SEQ, 0, {1, 2, 3, KM_ALGO}},        /* ALGO ADVANCE;  LENGTH, PITCH, TIMBRE */
+    {PAGE_STAGES, 0, {1, 2, KM_ALGO, KM_SHOW}},   /* ALGO STAGE;  VALUE, PULSE; NOW shown */
+    {PAGE_CLOCK, 0, {1, 2, 3, KM_ALGO}},      /* ALGO MODE (the arpeggiator's);  SYNC, DIVISION, TEMPO */
+    {PAGE_MACRO, 0, {1, 2, 3, KM_ALGO}},      /* ALGO MACRO;  SLOT, TARGET, DEPTH */
+};
+static int km_find(uint32_t pg)               /* its row in KMAP, -1: none */
+{
+    uint32_t i;
+    for (i = 0; i < sizeof KMAP / sizeof KMAP[0]; i++)
+        if (KMAP[i].page == pg)
+            return (int)i;
+    return -1;
+}
+/* THE PANEL (phase 1 of the UX redesign; v1.0 task 02): a button a module, the module's pages on SELECT, the page's
+ * structural control on ALGO (KMAP), presets on PRESET from anywhere.
+ *   HOME  PERFORMANCE (the four macros), always; SELECT: MACROS (their targets; ALGO the macro), EXPERIMENT. SAVE AS
+ *         (outside the round): SAVE held, or SAVE on a protected preset edited. (The PRESETS page is gone: PRESET
+ *         browses, ALGO over its overlay jumps by category, REVERT is in the edits' warning)
+ *   SEL   the oscillators: MAIN, MOD OSC (ALGO its wave), MOD DEST; ALGO the main wave (round) on MAIN and MOD DEST
  *   ENV   the envelope; ALGO its mode (SUSTAINED / TRANSIENT)
- *   LFO   the pulser, UNCERTAINTY; LFO again: the pulser's manual trigger
+ *   LFO   the pulser (ALGO its mode), UNCERTAINTY (ALGO its trigger); LFO again: the pulser's manual trigger
  *   EDIT  the modulation matrix; ALGO the slot
  *   GLO   the mixer (DUAL LPG), KEYBOARD (portamento, glide, pressure, the sequencer's pitch), SETTINGS (VOLTAGE ART)
- *   ARP   the arpeggiator and the clock
- *   SEQ   the five-stage sequencer: STEPS, STAGES; the pattern sequencer: PATTERN (phase 2); SEQ again: a manual
- *         step of the five-stage one; HOME held + SEQ: back to stage 1
+ *   ARP   the arpeggiator and the clock; ALGO the arpeggiator's mode
+ *   SEQ   the five-stage sequencer: STEPS (ALGO the advance), STAGES (ALGO the stage); the pattern sequencer: PATTERN
+ *         (ALGO: a STEP take's rest / back); SEQ again: a manual step of the five-stage one; HOME held + SEQ: back to
+ *         stage 1
  *   FX    the spring reverb
  * A module's button opens it at the page it was last on (HOME: PERFORMANCE), never anywhere else; its button stays lit
  * while it is shown. ALGO where the module has no second control: says so. The module numbers are the ones before
@@ -2283,9 +2310,9 @@ static const char *const MODULE_NAME[MODULES] = {"COMPLEX OSC", "ENVELOPE GEN", 
 static const uint8_t MODULE_PAGES[MODULES][5] = {{PAGE_OSC, PAGE_MODOSC, PAGE_MODDST}, {PAGE_ENV},
                                                  {PAGE_MIX, PAGE_PERF, PAGE_SETUP}, {PAGE_PULSE, PAGE_ROUTE},
                                                  {PAGE_SEQ, PAGE_STAGES, PAGE_PATTERN}, {PAGE_RVB}, {PAGE_CLOCK}, {PAGE_PATCH},
-                                                 {PAGE_HOME, PAGE_PRESET, PAGE_MACRO, PAGE_EXPER, PAGE_STORE}};
-static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 5};
-static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 4};   /* the pages SELECT goes round (not SAVE AS) */
+                                                 {PAGE_HOME, PAGE_MACRO, PAGE_EXPER, PAGE_STORE}};
+static const uint8_t MODULE_NPAGES[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 4};
+static const uint8_t MODULE_RING[MODULES] = {3, 1, 3, 2, 3, 1, 1, 1, 3};   /* the pages SELECT goes round (not SAVE AS) */
 static const uint8_t MODULE_BUTTON[MODULES] = {B_SEL, B_ENV, B_GLO, B_LFO, B_SEQ, B_FX, B_ARP, B_EDIT, B_HOME};
 static uint8_t mod_last[MODULES] = {PAGE_OSC, PAGE_ENV, PAGE_MIX, PAGE_PULSE, PAGE_SEQ, PAGE_RVB, PAGE_CLOCK, PAGE_PATCH,
                                     PAGE_HOME};   /* the page each module was last on */
@@ -2349,7 +2376,7 @@ static void param_text(int id, char *b)
 }
 static volatile uint8_t page = PAGE_HOME;   /* main loop only; at boot the performance screen (no splash) */
 static int is_mod_enc(uint32_t k) { return k >= (uint32_t)EN_K1 && k <= (uint32_t)EN_K4; }
-static const char *mod_name(uint32_t k) { return MOD_NAME[page][k - (uint32_t)EN_K1]; }
+static const char *knob_name(uint32_t k) { return MOD_NAME[page][k - (uint32_t)EN_K1]; }
 static void time_text(int32_t ms, char *b)   /* 5MS, 150MS, 1.5S, 10S */
 {
     char t[4] = {'.', 0, 0, 0};
@@ -2360,30 +2387,30 @@ static void time_text(int32_t ms, char *b)   /* 5MS, 150MS, 1.5S, 10S */
     }
     text_cat(b, ms < 1000 ? "MS" : "S");
 }
-/* HOME's pages (ALGO: PERFORMANCE, PRESETS, SAVE AS, MACROS; the presets' band over all four):
+/* HOME's pages (SELECT: PERFORMANCE, MACROS, EXPERIMENT; SAVE AS outside the round; the preset's band over all four):
  *   PERFORMANCE  K1..K4 the macros' positions; each shows its first target's real value (unit and all)
- *   PRESETS      K1 BANK (INIT, FACTORY, USER) and K2 NUMBER browse and load at once: a preset there is in use; an
- *                empty or damaged slot is shown, nothing loaded. Edits not saved: the first turn only warns (EDITED,
- *                TURN AGAIN), a turn within 2.5 s goes on. K3 REVERT: turned up, the preset as stored again. K4 its state
  *   SAVE AS      K1 TO (a user slot), K2 CURSOR, K3 LETTER: the name; SAVE (or K4 WRITE turned up) writes it there;
  *                another preset in that slot: the first asks (OVERWRITE?), a second within 3 s writes
- *   MACROS       K1 MACRO, K2 SLOT (its four targets), K3 TARGET (NONE or a parameter), K4 DEPTH -100..+100 %
+ *   MACROS       ALGO the macro; K1 SLOT (its four targets), K2 TARGET (NONE or a parameter), K3 DEPTH -100..+100 %
  * SAVE elsewhere: the settings as before, and a user preset in place; INIT or a factory one (protected) edited: to SAVE
  * AS; not edited: the state only (the preset comes back at power-on). Every SAVE keeps the state (OBJ_PSTATE). */
 static void fixed_text(int32_t v, int32_t w, char *b);
 static void text_set(char *d, const char *s);
-static int32_t pp_kind, pp_num;               /* PRESETS: the slot browsed */
-/* EDITS NOT SAVED: a preset's load (PRESET from anywhere, PRESETS' K1 / K2) asks for a deliberate second gesture.
- * The first turn only shows the warning (ARMED), and every turn while the encoder keeps moving is taken by it (a fast
- * spin is one gesture, not a confirmation, whatever its detents or direction). Left still PG_STILL_MS, the warning is
- * READY: the next turn, either way, discards the edits and loads. Any other control cancels it (and does what it does);
- * PG_WAIT_MS after the last movement it goes by itself. Nothing loaded, nothing lost, in either case */
+static int32_t pp_kind, pp_num;               /* the preset last loaded by PRESET (or ALGO over its overlay) */
+/* EDITS NOT SAVED: a preset's load (PRESET from anywhere, or ALGO's category jump over PRESET's overlay) asks for a
+ * deliberate second gesture. The first turn only shows the warning (ARMED), and every turn of PRESET or ALGO while
+ * either keeps moving is taken by it (a fast spin, or a hand going from one to the other, is one gesture, never a
+ * confirmation, whatever its detents or direction). Both left still PG_STILL_MS, the warning is READY and says what
+ * each does: PRESET discards the edits and loads (the next or previous); ALGO, if PRESET raised it, discards them and
+ * loads the preset in use as stored (REVERT), if ALGO raised it, jumps to the category. Any other control cancels it
+ * (and does what it does); PG_WAIT_MS after the last movement it goes by itself. Nothing loaded, nothing lost, then */
 static void scr_again(void);                  /* (the screen: every region again at the next frame) */
 #define PG_STILL_MS 400u
 #define PG_WAIT_MS 3000u
+#define PG_ENCS (1u << EN_PRESET | 1u << EN_ALGO)   /* the encoders of the gesture */
 enum { PG_IDLE, PG_ARMED, PG_READY };
-static uint8_t pg_state;
-static uint32_t pg_last, pg_mark, pg_src;     /* the last movement; the other controls' events then; its encoders */
+static uint8_t pg_state, pg_from;             /* pg_from: the encoder that raised it (EN_PRESET, EN_ALGO) */
+static uint32_t pg_last, pg_mark;             /* the last movement; the other controls' events then */
 
 static uint32_t acts_other(uint32_t src)      /* the hands' events on everything but the encoders in src (bits EN_*) */
 {
@@ -2394,31 +2421,11 @@ static uint32_t acts_other(uint32_t src)      /* the hands' events on everything
     return n;
 }
 
-static int pr_guard(uint32_t src)             /* a load asked for by src's encoders: 1 go on, 0 taken by the warning */
-{
-    uint32_t now = plat_ms();
-    if (!pr_mod) {
-        pg_state = PG_IDLE;
-        return 1;
-    }
-    if (pg_state == PG_READY && pg_src == src) {
-        pg_state = PG_IDLE;
-        return 1;
-    }
-    if (pg_state == PG_IDLE || pg_src != src)
-        app_say("UNSAVED EDITS", "PAUSE, TURN AGAIN");
-    pg_state = PG_ARMED;
-    pg_src = src;
-    pg_last = now;
-    pg_mark = acts_other(src);
-    return 0;
-}
-
 static void pr_guard_frame(uint32_t now)      /* each frame: READY after the stillness; cancelled; gone */
 {
     if (pg_state == PG_IDLE)
         return;
-    if (acts_other(pg_src) != pg_mark || !pr_mod) {   /* another control (it has acted already), or nothing to keep */
+    if (acts_other(PG_ENCS) != pg_mark || !pr_mod) {   /* another control (it has acted already), or nothing to keep */
         pg_state = PG_IDLE;
         scr_again();
     } else if (now - pg_last >= PG_WAIT_MS) {
@@ -2428,10 +2435,10 @@ static void pr_guard_frame(uint32_t now)      /* each frame: READY after the sti
         pg_state = PG_READY;
 }
 
-/* PRESET's overlay: a preset loaded by PRESET, shown big over the page (its name, bank, number, its place in the
- * round) for PO_MS after the last load; PRESET turned again: the next, the overlay kept. Any other control closes it
- * and does what it does on the page (the page never left: `page` is not changed). Nothing drawn in the audio
- * interrupt; nothing written to the flash */
+/* PRESET's overlay: a preset loaded by PRESET, shown big over the page (its name, bank, number, its category, its
+ * place in the round) for PO_MS after the last load; PRESET turned again: the next, ALGO: the next category's first
+ * (the previous: back to the start of this one), the overlay kept. Any other control closes it and does what it does
+ * on the page (the page never left: `page` is not changed). Nothing drawn in the audio interrupt; nothing written */
 #define PO_MS 1500u
 static uint8_t po_on;
 static uint32_t po_until, po_mark;
@@ -2461,7 +2468,6 @@ static void prm_text(int32_t i, char *b)      /* parameter i's value as the engi
     }
 }
 
-static int32_t pp_count(int32_t kind) { return kind == PK_INIT ? 1 : kind == PK_FACT ? FACT_N : USER_N; }
 static int pp_state(int32_t kind, int32_t num)   /* a slot: PS_OK, PS_EMPTY, PS_BAD */
 {
     if (kind == PK_INIT)
@@ -2469,35 +2475,6 @@ static int pp_state(int32_t kind, int32_t num)   /* a slot: PS_OK, PS_EMPTY, PS_
     if (kind == PK_FACT)
         return fact_name(num) ? PS_OK : PS_EMPTY;
     return num >= 0 && num < USER_N ? pr_ust[num] : PS_EMPTY;
-}
-static const char *pp_name(int32_t kind, int32_t num)
-{
-    if (kind == PK_INIT)
-        return "INIT";
-    if (kind == PK_FACT)
-        return fact_name(num) ? fact_name(num) : "";
-    return num >= 0 && num < USER_N ? pr_uname[num] : "";
-}
-
-static void pp_browse(int32_t dk, int32_t dn)   /* PRESETS: K1 / K2 turned */
-{
-    int32_t k = pp_kind, n = pp_num;
-    uint32_t now = plat_ms();
-    (void)now;
-    if (!pr_guard(1u << EN_K1 | 1u << EN_K2))   /* edits not saved: the warning (pr_guard) */
-        return;
-    if (dk) {
-        k = clamp(k + dk, 0, PK_KINDS - 1);   /* (another bank: the same number, if it has one) */
-    }
-    n = clamp(n + dn, 0, pp_count(k) - 1);
-    pp_kind = k;
-    pp_num = n;
-    if (pp_state(k, n) != PS_OK) {
-        app_say(PK_NAME[k], pp_state(k, n) == PS_BAD ? "DAMAGED" : "EMPTY");
-        return;
-    }
-    pr_load(k, n);
-    app_say("LOADED", pr_name);
 }
 
 static void ps_begin(void)                    /* SAVE AS: the slot (this user preset's, or the first empty) and name */
@@ -2748,17 +2725,6 @@ static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values *
             prm_text(tg - 1, b);
         else
             text_cat(b, "--");
-    } else if (page == PAGE_PRESET) {
-        switch (kk) {
-        case 0:  text_cat(b, PK_NAME[pp_kind]); break;
-        case 1:  if (pp_kind == PK_INIT) text_cat(b, "--"); else int_text(pp_num + 1, b); break;
-        case 2:  text_cat(b, pr_mod ? "TURN UP" : "--"); break;
-        default: {
-            int st = pp_state(pp_kind, pp_num), cur = pp_kind == pr_kind && pp_num == pr_num;
-            text_cat(b, cur ? (pr_mod ? "EDITED" : "LOADED") : st == PS_OK ? "STORED" : st == PS_BAD ? "DAMAGED" : "EMPTY");
-            break;
-        }
-        }
     } else if (page == PAGE_STORE) {
         switch (kk) {
         case 0:  text_cat(b, "U"); int_text(ps_to + 1, t); text_cat(b, t); break;
@@ -2815,11 +2781,6 @@ static int home_range(uint32_t kk, int32_t *v, int32_t *lo, int32_t *hi)
         *hi = 100;
         return 1;
     }
-    if (page == PAGE_PRESET) {
-        *v = kk == 0 ? pp_kind : kk == 1 ? pp_num : 0;
-        *hi = kk == 0 ? PK_KINDS - 1 : kk == 1 ? pp_count(pp_kind) - 1 : 1;
-        return kk != 3;
-    }
     if (page == PAGE_STORE) {
         const char *c = PS_CHARS;
         int32_t i = 0;
@@ -2852,22 +2813,6 @@ static void home_turn(uint32_t kk, int32_t e) /* HOME's pages: K1..K4 turned e *
     if (page == PAGE_HOME) {
         mac_pos[kk] = clamp(mac_pos[kk] + e, 0, 100);
         prm_sync();                           /* (at once: the value said is the one the engine gets) */
-    } else if (page == PAGE_PRESET) {
-        if (kk == 0 || kk == 1) {
-            pp_browse(kk == 0 ? e : 0, kk == 1 ? e : 0);
-            return;
-        }
-        if (kk == 2 && e > 0) {               /* REVERT: the preset as stored */
-            if (!pr_mod)
-                app_say("REVERT", "NOT EDITED");
-            else if (pr_load(pr_kind, pr_num))
-                app_say("REVERTED", pr_name);
-            else
-                app_say("REVERT", "NOT STORED");
-            return;
-        }
-        if (kk != 3)
-            return;
     } else if (page == PAGE_STORE) {
         if (kk == 3) {
             if (e > 0)
@@ -2956,7 +2901,7 @@ static void home_turn(uint32_t kk, int32_t e) /* HOME's pages: K1..K4 turned e *
     app_say(page == PAGE_HOME ? MACRO_NAME[kk] : MOD_NAME[page][kk], t);
 }
 
-static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page shown */
+static void knob_text(uint32_t k, char *b)   /* the page's knob k (EN_K1..EN_K4 as MOD_NAME numbers them) */
 {
     int32_t v, w;
     char *p = b;
@@ -3018,7 +2963,7 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         }
         return;
     }
-    if (module_of(page) == M_HOME || page == PAGE_SETUP) {   /* PERFORMANCE, PRESETS, SAVE AS, MACROS, EXPERIMENT,
+    if (module_of(page) == M_HOME || page == PAGE_SETUP) {   /* PERFORMANCE, SAVE AS, MACROS, EXPERIMENT,
                                                                * SETTINGS */
         home_text(k - (uint32_t)EN_K1, b);
         return;
@@ -3145,9 +3090,9 @@ static void mod_text(uint32_t k, char *b)    /* k: EN_K1..EN_K4, on the page sho
         p--;
     *p = 0;
 }
-/* K1..K4 on the page shown as a slider: the value's step and its range (lo .. hi, as the knob moves it); 0 for a
- * value only shown (STAGES' NOW, CLOCK's CLOCK), *v < lo when it has no place on a scale */
-static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
+/* the page's knob k as a slider: the value's step and its range (lo .. hi, as the knob moves it); 0 for a value only
+ * shown (STAGES' NOW, CLOCK's TEMPO under the MIDI clock), *v < lo when it has no place on a scale */
+static int knob_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
 {
     uint32_t kk = k - (uint32_t)EN_K1;
     int32_t s = pat_sel;
@@ -3196,7 +3141,6 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
         return 1;
     }
     case PAGE_HOME:
-    case PAGE_PRESET:
     case PAGE_STORE:
     case PAGE_MACRO:
     case PAGE_EXPER:                         /* (EXPERIMENT was missing here: its caps showed OSC's RATIO .. AM) */
@@ -3228,7 +3172,7 @@ static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)
     }
 }
 
-static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e detents */
+static void knob_turn(uint32_t k, int32_t e) /* the page's knob k turned e detents (mod_turn, algo_turn) */
 {
     char t[12];
     if (module_of(page) == M_HOME || page == PAGE_SETUP) {   /* (their own messages) */
@@ -3358,8 +3302,53 @@ static void mod_turn(uint32_t k, int32_t e)  /* main loop: K1..K4 turned e deten
         default: am_pct = clamp(am_pct + e, 0, PCT_MAX); break;
         }
     }
-    mod_text(k, t);
-    app_say(mod_name(k), t);
+    knob_text(k, t);
+    app_say(knob_name(k), t);
+}
+
+/* K1..K4 as the panel has them (KMAP): the page's knob, or, where it has none, a window: what ALGO sets there
+ * (KM_ALGO), or a value only shown (KM_SHOW) */
+static int k_fn(uint32_t k)                   /* k's function: the page's knob 0..3, KM_ALGO, KM_SHOW */
+{
+    int r = km_find(page);
+    return r < 0 ? (int)(k - (uint32_t)EN_K1) : KMAP[r].k[k - (uint32_t)EN_K1];
+}
+static int algo_knob(void)                    /* ALGO's: the page's knob it turns; -1: the module's own (algo_turn) */
+{
+    int r = km_find(page);
+    return r < 0 ? -1 : KMAP[r].algo;
+}
+static uint32_t k_of(int f)                   /* a function's encoder number, as knob_* take it (a window: its own) */
+{
+    return (uint32_t)EN_K1 + (uint32_t)(f >= 0 ? f : f == KM_ALGO ? algo_knob() : 3);
+}
+static const char *mod_name(uint32_t k)       /* the name over k (a window: ALGO, or what it shows) */
+{
+    int f = k_fn(k);
+    return f == KM_ALGO ? "ALGO" : knob_name(k_of(f));
+}
+static void mod_text(uint32_t k, char *b) { knob_text(k_of(k_fn(k)), b); }
+static const char *mod_caption(uint32_t k)    /* a window's: what its value is (0: k is a knob) */
+{
+    int f = k_fn(k);
+    return f >= 0 ? 0 : f == KM_ALGO ? knob_name(k_of(f)) : "STAGE";
+}
+static int mod_range(uint32_t k, int32_t *v, int32_t *lo, int32_t *hi)   /* 1 a slider, 0 shown only, 2 a window */
+{
+    int f = k_fn(k);
+    if (f == KM_ALGO || f == KM_SHOW) {
+        *v = *lo = *hi = 0;
+        return 2;
+    }
+    return knob_range(k_of(f), v, lo, hi);
+}
+static void mod_turn(uint32_t k, int32_t e)   /* K1..K4 turned e detents */
+{
+    int f = k_fn(k);
+    if (f == KM_ALGO)                         /* no knob there: it says which control it is */
+        app_say(mod_caption(k), "TURN ALGO");
+    else
+        knob_turn(k_of(f), e);                /* (KM_SHOW: says the value, as ever) */
 }
 
 void app_say(const char *a, const char *b)
@@ -3516,9 +3505,9 @@ static void ble_device_button(void)
 #define SAVE_HOLD_MS 600u                    /* SAVE held this long: SAVE AS */
 
 /* PRESET, from any page: the presets that are there, round: INIT, the factory ones, the user ones (empty or damaged
- * slots left out), each loaded as it comes (the knobs' paths, the glide: pr_load). Edits not saved: the first turn
- * only says so (EDITED, TURN AGAIN), a turn within 2.5 s goes on (as PRESETS' K1 / K2). Nothing written to the flash
- * (the preset in use is kept at SAVE: pr_state_save) */
+ * slots left out), each loaded as it comes (the knobs' paths, the glide: pr_load). Edits not saved: the warning
+ * (pr_hands: still, then PRESET loads, ALGO reverts). Nothing written to the flash (the preset in use is kept at SAVE:
+ * pr_state_save) */
 static int32_t pr_list(int32_t want, int32_t *kind, int32_t *num)   /* entry want's kind and number; the count */
 {
     int32_t i, n = 0;
@@ -3553,13 +3542,53 @@ static int32_t pr_list_pos(void)              /* the preset in use in that list 
     return best;
 }
 
-static void pr_preset_turn(int32_t e)
+/* PRESET's categories: INIT; the factory's eight, four presets each (the TEST fixtures: TEST); each user bank */
+static const char *const FACT_CAT[FACT_N / 4] = {"WEST COAST CLASSICS", "BELLS & METALLICS", "DARK AMBIENT",
+                                                 "ORGANIC DRONES", "EXPERIMENTAL IDM", "GENERATIVE SYSTEMS",
+                                                 "NOISE & EXPERIMENTAL", "MINIMAL STRUCTURES"};
+static int32_t pr_cat(int32_t k, int32_t nm)  /* a preset's category: 0 INIT, then the factory's, then the banks */
 {
-    uint32_t now = plat_ms();
-    int32_t k = PK_INIT, nm = 0, n, i;
+    return k == PK_INIT ? 0 : k == PK_FACT ? 1 + nm / 4 : 1 + FACT_N / 4 + nm / (int32_t)EASEL_PR_PER_BANK;
+}
+static void pr_cat_name(int32_t k, int32_t nm, char *b)
+{
+    char n[12];
+    if (k == PK_INIT)
+        text_set(b, "THE STARTING SOUND");
+    else if (k == PK_FACT)
+        text_set(b, pr_fixtures ? "TEST" : FACT_CAT[clamp(nm / 4, 0, FACT_N / 4 - 1)]);
+    else {
+        text_set(b, "USER BANK ");
+        int_text(nm / (int32_t)EASEL_PR_PER_BANK + 1, n);
+        text_cat(b, n);
+    }
+}
+
+static void pr_show(int32_t k, int32_t nm, const char *what)   /* k nm just loaded: the overlay (again), said */
+{
     char t[24], d[12];
-    if (!pr_guard(1u << EN_PRESET))          /* edits not saved: the warning (pr_guard) */
+    pp_kind = k;
+    pp_num = nm;
+    if (!po_on)
+        scr_again();                          /* (the overlay over the page: drawn whole) */
+    po_on = 1;                                /* the overlay, for PO_MS from now */
+    po_until = plat_ms() + PO_MS;
+    po_mark = acts_other(PG_ENCS);
+    if (what) {
+        app_say(what, pr_name);
         return;
+    }
+    text_set(t, k == PK_INIT ? "INIT" : k == PK_FACT ? "F" : "U");   /* (short: the header keeps it with the name) */
+    if (k != PK_INIT) {
+        int_text(nm + 1, d);
+        text_cat(t, d);
+    }
+    app_say(t, k == PK_INIT ? "" : pr_name);
+}
+
+static void pr_step(int32_t e)                /* PRESET: e on in the round (INIT, the factory's, the user's) */
+{
+    int32_t k = PK_INIT, nm = 0, n, i;
     n = pr_list(-1, &k, &nm);
     i = ((pr_list_pos() + e) % n + n) % n;
     pr_list(i, &k, &nm);
@@ -3567,19 +3596,72 @@ static void pr_preset_turn(int32_t e)
         app_say("PRESET", "NOT LOADED");
         return;
     }
-    pp_kind = k;
-    pp_num = nm;
-    if (!po_on)
-        scr_again();                          /* (the overlay over the page: drawn whole) */
-    po_on = 1;                                /* the overlay, for PO_MS from now */
-    po_until = now + PO_MS;
-    po_mark = acts_other(1u << EN_PRESET);
-    text_set(t, k == PK_INIT ? "INIT" : k == PK_FACT ? "F" : "U");   /* (short: the header keeps it with the name) */
-    if (k != PK_INIT) {
-        int_text(nm + 1, d);
-        text_cat(t, d);
+    pr_show(k, nm, 0);
+}
+
+static void pr_jump(int32_t e)                /* ALGO over the overlay: e categories on (their first presets; back:
+                                               * to this one's first, then the one before's), round */
+{
+    int32_t k = PK_INIT, nm = 0, n = pr_list(-1, &k, &nm), i = pr_list_pos(), c, j, pk, pn;
+    char t[24];
+    for (c = e > 0 ? e : -e; c > 0; c--)
+        for (j = 0; j < n; j++) {             /* (at most once round) */
+            i = ((i + (e > 0 ? 1 : -1)) % n + n) % n;
+            if (i == 0)
+                break;
+            pr_list(i, &k, &nm);
+            pr_list(i - 1, &pk, &pn);
+            if (pr_cat(k, nm) != pr_cat(pk, pn))
+                break;
+        }
+    pr_list(i, &k, &nm);
+    if (!pr_load(k, nm)) {
+        app_say("PRESET", "NOT LOADED");
+        return;
     }
-    app_say(t, k == PK_INIT ? "" : pr_name);
+    pr_cat_name(k, nm, t);
+    pr_show(k, nm, t);
+}
+
+static void pr_revert(void)                   /* the warning's ALGO: the preset in use, as stored */
+{
+    if (pr_load(pr_kind, pr_num))
+        pr_show(pr_kind, pr_num, "REVERTED");
+    else
+        app_say("REVERT", "NOT STORED");
+}
+
+static void pr_hands(uint32_t enc, int32_t e) /* PRESET turned; ALGO over PRESET's overlay or the edits' warning */
+{
+    uint32_t now = plat_ms();
+    if (pg_state != PG_IDLE && pr_mod) {      /* the warning up */
+        if (pg_state == PG_READY) {           /* both still long enough: a deliberate turn, as the warning says */
+            pg_state = PG_IDLE;
+            if (enc == EN_PRESET)
+                pr_step(e);
+            else if (pg_from == EN_PRESET)
+                pr_revert();
+            else
+                pr_jump(e);
+            return;
+        }
+        pg_last = now;                        /* ARMED: still the gesture that raised it (either encoder) */
+        pg_mark = acts_other(PG_ENCS);
+        return;
+    }
+    if (pr_mod) {                             /* edits not saved: nothing loaded yet, the warning */
+        app_say("UNSAVED EDITS", "PAUSE, TURN AGAIN");
+        pg_state = PG_ARMED;
+        pg_from = (uint8_t)enc;
+        pg_last = now;
+        pg_mark = acts_other(PG_ENCS);
+        return;
+    }
+    pg_state = PG_IDLE;
+    if (enc == EN_PRESET)
+        pr_step(e);
+    else
+        pr_jump(e);
 }
 static int32_t module_btn(uint32_t b)        /* the module button b opens, -1: not a module's */
 {
@@ -3796,14 +3878,23 @@ static void ptn_flags(void)                   /* main loop: what the audio did (
     was = st;
 }
 
-static void algo_turn(int32_t e)              /* ALGO: the module's second control (shown in the footer) */
+static void algo_turn(int32_t e)              /* ALGO: the page's structural control (its window, or the footer) */
 {
     uint32_t m = module_of(page);
+    int a = algo_knob();
     if (page == PAGE_PATTERN && ptn_stepping) {   /* a STEP take: silences (back: undo) */
         ptn_step_rest(e);
         return;
     }
-    if (m == M_OSC) {                      /* the main wave, round (as PRESET turned it before) */
+    if (page == PAGE_MODOSC) {                /* the modulator's wave, round (as the main one's) */
+        int32_t lo = OSC_PARAM[P_MOD_WAVE].lo, n = OSC_PARAM[P_MOD_WAVE].hi - lo + 1;
+        char t[24];
+        osc_pv[P_MOD_WAVE] = lo + ((osc_pv[P_MOD_WAVE] - lo + e % n) % n + n) % n;
+        knob_text((uint32_t)EN_K1, t);
+        app_say(MOD_NAME[page][0], t);
+    } else if (a >= 0 && page != PAGE_MODDST) /* the page's structural control (KMAP), as its knob was */
+        knob_turn((uint32_t)EN_K1 + (uint32_t)a, e);
+    else if (m == M_OSC) {                    /* MAIN, MOD DEST: the main wave, round */
         set.wave = (uint8_t)(((int32_t)set.wave + e % (int32_t)WAVES + (int32_t)WAVES) % (int32_t)WAVES);
         set_dirty = 1;
         app_say("WAVE", WAVE_NAME[set.wave]);
@@ -3980,12 +4071,22 @@ static void input(void)
                 app_say(MODULE_NAME[m], TAB_NAME[page]);
             } else
                 app_say(MODULE_NAME[m], "ONE PAGE");
-        } else if (k == EN_ALGO) {               /* the module's second control */
+        } else if (k == EN_ALGO && (po_on || pg_state != PG_IDLE) && !(page == PAGE_PATTERN && ptn_stepping)) {
+            pr_hands(EN_ALGO, e);                /* over PRESET's overlay: a category; in the edits' warning: as it
+                                                  * says (pr_hands) */
+        } else if (k == EN_ALGO) {               /* the page's structural control (a STEP take's REST / BACK always:
+                                                  * a recording's, never a preset's; the overlay, the warning gone, as
+                                                  * for any other control) */
+            if (po_on || pg_state != PG_IDLE) {
+                po_on = 0;
+                pg_state = PG_IDLE;
+                scr_again();
+            }
             algo_turn(e);
         } else if (is_mod_enc(k)) {
             mod_turn(k, e);
-        } else if (k == EN_PRESET) {             /* the presets, from any page (pr_preset_turn) */
-            pr_preset_turn(e);
+        } else if (k == EN_PRESET) {             /* the presets, from any page (pr_hands) */
+            pr_hands(EN_PRESET, e);
         } else {
             int_text(ui.turns[k], t);
             app_say(ENC_NAME[k], t);
@@ -4246,8 +4347,8 @@ static void pnl_labels_draw(void)             /* a new page: K1..K4's names, cen
     const char *s[4];
     int32_t w[4], i, pass;
     for (i = 0; i < 4; i++) {
-        s[i] = mod_name((uint32_t)EN_K1 + (uint32_t)i);
-        f[i] = &ES_B12;
+        s[i] = k_fn((uint32_t)EN_K1 + (uint32_t)i) < 0 ? "" : mod_name((uint32_t)EN_K1 + (uint32_t)i);
+        f[i] = &ES_B12;                       /* (a window: no knob to name; it names itself) */
         w[i] = text_w(f[i], s[i]);
     }
     for (pass = 0; pass < 4; pass++)          /* a clash: the wider of the two abbreviated, else a size down */
@@ -4300,12 +4401,37 @@ static int32_t pnl_cap_y(int32_t v, int32_t lo, int32_t hi)   /* the cap's middl
     return b - ((v - lo) * (b - t) * 2 + (hi - lo)) / (2 * (hi - lo));
 }
 
-static void pnl_column(uint32_t i, const char *val, int32_t y, int ro)   /* ro: a value only shown (no knob of its own) */
+static void pnl_column(uint32_t i, const char *val, int32_t y, int ro)   /* ro: 1 a value only shown (no knob of its
+                                              * own), 2 a window (no knob under it: what ALGO sets, or a value shown) */
 {
-    int32_t cx = O_COL_W / 2, j, oy = O_COL_Y, top = y - 4 - O_COL_Y;
-    const felucca_font_t *fv = text_w(&ES_R14, val) <= O_COL_W - 2 ? &ES_R14
-                             : text_w(&ES_R12, val) <= O_COL_W - 2 ? &ES_R12 : &ES_R10;   /* the size that fits */
+    int32_t cx = O_COL_W / 2, j, oy = O_COL_Y, top = y - 4 - O_COL_Y, room = ro == 2 ? O_COL_W - 6 : O_COL_W - 2;
+    const felucca_font_t *fv = text_w(&ES_R14, val) <= room ? &ES_R14
+                             : text_w(&ES_R12, val) <= room ? &ES_R12 : &ES_R10;   /* the size that fits */
     cv_begin(O_COL_W, O_COL_H, C_ALU);
+    if (ro == 2) {                            /* a window, as the displays' (a frame, the silkscreen's blue): no slot,
+                                               * no cap, no jack; what it is, its name, its value on the values' row */
+        const char *cap = mod_caption((uint32_t)EN_K1 + i), *what = k_fn((uint32_t)EN_K1 + i) == KM_ALGO ? "ALGO" : "NOW";
+        const felucca_font_t *fc = text_w(&ES_B10, cap) <= room ? &ES_B10 : &ES_R10;
+        cv_rect(1, 2, O_COL_W - 2, 1, C_BLUE);
+        cv_rect(1, O_COL_H - 5, O_COL_W - 2, 1, C_BLUE);
+        cv_rect(1, 2, 1, O_COL_H - 6, C_BLUE);
+        cv_rect(O_COL_W - 2, 2, 1, O_COL_H - 6, C_BLUE);
+        cv_rect(2, 3, O_COL_W - 4, 13, C_BLUE);                              /* its title strip, as the bands */
+        text_at(cx, 3 + (13 - cap_h(&ES_B10)) / 2, &ES_B10, what, O_LIGHT, 1);
+        if (text_w(fc, cap) > room) {         /* two words that do not fit on one line: one a line (MOD / WAVE) */
+            char a[16];
+            for (j = 0; cap[j] && cap[j] != ' ' && j < 15; j++)
+                a[j] = cap[j];
+            a[j] = 0;
+            text_at(cx, 22, &ES_B10, a, C_BLUE, 1);
+            text_at(cx, 34, &ES_B10, cap[j] ? cap + j + 1 : "", C_BLUE, 1);
+        } else
+            text_at(cx, 26, fc, cap, C_BLUE, 1);
+        text_at(cx, O_VAL_Y - oy + cap_h(&ES_R14) - cap_h(fv), fv, val, C_BLK, 1);
+        ui_blit(O_COL_X + i * O_COL_W, O_COL_Y);
+        scr.n_sld++;
+        return;
+    }
     cv_rect(cx - 1, O_TR_T - oy, 3, O_TR_B - O_TR_T + 1, C_BLK);           /* the slot */
     for (j = 0; j < 5; j++)                                                  /* its scale: quarters */
         cv_rect(cx + 10, O_TR_T - oy + j * (O_TR_B - O_TR_T) / 4, 4, 1, O_TICK);
@@ -4336,7 +4462,8 @@ static void pnl_sliders(int all)
         int32_t v, lo, hi, y, ro;
         char val[24];
         const char *name = mod_name(k);
-        ro = !mod_range(k, &v, &lo, &hi);
+        ro = mod_range(k, &v, &lo, &hi);
+        ro = ro == 2 ? 2 : !ro;               /* 0 a knob, 1 shown only, 2 a window */
         mod_text(k, val);
         y = pnl_cap_y(v, lo, hi);
         if (!all && scr.sld[i].name == name && scr.sld[i].y == y && scr.sld[i].ro == ro && text_same(scr.sld[i].val, val))
@@ -4520,26 +4647,28 @@ static void scope(uint32_t now, int all)      /* main loop, on OSC: the capture'
 }
 
 
-/* rows 229..239: the page (left); what the module's other controls do here (black): ALGO's (the wave, the envelope's
- * mode) or its button's again (LFO: TRIGGER, SEQ: STEP); where SELECT is among the module's pages (right) */
+/* rows 229..239: the page (left); what the module's other controls do here (black): its button's again (LFO: TRIGGER,
+ * SEQ: STEP), else ALGO's (the wave, the envelope's mode, the arpeggiator's, the macro); where SELECT is among the
+ * module's pages (right) */
 static void pnl_footer(int all)
 {
     char t[24], n[12], c[24], sig[64];
     uint32_t m = module_of(page), ring = MODULE_RING[m], i = page_index(page);
     const char *left = TAB_NAME[page];
     c[0] = t[0] = 0;
-    if (m == M_OSC) {
-        text_set(c, "ALGO ");
-        text_cat(c, WAVE_NAME[set.wave]);
-    } else if (m == M_ENV) {
-        text_set(c, "ALGO ");
-        text_cat(c, ENV_MODE_NAME[env_mode_i]);
-    } else if (m == M_PULSE)
-        text_set(c, "LFO TRIGGER");
+    if (m == M_PULSE)
+        text_set(c, "LFO TRIGGER");              /* (ALGO's: in the K4 window) */
     else if (page == PAGE_PATTERN && ptn_stepping)
         text_set(c, "ALGO REST");                /* (a STEP take: ALGO's silences) */
     else if (m == M_SEQ)
         text_set(c, "SEQ STEP");
+    else if (algo_knob() >= 0 || m == M_OSC || m == M_ENV) {   /* ALGO: what it sets here, now */
+        text_set(c, "ALGO ");
+        if (algo_knob() >= 0)
+            knob_text(k_of(KM_ALGO), c + 5);
+        else
+            text_cat(c, m == M_OSC ? WAVE_NAME[set.wave] : ENV_MODE_NAME[env_mode_i]);
+    }
     if (ring > 1u && i < ring) {
         int_text((int32_t)i + 1, t);
         text_cat(t, " / ");
@@ -5709,50 +5838,6 @@ static void hm_band(int all)
     ui_blit(0, 32);
 }
 
-/* PRESETS: the bank browsed, five slots around the one picked (framed, filled): its number, its name, or EMPTY /
- * DAMAGED; the one in use marked (a dot; red while edited) */
-static void pp_box(uint32_t now, int all)
-{
-    uint32_t h = 2166136261u;
-    int32_t i, n = pp_count(pp_kind), first = clamp(pp_num - 2, 0, n > 5 ? n - 5 : 0);
-    for (i = first; i < first + 5 && i < n; i++) {
-        const char *nm = pp_name(pp_kind, i);
-        h = sig_mix(h, pp_state(pp_kind, i));
-        while (*nm)
-            h = sig_mix(h, *nm++);
-    }
-    h = sig_mix(h, pp_kind * 1000 + pp_num);
-    h = sig_mix(h, pr_kind * 1000 + pr_num);
-    h = sig_mix(h, pr_mod);
-    if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
-        return;
-    scr.box = h;
-    scr.box_at = now;
-    cv_begin(SC_W, SC_H, C_ALU);
-    for (i = first; i < first + 5 && i < n; i++) {
-        int32_t y = 2 + 11 * (i - first), st = pp_state(pp_kind, i), sel = i == pp_num;
-        int32_t cur = pr_kind == pp_kind && pr_num == i;
-        uint16_t ink = sel ? O_LIGHT : C_BLK, dim = sel ? O_LIGHT : O_TICK;
-        char t[8];
-        if (sel)
-            cv_rect(2, y, SC_W - 4, 11, C_BLUE);
-        if (pp_kind != PK_INIT) {
-            int_text(i + 1, t);
-            text_at(26, y + 2, &ES_R10, t, sel ? O_LIGHT : C_BLUE, 2);
-        }
-        if (cur)
-            cv_disk(34, y + 5, 12, pr_mod ? C_RED : ink);
-        if (st == PS_OK)
-            text_at(42, y + 2, cur ? &ES_B10 : &ES_R10, pp_name(pp_kind, i), ink, 0);
-        else
-            text_at(42, y + 2, &ES_R10, st == PS_BAD ? "DAMAGED" : pp_kind == PK_FACT ? "RESERVED" : "EMPTY",
-                    st == PS_BAD ? (sel ? O_LIGHT : C_RED) : dim, 0);
-    }
-    box_frame();
-    ui_blit(SC_X, SC_Y);
-    scr.n_box++;
-}
-
 /* SAVE AS: where (TO, and what is there now), the name, the letter K3 changes underlined; what SAVE will do */
 static void ps_box(uint32_t now, int all)
 {
@@ -6740,7 +6825,7 @@ static void ov_draw(int warn, uint32_t left_ms, uint32_t total_ms, uint32_t now)
     const felucca_font_t *big;
     uint32_t h = 2166136261u, i;
     cnt = pr_list(-1, &k, &nm);
-    h = sig_mix(h, warn * 4 + (warn ? pg_state : 0));
+    h = sig_mix(h, warn * 4 + (warn ? pg_state : 0) + (warn ? pg_from * 16 : 0));
     h = sig_mix(h, pr_kind * 1000 + pr_num);
     h = sig_mix(h, pos * 1000 + cnt);
     for (i = 0; pr_name[i]; i++)
@@ -6774,12 +6859,7 @@ static void ov_draw(int warn, uint32_t left_ms, uint32_t total_ms, uint32_t now)
         if (warn) {
             ov_line(9, &ES_B10, "THE SOUND NOW, NOT SAVED:", C_RED);
         } else {
-            text_set(t, pr_kind == PK_INIT ? "THE STARTING SOUND" : pr_kind == PK_FACT ? "FACTORY" : "USER");
-            if (pr_kind != PK_INIT) {
-                int_text(pr_num + 1, n);
-                text_cat(t, " ");
-                text_cat(t, n);
-            }
+            pr_cat_name(pr_kind, pr_num, t);  /* its category (ALGO's jumps: the band has its bank and number) */
             ov_line(9, &ES_B10, t, C_BLUE);
         }
         big = text_w(&ES_B21, pr_name) <= 210 ? &ES_B21 : &ES_B14;
@@ -6789,14 +6869,21 @@ static void ov_draw(int warn, uint32_t left_ms, uint32_t total_ms, uint32_t now)
         int_text(cnt, n);
         text_cat(t, n);
         ov_line(48, &ES_R10, t, O_TICK);
-        if (warn) {                           /* what the hands can do now */
-            ov_line(72, &ES_B12, pg_state == PG_READY ? "TURN AGAIN: DISCARD AND LOAD" : "LET GO OF THE KNOB...",
-                    pg_state == PG_READY ? C_RED : C_BLK);
-            ov_line(90, &ES_R10, "SAVE KEEPS THE EDITS", C_BLUE);
-            ov_line(104, &ES_R10, "ANY OTHER CONTROL: CANCEL", C_BLUE);
+        if (warn) {                           /* what the hands can do now: once both are still, each one's */
+            int rdy = pg_state == PG_READY;   /* (ARMED: the choices shown, dim, under what to do first) */
+            if (rdy)
+                ov_line(66, &ES_B12, pg_from == EN_PRESET ? "PRESET AGAIN: DISCARD, LOAD" : "ALGO AGAIN: DISCARD, JUMP",
+                        C_RED);
+            else
+                ov_line(66, &ES_B12, "LET GO OF THE KNOB...", C_BLK);
+            ov_line(82, &ES_B12, pg_from == EN_PRESET ? "ALGO: DISCARD, REVERT" : "PRESET: DISCARD, LOAD",
+                    rdy ? C_RED : O_TICK);
+            ov_line(98, &ES_R10, "SAVE KEEPS THE EDITS", C_BLUE);
+            ov_line(110, &ES_R10, "ANY OTHER CONTROL: CANCEL", C_BLUE);
         } else {
-            ov_line(72, &ES_B12, "TURN PRESET: NEXT, PREVIOUS", C_BLUE);
-            ov_line(90, &ES_R10, "ANY OTHER CONTROL: BACK TO THE PAGE", C_BLUE);
+            ov_line(66, &ES_B12, "TURN PRESET: NEXT, PREVIOUS", C_BLUE);
+            ov_line(82, &ES_B12, "TURN ALGO: CATEGORY", C_BLUE);
+            ov_line(102, &ES_R10, "ANY OTHER CONTROL: BACK TO THE PAGE", C_BLUE);
         }
         ui_blit(0, 59);
         cv_begin(240, 61, C_ALU);             /* rows 179..239: the time left; the footer */
@@ -6871,8 +6958,6 @@ static void screen(uint32_t now)
         hm_band(all);
         if (page == PAGE_HOME)
             hm_box(now, all);
-        else if (page == PAGE_PRESET)
-            pp_box(now, all);
         else if (page == PAGE_STORE)
             ps_box(now, all);
         else if (page == PAGE_MACRO)
@@ -6915,19 +7000,16 @@ void app_frame(void)
 {
     uint32_t now = plat_ms();
     input();
-    {                                        /* the presets: a page of HOME's just shown starts from the preset in use */
+    {                                        /* SAVE AS just shown starts from the preset in use */
         static uint8_t was = 0xFFu;
-        if (page != was && page == PAGE_PRESET) {
-            pp_kind = pr_kind;
-            pp_num = pr_num;
-        } else if (page != was && page == PAGE_STORE)
+        if (page != was && page == PAGE_STORE)   /* (SAVE AS: from the preset in use) */
             ps_begin();
         was = page;
     }
     prm_sync();                              /* the knobs' steps into the bases, the macros onto them */
     pr_track();                              /* EDITED */
     pr_guard_frame(now);                     /* the edits' warning: ready, cancelled, gone */
-    if (po_on && (acts_other(1u << EN_PRESET) != po_mark || (int32_t)(po_until - now) <= 0)) {
+    if (po_on && (acts_other(PG_ENCS) != po_mark || (int32_t)(po_until - now) <= 0)) {
         po_on = 0;                           /* PRESET's overlay: another control (it has acted), or its time out */
         scr_again();
     }
@@ -7606,10 +7688,14 @@ int app_expect(const char *what, int *got)
         *got = pr_last_rc;
     else if (!strcmp(what, "pr_writes"))
         *got = pr_writes;
-    else if (!strcmp(what, "pr_sel_kind"))   /* PRESETS: the slot browsed */
+    else if (!strcmp(what, "pr_sel_kind"))   /* the preset PRESET (or ALGO over its overlay) last loaded */
         *got = pp_kind;
     else if (!strcmp(what, "pr_sel_num"))
         *got = pp_num + 1;
+    else if (!strcmp(what, "pm_mac"))        /* MACROS: the macro edited (ALGO), its slot (K1), 1.. */
+        *got = pm_mac + 1;
+    else if (!strcmp(what, "pm_slot"))
+        *got = pm_slot + 1;
     else if (!strcmp(what, "pr_to"))         /* SAVE AS: the slot written (1..64) */
         *got = ps_to + 1;
     else if (!strncmp(what, "pr_user", 7))   /* pr_userN: user slot N (1..64): 0 ok, 1 empty, 2 damaged */

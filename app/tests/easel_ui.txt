@@ -58,7 +58,7 @@ spin SELECT 1
 wait 30
 expect page 8
 expect module 0
-spin K2 1
+spin K1 1
 wait 30
 expect mod_mode 1
 shot ui_modosc.png
@@ -66,11 +66,11 @@ wait 300
 shot ui_osc_free_a.png
 wait 170
 shot ui_osc_free_b.png
-spin K2 -1
+spin K1 -1
 spin SELECT 1
 wait 30
 expect page 9
-spin K4 2
+spin ALGO 2
 wait 30
 expect wave 2
 expect dirty 1
@@ -79,7 +79,7 @@ wait 100
 expect tim_mod 40
 shot ui_moddst.png
 spin K2 -40
-spin K4 5
+spin ALGO 5
 wait 30
 expect wave 3
 spin K3 -25
@@ -87,7 +87,7 @@ wait 100
 expect pw 25
 shot ui_osc_pulse25.png
 spin K3 25
-spin K4 -2
+spin ALGO -2
 spin SELECT 1
 wait 30
 expect page 0
@@ -101,7 +101,7 @@ spin K1 -3
 spin SELECT -1
 wait 30
 expect page 9
-spin K4 -1
+spin ALGO -1
 spin SELECT 1
 wait 30
 expect wave 0
@@ -316,7 +316,7 @@ press SEQ
 release SEQ
 spin SELECT -1
 wait 75
-spin K1 1
+spin ALGO 1
 wait 30
 expect seq_adv 1
 tap SEQ
@@ -335,7 +335,7 @@ expect page 13
 press SEQ
 release SEQ
 wait 1
-spin K1 -1
+spin ALGO -1
 wait 25
 expect seq_adv 0
 expect page 5

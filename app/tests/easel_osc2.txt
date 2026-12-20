@@ -59,11 +59,11 @@ wait 79
 wait 30
 expect page 8
 
-# MODOSC's ends
-spin K1 9
-spin K2 5
-spin K3 300
-spin K4 200
+# MODOSC's ends (MOD WAVE on ALGO, round: 3 to the last)
+spin ALGO 3
+spin K1 5
+spin K2 300
+spin K3 200
 wait 30
 expect mod_wave 3
 expect mod_mode 1
@@ -73,18 +73,18 @@ expect mod_fine 100
 expect pnorm0 1000
 expect pnorm2 1000
 shot modosc_page.png
-spin K1 -9
-spin K2 -5
-spin K3 -300
-spin K4 -200
+spin ALGO -3
+spin K1 -5
+spin K2 -300
+spin K3 -200
 wait 30
 expect mod_wave 0
 expect mod_mode 0
 expect mod_note -104
 expect mod_fine -100
 expect pnorm2 0
-spin K3 96
-spin K4 100
+spin K2 96
+spin K3 100
 wait 30
 expect mod_note -8
 expect mod_fine 0
@@ -172,8 +172,8 @@ spin SELECT 1
 wait 79
 wait 30
 expect page 8
-spin K2 1
-spin K3 -40
+spin K1 1
+spin K2 -40
 wait 300
 expect mod_mode 1
 expect mod_note -48
@@ -183,7 +183,7 @@ wait 6000
 wavstop
 
 # 3. sub-audio timbre modulation: 2.05 Hz (n -24), timbre 80 %, fold 10 %, no pitch modulation
-spin K3 24
+spin K2 24
 spin SELECT 1
 wait 79
 wait 30
@@ -226,7 +226,7 @@ spin SELECT 1
 wait 79
 wait 30
 expect page 8
-spin K3 88
+spin K2 88
 tap GLO
 wait 30
 expect page 2
@@ -257,8 +257,8 @@ key 4 up
 tap SEL
 wait 30
 expect page 8
-spin K3 -7
-spin K4 8
+spin K2 -7
+spin K3 8
 wait 300
 expect lastnote 57
 expect mod_note 57
@@ -275,27 +275,27 @@ spin K1 -100
 tap SEL
 wait 30
 expect page 8
-spin K4 -8
+spin K3 -8
 wait 100
 expect mix1 0
 expect mod_fine 0
 wav osc_switch.wav
 wait 200
-spin K1 1
+spin ALGO 1
+wait 150
+spin ALGO -1
+wait 150
+spin ALGO 1
+wait 150
+spin ALGO -1
 wait 150
 spin K1 -1
 wait 150
+spin K2 7
+wait 150
 spin K1 1
 wait 150
 spin K1 -1
-wait 150
-spin K2 -1
-wait 150
-spin K3 7
-wait 150
-spin K2 1
-wait 150
-spin K2 -1
 wait 150
 wavstop
 expect mod_wave 0
@@ -339,8 +339,8 @@ expect pitch_mod 0
 tap LFO
 wait 30
 expect page 3
-spin K1 2
-spin K2 -8
+spin ALGO 2
+spin K1 -8
 press SEL
 release SEL
 spin SELECT -1
@@ -355,87 +355,167 @@ expect pulser 2
 expect period_ms 10
 expect drone 1
 wav osc_xfade_pulser_main.wav
-wait 100
-spin ALGO 1
-wait 23
-spin ALGO -1
-wait 17
-spin ALGO 1
-wait 31
-spin ALGO -1
-wait 13
-spin ALGO 1
+wait 99
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 21
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 15
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 29
-spin ALGO -1
-wait 19
-spin ALGO 1
-wait 37
-spin ALGO -1
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 11
-spin ALGO 1
-wait 23
-spin ALGO -1
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 27
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 17
-spin ALGO 1
-wait 31
-spin ALGO -1
-wait 13
-spin ALGO 1
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 35
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 9
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 21
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 15
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 29
-spin ALGO -1
-wait 19
-spin ALGO 1
-wait 37
-spin ALGO -1
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 11
-spin ALGO 1
-wait 23
-spin ALGO -1
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 27
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 17
-spin ALGO 1
-wait 31
-spin ALGO -1
-wait 13
-spin ALGO 1
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 35
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 9
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 21
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 15
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 29
-spin ALGO -1
-wait 19
-spin ALGO 1
-wait 37
-spin ALGO -1
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 11
-spin ALGO 1
-wait 23
-spin ALGO -1
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 27
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 17
-spin ALGO 1
-wait 31
-spin ALGO -1
-wait 13
-spin ALGO 1
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 35
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 9
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 21
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 15
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 29
-spin ALGO -1
-wait 19
-spin ALGO 1
-wait 37
-spin ALGO -1
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 11
-spin ALGO 1
-wait 23
-spin ALGO -1
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 27
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 17
-spin ALGO 1
-wait 31
-spin ALGO -1
-wait 13
-spin ALGO 1
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 35
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 9
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 21
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 15
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 29
-spin ALGO -1
-wait 19
-spin ALGO 1
-wait 37
-spin ALGO -1
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
 wait 11
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 27
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 17
+spin SELECT 1
+spin ALGO 1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 35
+spin SELECT 1
+spin ALGO -1   # (main wave: from MOD DEST)
+spin SELECT -1
+wait 10
 wait 150
 wavstop
 expect wave 0
@@ -452,87 +532,87 @@ expect mix1 0
 expect mix2 100
 wav osc_xfade_pulser_mod.wav
 wait 100
-spin K1 1
+spin ALGO 1
 wait 23
-spin K1 -1
+spin ALGO -1
 wait 17
-spin K1 1
+spin ALGO 1
 wait 31
-spin K1 -1
+spin ALGO -1
 wait 13
-spin K1 1
+spin ALGO 1
 wait 29
-spin K1 -1
+spin ALGO -1
 wait 19
-spin K1 1
+spin ALGO 1
 wait 37
-spin K1 -1
+spin ALGO -1
 wait 11
-spin K1 1
+spin ALGO 1
 wait 23
-spin K1 -1
+spin ALGO -1
 wait 17
-spin K1 1
+spin ALGO 1
 wait 31
-spin K1 -1
+spin ALGO -1
 wait 13
-spin K1 1
+spin ALGO 1
 wait 29
-spin K1 -1
+spin ALGO -1
 wait 19
-spin K1 1
+spin ALGO 1
 wait 37
-spin K1 -1
+spin ALGO -1
 wait 11
-spin K1 1
+spin ALGO 1
 wait 23
-spin K1 -1
+spin ALGO -1
 wait 17
-spin K1 1
+spin ALGO 1
 wait 31
-spin K1 -1
+spin ALGO -1
 wait 13
-spin K1 1
+spin ALGO 1
 wait 25
 press PLAY
 wait 2
-spin K1 -1
+spin ALGO -1
 wait 19
-spin K1 1
+spin ALGO 1
 wait 37
-spin K1 -1
+spin ALGO -1
 wait 11
-spin K1 1
+spin ALGO 1
 wait 23
-spin K1 -1
+spin ALGO -1
 wait 17
-spin K1 1
+spin ALGO 1
 wait 31
-spin K1 -1
+spin ALGO -1
 wait 13
-spin K1 1
+spin ALGO 1
 wait 29
-spin K1 -1
+spin ALGO -1
 wait 19
-spin K1 1
+spin ALGO 1
 wait 37
-spin K1 -1
+spin ALGO -1
 wait 11
-spin K1 1
+spin ALGO 1
 wait 23
-spin K1 -1
+spin ALGO -1
 wait 17
-spin K1 1
+spin ALGO 1
 wait 31
-spin K1 -1
+spin ALGO -1
 wait 13
-spin K1 1
+spin ALGO 1
 wait 29
-spin K1 -1
+spin ALGO -1
 wait 19
-spin K1 1
+spin ALGO 1
 wait 37
-spin K1 -1
+spin ALGO -1
 wait 11
 wait 150
 wavstop
@@ -549,7 +629,7 @@ spin K2 -100
 tap LFO
 wait 30
 expect page 3
-spin K1 -2
+spin ALGO -2
 wait 30
 expect pulser 0
 expect mix1 100

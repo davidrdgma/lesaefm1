@@ -97,7 +97,7 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 8
-spin K2 1
+spin K1 1
 wait 26
 press EDIT
 release EDIT
@@ -151,7 +151,7 @@ expect pf_lamp2 0
 shot ui_pf_cleared.png
 tap SEL
 wait 30
-spin K2 -1
+spin K1 -1
 wait 30
 expect mod_mode 0
 wait 38

@@ -3,8 +3,8 @@
 # cell drawn alone when it changes (hm_cells; hm_ago: ms since one was drawn). K1 TIMBRE = the fold (fold), K2 MOTION =
 # the pulser's period (period_ms; up: shorter), K3 RANDOM = random -> timbre (rnd_tim), K4 SPACE = the reverb's amount
 # (rvb_amt): the four macros (presets: their first targets; a macro's offset on the base the modules' knobs set: see
-# easel_presets.txt). SELECT from HOME: +1 the complex oscillator, -1 the patch; ALGO: HOME's pages (PERFORMANCE,
-# PRESETS, SAVE AS, MACROS). Screenshots: ui_home_*.
+# easel_presets.txt). SELECT from HOME: HOME's pages (PERFORMANCE, MACROS, EXPERIMENT; SAVE AS: SAVE held).
+# Screenshots: ui_home_*.
 wait 600
 expect page 13
 expect module 8
@@ -33,16 +33,16 @@ wait 191
 # 2. generative: the pulser cycling (250 ms) strikes the envelope; it draws the random values (pitch +-7 st) and advances
 #    the sequencer (+12 st at 100 %); LPG 1 VCA on the envelope; channel 2 at 60 %; the drone; then HOME
 tap LFO
-spin K1 2
-spin K4 1
+spin ALGO 2
+spin K3 1
 spin SELECT 1
 wait 79
-spin K2 7
+spin K1 7
 press SEQ
 release SEQ
 wait 76
-spin K1 2
-spin K3 12
+spin ALGO 2
+spin K2 12
 tap ENV
 spin K4 1
 tap GLO
@@ -109,7 +109,7 @@ wait 29
 press PLAY
 wait 1
 expect page 5
-spin K1 -1
+spin ALGO -1
 wait 28
 expect seq_adv 1
 tap SEQ
@@ -124,7 +124,7 @@ expect page 13
 press SEL
 release SEL
 
-# 6. SELECT from HOME: +1 the complex oscillator, -1 the patch; ALGO: HOME's next page (PRESETS), and back
+# 6. other modules' buttons, HOME back; SELECT: HOME's next page (MACROS), and back
 wait 1
 wait 30
 expect page 0
@@ -141,7 +141,7 @@ tap HOME
 wait 30
 spin SELECT 1
 wait 30
-expect page 14
+expect page 16
 spin SELECT -1
 wait 30
 expect page 13
@@ -154,7 +154,7 @@ press LFO
 release LFO
 spin SELECT 1
 wait 75
-spin K1 -2
+spin ALGO -2
 tap HOME
 wait 2500
 expect page 13
@@ -167,15 +167,15 @@ spin K1 -40
 spin K3 -50
 spin K4 -35
 tap LFO
-spin K4 -1
+spin K3 -1
 spin SELECT 1
 wait 79
-spin K2 -7
+spin K1 -7
 press SEQ
 release SEQ
 wait 76
-spin K1 -1
-spin K3 -12
+spin ALGO -1
+spin K2 -12
 tap ENV
 spin K4 -1
 tap GLO

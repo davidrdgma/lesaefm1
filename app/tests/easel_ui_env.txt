@@ -108,8 +108,8 @@ shot ui_lpg_release.png
 
 # 6. the pulser opening LPG 2 (SRC 2 PULSE), LPG 1 on the envelope struck by the keys
 tap LFO
-spin K1 2
-spin K2 -2
+spin ALGO 2
+spin K1 -2
 wait 30
 spin SELECT 1
 wait 79

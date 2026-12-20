@@ -107,8 +107,8 @@ wait 600
 # 3. with the five-stage sequencer: the pulser CYCLE 400 ms advances it (ADVANCE PULSE), its value onto the fold
 #    (TIMBRE 70 %); the pattern as in 2
 tap LFO
+spin ALGO 2
 spin K1 2
-spin K2 2
 wait 30
 expect pulser 2
 expect period_ms 400
@@ -116,8 +116,8 @@ tap SEQ
 spin SELECT 1
 wait 30
 expect page 5
-spin K1 2
-spin K4 70
+spin ALGO 2
+spin K3 70
 wait 30
 expect seq_adv 2
 expect seq_tim 70
@@ -127,11 +127,11 @@ wait 8000
 wavstop
 tap PLAY
 wait 30
-spin K1 -2
-spin K4 -70
+spin ALGO -2
+spin K3 -70
 tap LFO
+spin ALGO -2
 spin K1 -2
-spin K2 -2
 wait 600
 
 # 4. a LIVE bass two octaves down: A1 0..0.6 s, D2 0.7..1.1, G1 1.2..1.6, E2 1.6..1.9 (a 2 s loop), then played over:

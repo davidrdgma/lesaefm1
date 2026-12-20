@@ -18,34 +18,34 @@ spin K3 -1
 tap LFO
 wait 30
 expect page 3
-spin K2 -2
+spin K1 -2
 spin SELECT 1
-spin K2 3
+spin K1 3
 spin SELECT 1
 spin SELECT 1
-spin K3 40
+spin K2 40
 spin SELECT 1
 spin SELECT 1
 wait 79
 wait 30
 expect page 4
 spin SELECT 1
-spin K4 3
+spin K3 3
 spin SELECT 1
-spin K1 2
+spin ALGO 2
 press SEQ
 release SEQ
 wait 76
 wait 30
 expect page 5
-spin K1 2
-spin K3 12
+spin ALGO 2
+spin K2 12
 spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K1 1
-spin K3 -1
+spin ALGO 1
+spin K2 -1
 tap GLO
 wait 30
 expect page 2
@@ -84,10 +84,10 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K1 2
+spin ALGO 2
 wav demo_rvb_generative.wav
 wait 9000
-spin K1 -2
+spin ALGO -2
 wait 4000
 wavstop
 expect pulser 0

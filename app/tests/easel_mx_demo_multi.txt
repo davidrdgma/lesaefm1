@@ -20,21 +20,21 @@ wait 30
 expect lpg 3
 tap LFO
 wait 30
-spin K2 2
+spin K1 2
 wait 30
 expect page 3
 expect period_ms 400
 spin SELECT 1
 wait 79
 wait 30
-spin K4 2
+spin K3 2
 wait 30
 expect lpg1_src 2
 press SEQ
 release SEQ
 wait 76
 wait 30
-spin K1 2
+spin ALGO 2
 wait 26
 expect seq_adv 2
 press HOME
@@ -75,9 +75,9 @@ wait 75
 wait 30
 expect page 3
 wav demo_mx_multi.wav
-spin K1 2
+spin ALGO 2
 wait 7000
-spin K1 -2
+spin ALGO -2
 wait 2000
 wavstop
 expect pulser 0

@@ -351,23 +351,48 @@ expect pval46 0
 expect pval47 3
 expect store_writes 0
 
-# 3. the PRESETS page: K1 FACTORY, K2 to 32 (loaded at once), back to 1
-spin SELECT 1
+# 3. PRESET: FACTORY 1, to 32 (31 detents at once: loaded at once), back to 1; ALGO over the overlay: the
+#    categories' first presets (F5, F9 .. F29, F1), back: this one's first, the one before's
+spin SELECT 0
 wait 30
-expect page 14
-spin K1 1
+expect page 13
+spin PRESET 1
 wait 30
 expect pr_kind 1
 expect pr_num 1
-spin K2 31
+spin PRESET 31
 wait 30
 expect pr_num 32
 said LESS IS MORE
-spin K2 -31
+spin PRESET -31
 wait 30
 expect pr_num 1
-spin SELECT -1
+spin ALGO 1
+wait 30
+expect po_on 1
+expect pr_num 5
+said BELLS & METALLICS
+spin ALGO 6
+wait 30
+expect pr_num 29
+said MINIMAL STRUCTURES
+spin PRESET 2
+wait 30
+expect pr_num 31
+spin ALGO -1
+wait 30
+expect pr_num 29
+spin ALGO -1
+wait 30
+expect pr_num 25
+said NOISE & EXPERIMENTAL
+spin ALGO -6
+wait 30
+expect pr_num 1
+expect pr_mod 0
+expect page 13
 wait 1600
+expect po_on 0
 expect page 13
 expect store_writes 0
 

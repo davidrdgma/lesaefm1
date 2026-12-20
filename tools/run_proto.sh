@@ -75,7 +75,7 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_presets easel_presets_audio easel_experiment easel_experiment_audio easel_voltage_art
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
          easel_pattern_demo easel_pattern_edge easel_pf_visual
-         easel_factory easel_factory_demo easel_arp easel_upgrade"
+         easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls"
 mkdir -p app/build/host/factory                                     # (FACTORY COLLECTION 01's demonstrations)
 for f in app/tests/fixtures/legacy_*.img.gz; do                     # (9d2442f's flash, for easel_upgrade)
   gunzip -c "$f" > "build/$(basename "$f" .gz)"

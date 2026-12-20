@@ -11,34 +11,34 @@ wait 598
 wait 38
 release PLAY
 wait 40
-spin SELECT 1
+spin SELECT 0
 wait 300
-expect page 14
+expect page 13
 wav pr_load_rvb.wav
 wait 400
-spin K1 1
-spin K2 7
+spin PRESET 1
+spin PRESET 7
 wait 1200
 wavstop
 expect pr_num 8
-spin K1 -1
+spin PRESET -8
 wait 1500
 expect pr_kind 0
 wav pr_load_drone.wav
 wait 400
-spin K1 1
+spin PRESET 1
 wait 400
 expect pr_num 1
-spin K2 7
+spin PRESET 7
 wait 400
 expect pr_num 8
-spin K2 -6
+spin PRESET -6
 wait 400
 expect pr_num 2
-spin K2 5
+spin PRESET 5
 wait 400
 expect pr_num 7
-spin K1 -1
+spin PRESET -7
 press PLAY
 wait 598
 expect pr_kind 0

@@ -22,7 +22,7 @@ expect env_mode 1
 expect decay_ms 200
 tap LFO
 wait 30
-spin K2 1
+spin K1 1
 wait 30
 expect period_ms 300
 spin SELECT 1
@@ -31,7 +31,7 @@ press PLAY
 wait 40
 wait 30
 spin SELECT 1
-spin K4 3
+spin K3 3
 spin SELECT 1
 wait 30
 expect env_trig 3
@@ -39,20 +39,20 @@ press SEQ
 release SEQ
 wait 76
 wait 30
-spin K1 2
-spin K3 7
+spin ALGO 2
+spin K2 7
 wait 30
 expect seq_adv 2
 expect seq_pitch 7
 spin SELECT 1
 wait 79
 wait 30
-spin K1 1
-spin K2 -8
-spin K1 1
-spin K2 -9
-spin K1 1
-spin K2 -7
+spin ALGO 1
+spin K1 -8
+spin ALGO 1
+spin K1 -9
+spin ALGO 1
+spin K1 -7
 wait 30
 expect seq_val2 17
 expect seq_val3 41
@@ -83,7 +83,7 @@ wait 75
 wait 30
 expect page 3
 wav demo_pf_seqcont.wav
-spin K1 2
+spin ALGO 2
 wait 5000
 press SEQ
 release SEQ
@@ -91,14 +91,14 @@ spin SELECT -1
 wait 75
 wait 30
 expect page 5
-spin K3 5
+spin K2 5
 wait 30
 expect seq_pitch 12
 wait 5000
 tap LFO
 wait 30
 expect page 3
-spin K1 -2
+spin ALGO -2
 wait 2500
 wavstop
 expect kdrop 0

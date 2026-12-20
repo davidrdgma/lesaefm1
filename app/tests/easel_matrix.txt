@@ -86,7 +86,7 @@ spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K2 100
+spin K1 100
 wait 26
 expect seq_val1 100
 press HOME
@@ -211,7 +211,7 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 8
-spin K2 1
+spin K1 1
 wait 26
 expect mod_mode 1
 press HOME
@@ -244,7 +244,7 @@ expect mx_busy 0
 tap SEL
 wait 30
 expect page 8
-spin K2 -1
+spin K1 -1
 wait 30
 expect mod_mode 0
 
@@ -252,13 +252,13 @@ expect mod_mode 0
 tap LFO
 wait 30
 expect page 3
-spin K1 2
+spin ALGO 2
 wait 30
 expect pulser 2
 spin SELECT 1
 wait 79
 wait 30
-spin K4 2
+spin K3 2
 wait 26
 expect lpg1_src 2
 press HOME
@@ -297,11 +297,11 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K1 -2
+spin ALGO -2
 spin SELECT 1
 wait 79
 wait 30
-spin K4 -2
+spin K3 -2
 wait 30
 expect pulser 0
 expect lpg1_src 0
@@ -314,7 +314,7 @@ spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K2 -100
+spin K1 -100
 wait 30
 expect seq_val1 0
 tap ENV

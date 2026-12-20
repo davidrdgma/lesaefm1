@@ -14,9 +14,10 @@ spin SELECT -1
 spin K1 4
 press HOME
 release HOME
-spin SELECT 1
-spin K1 1
-spin K2 5
+# (FACTORY 6 by PRESET: the PRESETS page is gone; its two loads, the same milliseconds)
+spin SELECT 0
+spin PRESET 1
+spin PRESET 5
 wait 38
 release PLAY
 wait 40

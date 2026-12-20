@@ -38,26 +38,26 @@ wait 30
 expect page 3
 
 # the PULSER page's ends; nothing else touched
-spin K1 9
+spin ALGO 9
 wait 3
 press PLAY
 wait 25
 expect pulser 2
-spin K1 -9
+spin ALGO -9
 wait 30
 expect pulser 0
-spin K2 -30
+spin K1 -30
 wait 30
 expect period_ms 10
-spin K2 40
+spin K1 40
 wait 30
 expect period_ms 10000
-spin K2 -10
+spin K1 -10
 spin SELECT 1
-spin K2 30
+spin K1 30
 spin SELECT 1
 spin SELECT 1
-spin K3 200
+spin K2 200
 spin SELECT 1
 wait 30
 expect period_ms 250
@@ -65,10 +65,10 @@ expect rnd_pitch 24
 expect rnd_tim 100
 shot pulse_page.png
 spin SELECT 1
-spin K2 -30
+spin K1 -30
 spin SELECT 1
 spin SELECT 1
-spin K3 -200
+spin K2 -200
 spin SELECT 1
 wait 30
 expect rnd_pitch 0
@@ -85,28 +85,28 @@ spin SELECT 1
 wait 79
 wait 30
 expect page 4
-spin K4 9
-spin SELECT 1
-spin K4 9
-spin SELECT 1
+spin K3 9
 spin SELECT 1
 spin K3 9
 spin SELECT 1
-spin K1 9
+spin SELECT 1
+spin K2 9
+spin SELECT 1
+spin ALGO 9
 wait 30
 expect lpg1_src 3
 expect env_trig 3
 expect pulse_ext 1
 expect rnd_trig 3
 shot route_page.png
-spin K4 -9
-spin SELECT 1
-spin K4 -9
-spin SELECT 1
+spin K3 -9
 spin SELECT 1
 spin K3 -9
 spin SELECT 1
-spin K1 -2
+spin SELECT 1
+spin K2 -9
+spin SELECT 1
+spin ALGO -2
 wait 30
 expect lpg1_src 0
 expect env_trig 0
@@ -124,7 +124,7 @@ release LFO
 spin SELECT 1
 wait 75
 wait 30
-spin K1 2
+spin ALGO 2
 wait 38
 release PLAY
 wait 40
@@ -143,12 +143,12 @@ wait 300
 expect drone 0
 
 # 1. the pulser as LPG 1's source (CYCLE 200 ms, LPG 1 VCA): pulses on their own, no note
-spin K2 -1
+spin K1 -1
 spin SELECT 1
 wait 79
 wait 30
 expect page 4
-spin K4 2
+spin K3 2
 tap ENV
 wait 30
 expect page 1
@@ -168,8 +168,8 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K1 -1
-spin K2 2
+spin ALGO -1
+spin K1 2
 wait 600
 expect pulser 1
 expect period_ms 300
@@ -189,7 +189,7 @@ wait 79
 wait 30
 expect page 4
 spin SELECT 1
-spin K3 1
+spin K2 1
 spin SELECT 1
 wait 30
 expect pulse_ext 1
@@ -205,13 +205,13 @@ midi 80 39 00
 wait 800
 wavstop
 spin SELECT 1
-spin K3 -1
+spin K2 -1
 spin SELECT 1
 
 # 4. the pulser strikes the envelope (LPG 1 on the envelope, attack 1 ms, decay 100 ms; CYCLE 250 ms), no note
-spin K4 -2
+spin K3 -2
 spin SELECT 1
-spin K4 1
+spin K3 1
 spin SELECT 1
 tap ENV
 wait 30
@@ -224,8 +224,8 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K1 1
-spin K2 -1
+spin ALGO 1
+spin K1 -1
 wait 30
 expect lpg1_src 0
 expect env_trig 1
@@ -246,9 +246,9 @@ spin K4 -1
 tap LFO
 wait 30
 expect page 3
-spin K2 1
+spin K1 1
 spin SELECT 1
-spin K2 12
+spin K1 12
 spin SELECT 1
 wait 38
 release PLAY
@@ -265,10 +265,10 @@ expect rnd_count >10
 
 # 6. random -> timbre, 80 % (smoothed), the pitch steady
 spin SELECT 1
-spin K2 -12
+spin K1 -12
 spin SELECT 1
 spin SELECT 1
-spin K3 80
+spin K2 80
 spin SELECT 1
 wait 300
 expect rnd_pitch 0
@@ -279,7 +279,7 @@ wavstop
 
 # 7. both depths at 0 again, the pulser still firing: the plain drone
 spin SELECT 1
-spin K3 -80
+spin K2 -80
 spin SELECT 1
 wait 300
 wav rnd_off.wav
@@ -293,15 +293,15 @@ wait 300
 expect drone 0
 
 # 8. random values drawn by the keys (pulser off): each note-on its own pitch, +-12
-spin K1 -2
+spin ALGO -2
 spin SELECT 1
-spin K2 12
+spin K1 12
 spin SELECT 1
 spin SELECT 1
 wait 79
 wait 30
 expect page 4
-spin K1 -1
+spin ALGO -1
 wait 30
 expect pulser 0
 expect rnd_trig 0
@@ -321,8 +321,8 @@ wait 200
 wavstop
 
 # 9. demo: autonomous pulses. LPG 1 BOTH on the pulser, CYCLE 150 ms; PM 0.2, fold 30 %
-spin K4 2
-spin K1 1
+spin K3 2
+spin ALGO 1
 press SEL
 release SEL
 wait 76
@@ -339,10 +339,10 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K1 2
-spin K2 -3
+spin ALGO 2
+spin K1 -3
 spin SELECT 1
-spin K2 -12
+spin K1 -12
 spin SELECT 1
 wait 30
 expect lpg1_src 2
@@ -361,7 +361,7 @@ spin SELECT 1
 wait 79
 wait 30
 expect page 4
-spin K4 -2
+spin K3 -2
 tap ENV
 wait 30
 spin K3 1
@@ -371,12 +371,12 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K2 1
+spin K1 1
 spin SELECT 1
-spin K2 7
+spin K1 7
 spin SELECT 1
 spin SELECT 1
-spin K3 50
+spin K2 50
 spin SELECT 1
 wait 30
 expect lpg1_src 0
@@ -389,12 +389,12 @@ wavstop
 
 # 11. demo: a generative texture. Channel 1 as in 10 (+-12 semitones, timbre 60 %, decay 300 ms, 150 ms);
 # channel 2: the modulator at 1.5 x through LPG 2 (VCA) on the pulser's ramp, at 60 %
-spin K2 -1
+spin K1 -1
 spin SELECT 1
-spin K2 5
+spin K1 5
 spin SELECT 1
 spin SELECT 1
-spin K3 10
+spin K2 10
 spin SELECT 1
 tap ENV
 wait 30
@@ -425,7 +425,7 @@ wait 8000
 wavstop
 tap LFO
 wait 30
-spin K1 -2
+spin ALGO -2
 wait 300
 expect pulser 0
 expect ev_dropped 0

@@ -43,20 +43,20 @@ wait 30
 expect page 5
 
 # the SEQ page's ends
-spin K1 9
+spin ALGO 9
 wait 30
 expect seq_adv 4
-spin K1 -9
-spin K2 9
+spin ALGO -9
+spin K1 9
 wait 30
 expect seq_adv 0
 expect seq_len 5
-spin K2 -9
+spin K1 -9
 wait 30
 expect seq_len 3
-spin K2 2
-spin K3 30
-spin K4 200
+spin K1 2
+spin K2 30
+spin K3 200
 wait 29
 press PLAY
 wait 1
@@ -64,8 +64,8 @@ expect seq_len 5
 expect seq_pitch 24
 expect seq_tim 100
 shot seq_page.png
-spin K3 -30
-spin K4 -200
+spin K2 -30
+spin K3 -200
 wait 28
 expect seq_pitch 0
 expect seq_tim 0
@@ -75,20 +75,20 @@ spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K1 9
+spin ALGO 9
 wait 30
 expect seq_sel 5
-spin K1 -9
-spin K2 200
+spin ALGO -9
+spin K1 200
 wait 30
 expect seq_sel 1
 expect seq_val1 100
-spin K2 -200
-spin K3 -1
+spin K1 -200
+spin K2 -1
 wait 30
 expect seq_val1 0
 expect seq_pulse1 0
-spin K3 1
+spin K2 1
 wait 30
 expect seq_pulse1 1
 expect ratio1000 1000
@@ -116,7 +116,7 @@ expect seq_steps 0
 tap LFO
 wait 30
 expect page 3
-spin K1 2
+spin ALGO 2
 wait 38
 release PLAY
 wait 40
@@ -133,7 +133,7 @@ wait 38
 press PLAY
 wait 37
 wait 300
-spin K1 -2
+spin ALGO -2
 
 # 1. manual advance and reset, value -> pitch 12: stages 0 33 58 100 58 % -> 0 4 7 12 7 semitones; the drone
 press SEQ
@@ -142,20 +142,20 @@ spin SELECT -1
 wait 75
 wait 30
 expect page 5
-spin K1 1
-spin K3 12
+spin ALGO 1
+spin K2 12
 spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K1 1
-spin K2 8
-spin K1 1
-spin K2 8
-spin K1 1
-spin K2 25
-spin K1 1
-spin K2 -42
+spin ALGO 1
+spin K1 8
+spin ALGO 1
+spin K1 8
+spin ALGO 1
+spin K1 25
+spin ALGO 1
+spin K1 -42
 wait 30
 expect seq_val2 33
 expect seq_val3 58
@@ -203,11 +203,11 @@ spin SELECT -1
 wait 75
 wait 30
 expect page 5
-spin K1 1
+spin ALGO 1
 tap LFO
 wait 30
 expect page 3
-spin K1 2
+spin ALGO 2
 wait 600
 expect seq_adv 2
 expect pulser 2
@@ -219,13 +219,13 @@ release SEQ
 wait 76
 wait 30
 expect page 5
-spin K2 -2
+spin K1 -2
 wait 600
 expect seq_len 3
 wav seq_len3.wav
 wait 2000
 wavstop
-spin K2 1
+spin K1 1
 wait 600
 expect seq_len 4
 wav seq_len4.wav
@@ -233,7 +233,7 @@ wait 2500
 wavstop
 
 # 3. note-ons advance it (the pulser still running does not): reset, then four presses play stages 1 2 3 4
-spin K1 1
+spin ALGO 1
 press HOME
 tap SEQ
 release HOME
@@ -270,17 +270,17 @@ wait 300
 expect drone 0
 
 # 4. its pulses strike the envelope (LPG 1 VCA, attack 1 ms, decay 100 ms): stages 2 and 5 without a pulse, length 5
-spin K1 -1
-spin K2 1
-spin K3 -12
+spin ALGO -1
+spin K1 1
+spin K2 -12
 spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K1 -3
-spin K3 -1
-spin K1 3
-spin K3 -1
+spin ALGO -3
+spin K2 -1
+spin ALGO 3
+spin K2 -1
 tap ENV
 wait 30
 expect page 1
@@ -294,7 +294,7 @@ wait 79
 wait 30
 expect page 4
 spin SELECT 1
-spin K4 3
+spin K3 3
 spin SELECT 1
 wait 30
 expect env_trig 3
@@ -324,13 +324,13 @@ wait 75
 wait 30
 expect page 3
 spin SELECT 1
-spin K2 12
+spin K1 12
 spin SELECT 1
 spin SELECT 1
 wait 79
 wait 30
 expect page 4
-spin K1 2
+spin ALGO 2
 tap ENV
 wait 30
 spin K4 -1
@@ -357,12 +357,12 @@ wait 75
 wait 30
 expect page 3
 spin SELECT 1
-spin K2 -12
+spin K1 -12
 spin SELECT 1
 spin SELECT 1
 wait 79
 wait 30
-spin K1 -2
+spin ALGO -2
 wait 30
 expect rnd_trig 1
 expect rnd_pitch 0
@@ -374,29 +374,29 @@ spin SELECT -1
 wait 75
 wait 30
 expect page 5
-spin K2 -2
+spin K1 -2
 spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K1 -4
-spin K2 100
-spin K1 1
-spin K2 17
-spin K1 1
-spin K2 -33
+spin ALGO -4
+spin K1 100
+spin ALGO 1
+spin K1 17
+spin ALGO 1
+spin K1 -33
 press LFO
 release LFO
 spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K2 4
+spin K1 4
 spin SELECT 1
 wait 79
 wait 30
 expect page 4
-spin K4 3
+spin K3 3
 tap ENV
 wait 30
 spin K4 1
@@ -439,7 +439,7 @@ spin SELECT 1
 wait 79
 wait 30
 expect page 4
-spin K4 -3
+spin K3 -3
 tap ENV
 wait 30
 spin K4 -1
@@ -457,23 +457,23 @@ spin SELECT -1
 wait 75
 wait 30
 expect page 5
-spin K4 80
+spin K3 80
 spin SELECT 1
 wait 79
 wait 30
-spin K1 -2
-spin K2 -100
-spin K1 1
-spin K2 50
-spin K1 1
-spin K2 25
+spin ALGO -2
+spin K1 -100
+spin ALGO 1
+spin K1 50
+spin ALGO 1
+spin K1 25
 press LFO
 release LFO
 spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K2 -2
+spin K1 -2
 wait 38
 release PLAY
 wait 40
@@ -501,29 +501,29 @@ spin SELECT -1
 wait 75
 wait 30
 expect page 5
-spin K2 2
-spin K3 12
-spin K4 -80
+spin K1 2
+spin K2 12
+spin K3 -80
 spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K1 -2
-spin K1 1
-spin K2 -75
-spin K1 1
-spin K2 8
-spin K1 1
-spin K2 -17
-spin K1 1
-spin K2 42
-spin K3 1
-spin K1 -3
-spin K3 1
+spin ALGO -2
+spin ALGO 1
+spin K1 -75
+spin ALGO 1
+spin K1 8
+spin ALGO 1
+spin K1 -17
+spin ALGO 1
+spin K1 42
+spin K2 1
+spin ALGO -3
+spin K2 1
 tap LFO
 wait 30
 expect page 3
-spin K2 -3
+spin K1 -3
 tap ENV
 wait 30
 spin K4 3
@@ -566,22 +566,22 @@ wavstop
 
 # 9. demo: timbre. Value -> timbre 90 %, no pitch; stages 0 60 20 100 40 %, 300 ms, decay 300 ms; channel 2 (the
 # modulator at 2 x) through LPG 2 (VCA) on the sequencer's value, at 40 %
-spin K3 -12
-spin K4 90
+spin K2 -12
+spin K3 90
 spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K2 35
-spin K1 1
-spin K2 -38
-spin K1 1
-spin K2 17
-spin K1 1
-spin K2 -60
+spin K1 35
+spin ALGO 1
+spin K1 -38
+spin ALGO 1
+spin K1 17
+spin ALGO 1
+spin K1 -60
 tap LFO
 wait 30
-spin K2 2
+spin K1 2
 tap ENV
 wait 30
 spin K3 2
@@ -625,31 +625,31 @@ wavstop
 # 10. demo: generative. The pulser (150 ms) advances the sequencer (stages 0 7 2 12 5 semitones, stages 2 and 5
 # silent); its pulses strike the envelope and draw random values (pitch +-3, timbre 50 %); value -> timbre 40 %;
 # channel 2 (the modulator at 1.5 x) through LPG 2 on the pulser's ramp, at 50 %; PM 0.25
-spin K3 12
-spin K4 -50
+spin K2 12
+spin K3 -50
 spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K1 -3
-spin K3 -1
-spin K1 3
-spin K3 -1
+spin ALGO -3
+spin K2 -1
+spin ALGO 3
+spin K2 -1
 tap LFO
 wait 30
 expect page 3
-spin K2 -3
+spin K1 -3
 spin SELECT 1
-spin K2 3
+spin K1 3
 spin SELECT 1
 spin SELECT 1
-spin K3 50
+spin K2 50
 spin SELECT 1
 spin SELECT 1
 wait 79
 wait 30
 expect page 4
-spin K1 2
+spin ALGO 2
 press SEL
 release SEL
 wait 76
@@ -692,13 +692,13 @@ expect pm100 25
 wav demo_seq_generative.wav
 wait 10000
 wavstop
-spin K1 -9
+spin ALGO -9
 press LFO
 release LFO
 spin SELECT 1
 wait 75
 wait 30
-spin K1 -2
+spin ALGO -2
 wait 300
 expect seq_adv 0
 expect pulser 0

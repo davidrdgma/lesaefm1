@@ -15,7 +15,7 @@ expect sq_started 0
 shot ui_sq_idle.png
 
 # 1. MANUAL: SEQ steps it (stage 1 played first, then 2); its pulse goes with each
-spin K1 1
+spin ALGO 1
 wait 30
 expect seq_adv 1
 tap SEQ
@@ -29,49 +29,49 @@ shot ui_sq_manual.png
 
 # 2. PULSE: the pulser cycling (250 ms) advances it; LENGTH 3 greys stages 4 and 5
 tap LFO
-spin K1 2
+spin ALGO 2
 press SEQ
 release SEQ
 wait 76
 wait 30
 expect page 5
-spin K1 1
+spin ALGO 1
 wait 700
 expect seq_adv 2
 expect sq_adv_age <50
 shot ui_sq_running.png
-spin K2 -2
+spin K1 -2
 wait 600
 expect seq_len 3
 expect sq_stage <4
 shot ui_sq_len3.png
-spin K2 2
+spin K1 2
 
 # 3. STAGES: the stage edited framed (K1), its value (K2) and pulse (K3); K4 NOW only shown (no knob's cap)
 spin SELECT 1
 wait 79
 wait 30
 expect page 6
-spin K1 2
-spin K2 40
-spin K3 -1
+spin ALGO 2
+spin K1 40
+spin K2 -1
 wait 300
 expect seq_sel 3
 expect seq_val3 90
 expect seq_pulse3 0
 shot ui_sq_stages.png
-spin K3 1
-spin K2 -40
-spin K1 -2
+spin K2 1
+spin K1 -40
+spin ALGO -2
 
 # 4. HOME held + SEQ: back to stage 1, not played (a red ring); then the pulser off
 tap LFO
-spin K1 -2
+spin ALGO -2
 press SEQ
 release SEQ
 spin SELECT -1
 wait 75
-spin K1 -1
+spin ALGO -1
 wait 76
 press PLAY
 wait 22
@@ -86,7 +86,7 @@ expect page 5
 expect sq_stage 1
 expect sq_started 0
 shot ui_sq_reset.png
-spin K1 -1
+spin ALGO -1
 wait 30
 
 # 5. SPRING REVERB: off, then a drone through it, damped, its tail, silence

@@ -18,7 +18,7 @@ expect store_writes 0
 wait 1000
 expect pr_mod 0
 
-# 2. U1 with the arpeggiator UP: not EDITED, UP back; a macro moved: EDITED; REVERT (PRESETS K3): as stored, UP kept
+# 2. U1 with the arpeggiator UP: not EDITED, UP back; a macro moved: EDITED; REVERT (PRESET's warning, still, ALGO): as stored, UP kept
 flash_load build/legacy_u1_arp.img
 reboot
 wait 600
@@ -32,17 +32,20 @@ spin K1 10
 wait 100
 expect pr_mod 1
 expect mpos0 10
-spin SELECT 1
+spin PRESET 1
 wait 30
-expect page 14
-spin K3 1
+expect pg_state 1
+expect pr_num 1
+wait 450
+expect pg_state 2
+spin ALGO 1
 wait 300
 expect pr_mod 0
 expect mpos0 0
 expect pr_kind 2
+expect pr_num 1
 expect arp 1
-spin SELECT -1
-wait 30
+wait 1500
 
 # 3. U1 unedited: not EDITED; away to F1 and back: not EDITED; SAVE (this firmware's way), power-on: not EDITED
 flash_load build/legacy_u1_clean.img

@@ -223,13 +223,13 @@ release SEQ
 wait 76
 wait 30
 expect page 5
-spin K3 12
+spin K2 12
 wait 30
 expect seq_pitch 12
 spin SELECT 1
 wait 79
 wait 30
-spin K2 30
+spin K1 30
 wait 30
 expect seq_val1 30
 wait 38
@@ -266,11 +266,11 @@ spin SELECT -1
 wait 75
 wait 30
 expect page 5
-spin K3 -12
+spin K2 -12
 spin SELECT 1
 wait 79
 wait 30
-spin K2 -30
+spin K1 -30
 wait 26
 expect seq_pitch 0
 expect seq_val1 0
@@ -288,19 +288,19 @@ release ARP
 wait 1
 wait 30
 expect page 12
-spin K2 1
+spin K1 1
 wait 30
 expect sync 1
 tap LFO
 wait 30
 expect page 3
-spin K1 2
+spin ALGO 2
 wait 30
 expect pulser 2
 spin SELECT 1
 wait 79
 wait 30
-spin K4 2
+spin K3 2
 wait 30
 expect lpg1_src 2
 press SEQ
@@ -308,7 +308,7 @@ release SEQ
 spin SELECT -1
 wait 75
 wait 30
-spin K1 2
+spin ALGO 2
 wait 30
 expect seq_adv 2
 tap ENV
@@ -794,7 +794,7 @@ release ARP
 wait 1
 wait 30
 expect page 12
-spin K3 -2
+spin K2 -2
 wait 30
 expect clk_div 12
 midi FA
@@ -904,7 +904,7 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K1 -2
+spin ALGO -2
 wait 26
 expect pulser 0
 press HOME
@@ -918,8 +918,8 @@ release ARP
 wait 1
 wait 30
 expect page 12
-spin K2 -1
-spin K3 2
+spin K1 -1
+spin K2 2
 wait 30
 expect sync 0
 expect clk_div 6
@@ -929,14 +929,14 @@ spin SELECT 1
 wait 79
 wait 30
 expect page 4
-spin K4 -2
+spin K3 -2
 wait 30
 expect lpg1_src 0
 press SEQ
 release SEQ
 wait 76
 wait 30
-spin K1 -2
+spin ALGO -2
 wait 30
 expect seq_adv 0
 tap ENV
@@ -965,8 +965,8 @@ release ARP
 wait 1
 wait 30
 expect page 12
-spin K1 1
-spin K4 -60
+spin ALGO 1
+spin K3 -60
 wait 29
 expect arp 1
 expect arp_bpm 60
@@ -975,14 +975,14 @@ release LFO
 spin SELECT 1
 wait 75
 wait 30
-spin K1 1
+spin ALGO 1
 wait 30
 expect pulser 1
 spin SELECT 1
 wait 79
 wait 30
 spin SELECT 1
-spin K3 1
+spin K2 1
 spin SELECT 1
 wait 30
 expect pulse_ext 1
@@ -1005,7 +1005,7 @@ expect arp_note -1
 expect note -1
 expect held 0
 spin SELECT 1
-spin K3 -1
+spin K2 -1
 spin SELECT 1
 wait 30
 expect pulse_ext 0
@@ -1020,7 +1020,7 @@ spin SELECT 1
 wait 75
 wait 30
 expect page 3
-spin K1 1
+spin ALGO 1
 wait 30
 expect pulser 2
 key 4 down 100
@@ -1041,19 +1041,19 @@ release ARP
 wait 1
 wait 30
 expect page 12
-spin K1 1
+spin ALGO 1
 wait 300
 expect arp 2
 wav arp_down.wav
 wait 2700
 wavstop
-spin K1 1
+spin ALGO 1
 wait 300
 expect arp 3
 wav arp_updown.wav
 wait 2700
 wavstop
-spin K1 1
+spin ALGO 1
 wait 300
 expect arp 4
 expect arp_note >56
@@ -1078,12 +1078,12 @@ expect note -1
 wav arp_silent.wav
 wait 500
 wavstop
-spin K1 -4
+spin ALGO -4
 wait 30
 expect arp 0
 tap LFO
 wait 30
-spin K1 -2
+spin ALGO -2
 wait 26
 expect pulser 0
 press HOME

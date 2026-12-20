@@ -1,0 +1,551 @@
+# EASEL CONTROLS (v1.0, task 02): SELECT the pages, ALGO the page's structure (a mode, a wave, an item), PRESET the
+# sounds, K1..K4 the shaping, each function on one control. The pages where a knob's function moved to ALGO: K1..K3
+# the rest (moved left), the last column a window (no knob there: turned, it says ALGO is the control, nothing
+# changes; STAGES: K3 ALGO's window, K4 NOW). HOME's round without PRESETS (PERFORMANCE, MACROS, EXPERIMENT); ALGO
+# on EXPERIMENT and PERFORMANCE: no function (no RESERVED). PRESET's overlay: ALGO jumps by category (INIT, the
+# factory's eight, the user banks), the overlay kept; any other control closes it. The edits' warning: PRESET and
+# ALGO one gesture (rapid, mixed: never a confirmation while either moves); both still 400 ms (READY): PRESET loads,
+# ALGO reverts; any other control cancels, 3 s without a movement end it; the edits kept, nothing loaded, then.
+# Screenshots: ctl_* (each page remapped, the overlay, the warning ARMED and READY, REVERTED).
+listen
+wait 600
+expect page 13
+expect pr_kind 0
+expect pr_mod 0
+
+# 1. MOD OSC: ALGO the modulator's wave (round, as the main one's), K1 MODE, K2 FREQ, K3 FINE; K4 ALGO's window
+tap SEL
+spin SELECT 1
+wait 30
+expect page 8
+spin ALGO 1
+wait 30
+expect mod_wave 1
+expect wave 0
+said MOD WAVE
+spin ALGO -2
+wait 30
+expect mod_wave 3
+spin ALGO 2
+wait 30
+expect mod_wave 1
+spin K1 1
+wait 30
+expect mod_mode 1
+expect mod_wave 1
+spin K4 5
+wait 30
+expect mod_wave 1
+expect mod_mode 1
+said TURN ALGO
+shot ctl_modosc.png
+spin K1 -1
+spin ALGO -1
+wait 30
+expect mod_wave 0
+expect mod_mode 0
+
+# 2. MOD DEST: ALGO the main wave (round), K1 PITCH, K2 TIMBRE MOD, K3 PW; K4 ALGO's window (the main wave)
+spin SELECT 1
+wait 30
+expect page 9
+spin ALGO -1
+wait 30
+expect wave 3
+said WAVE
+spin K1 12
+spin K3 -25
+wait 30
+expect pitch_mod 12
+expect pw 25
+spin K4 -3
+wait 30
+expect wave 3
+shot ctl_moddst.png
+spin ALGO 1
+spin K1 -12
+spin K3 25
+wait 30
+expect wave 0
+expect pitch_mod 0
+
+# 3. PULSER: ALGO MODE, K1 PERIOD, K2 EXT, K3 ENV TRIG; K4 ALGO's window; LFO again: the manual trigger, as ever
+tap LFO
+wait 30
+expect page 3
+spin ALGO 1
+wait 30
+expect pulser 1
+said MODE
+spin K1 3
+wait 30
+expect pulser 1
+spin K2 1
+spin K3 1
+wait 30
+expect pulse_ext 1
+expect env_trig 1
+spin K4 2
+wait 30
+expect pulser 1
+expect pulse_ext 1
+expect env_trig 1
+said TURN ALGO
+shot ctl_pulser.png
+spin K2 -1
+spin K3 -1
+spin K1 -3
+spin ALGO -1
+wait 30
+expect pulser 0
+
+# 4. UNCERTAINTY: ALGO TRIGGER, K1 PITCH, K2 TIMBRE, K3 SRC 1; K4 ALGO's window
+spin SELECT 1
+wait 30
+expect page 4
+expect rnd_trig 1
+spin ALGO 1
+wait 30
+expect rnd_trig 2
+said TRIGGER
+spin K1 7
+spin K2 40
+spin K3 1
+wait 30
+expect rnd_pitch 7
+expect rnd_tim 40
+expect lpg1_src 1
+spin K4 -4
+wait 30
+expect rnd_trig 2
+shot ctl_uncertainty.png
+spin K1 -7
+spin K2 -40
+spin K3 -1
+spin ALGO -1
+wait 30
+expect rnd_trig 1
+expect rnd_pitch 0
+
+# 5. STEPS: ALGO ADVANCE, K1 LENGTH, K2 PITCH, K3 TIMBRE; K4 ALGO's window
+tap SEQ
+wait 30
+expect page 5
+spin ALGO 1
+wait 30
+expect seq_adv 1
+said ADVANCE
+spin K1 -1
+spin K2 12
+spin K3 50
+wait 30
+expect seq_len 4
+expect seq_pitch 12
+expect seq_tim 50
+spin K4 1
+wait 30
+expect seq_adv 1
+shot ctl_steps.png
+spin K1 1
+spin K2 -12
+spin K3 -50
+spin ALGO -1
+wait 30
+expect seq_adv 0
+expect seq_len 5
+
+# 6. STAGES: ALGO the stage, K1 VALUE, K2 PULSE; K3 ALGO's window (the stage), K4 NOW (shown only)
+spin SELECT 1
+wait 30
+expect page 6
+spin ALGO 2
+wait 30
+expect seq_sel 3
+said STAGE
+expect seq_val3 50
+spin K1 30
+wait 30
+expect seq_val3 80
+spin K3 1
+wait 30
+expect seq_sel 3
+said TURN ALGO
+spin K4 1
+wait 30
+expect seq_sel 3
+said NOW
+shot ctl_stages.png
+spin K1 -30
+spin ALGO -2
+wait 30
+expect seq_sel 1
+
+# 7. ARP / CLOCK: ALGO the arpeggiator's MODE, K1 SYNC, K2 DIVISION, K3 TEMPO; K4 ALGO's window
+tap ARP
+wait 30
+expect page 12
+spin ALGO 1
+wait 30
+expect arp 1
+said MODE
+spin K3 20
+wait 30
+expect arp_bpm 140
+spin K2 1
+wait 30
+spin K4 3
+wait 30
+expect arp 1
+expect arp_bpm 140
+shot ctl_clock.png
+spin K2 -1
+spin K3 -20
+spin ALGO -1
+wait 30
+expect arp 0
+expect arp_bpm 120
+
+# 8. HOME's round: PERFORMANCE, MACROS, EXPERIMENT (no PRESETS), round both ways; ALGO there: no function, no RESERVED
+tap HOME
+wait 30
+expect page 13
+spin SELECT 1
+wait 30
+expect page 16
+spin SELECT 1
+wait 30
+expect page 17
+spin SELECT 1
+wait 30
+expect page 13
+spin SELECT -1
+wait 30
+expect page 17
+spin ALGO 1
+wait 30
+expect page 17
+expect ex_have 0
+expect pr_mod 0
+said NO ALGO HERE
+unsaid RESERVED
+shot ctl_experiment.png
+spin SELECT -1
+wait 30
+expect page 16
+
+# 9. MACROS: ALGO MACRO, K1 SLOT, K2 TARGET, K3 DEPTH; K4 ALGO's window
+expect pm_mac 1
+spin ALGO 2
+wait 30
+expect pm_mac 3
+said MACRO
+spin K1 1
+wait 30
+expect pm_slot 2
+spin K4 1
+wait 30
+expect pm_mac 3
+expect pm_slot 2
+said TURN ALGO
+shot ctl_macros.png
+spin K1 -1
+spin ALGO -2
+wait 30
+expect pm_mac 1
+expect pm_slot 1
+expect pr_mod 0
+spin SELECT -1
+wait 30
+expect page 13
+
+# 10. the edits' warning. An edit (PERFORMANCE K1: TIMBRE), then PRESET: the warning (ARMED), nothing loaded
+spin K1 20
+wait 100
+expect pr_mod 1
+expect mpos0 20
+spin PRESET 1
+wait 30
+expect pg_state 1
+expect pr_kind 0
+expect pr_mod 1
+said UNSAVED EDITS
+shot ctl_warn_armed.png
+#     rapid turns (each within 400 ms of the last): one gesture, never a confirmation, whatever the direction
+spin PRESET 1
+wait 120
+spin PRESET 3
+wait 120
+spin PRESET -2
+wait 120
+spin PRESET 1
+wait 120
+spin PRESET 1
+wait 120
+expect pg_state 1
+expect pr_kind 0
+expect pr_mod 1
+expect mpos0 20
+#     mixed: ALGO and PRESET in turn, quickly: still the one gesture (ALGO neither reverts nor jumps)
+spin ALGO 1
+wait 150
+spin PRESET -1
+wait 150
+spin ALGO -1
+wait 150
+spin ALGO 2
+wait 150
+expect pg_state 1
+expect pr_kind 0
+expect pr_mod 1
+expect mpos0 20
+#     still: READY (both encoders); another control (a knob) cancels it: nothing loaded, the edit kept, the knob acts
+wait 450
+expect pg_state 2
+shot ctl_warn_ready.png
+spin K2 5
+wait 30
+expect pg_state 0
+expect po_on 0
+expect pr_kind 0
+expect pr_mod 1
+expect mpos0 20
+expect mpos1 5
+#     a button cancels it too (LFO: the module at its last page, as ever); then 3 s without a movement: gone by itself,
+#     the edits kept
+tap HOME
+spin PRESET -1
+wait 450
+expect pg_state 2
+tap LFO
+wait 30
+expect pg_state 0
+expect page 4
+expect pr_kind 0
+expect pr_mod 1
+tap HOME
+spin ALGO 1
+wait 30
+expect pg_state 0
+said NO ALGO HERE
+spin PRESET 1
+wait 300
+expect pg_state 1
+wait 1700
+expect pg_state 2
+wait 1100
+expect pg_state 0
+expect po_on 0
+expect pr_kind 0
+expect pr_mod 1
+expect mpos0 20
+#     READY, then PRESET: the edits discarded, the next loaded (FACTORY 1)
+spin PRESET 1
+wait 450
+expect pg_state 2
+spin PRESET 1
+wait 30
+expect pg_state 0
+expect po_on 1
+expect pr_kind 1
+expect pr_num 1
+expect pr_mod 0
+expect mpos0 0
+
+# 11. REVERT: an edit on FACTORY 1, PRESET (the warning), still, ALGO: FACTORY 1 as stored, shown (the overlay)
+wait 1600
+expect po_on 0
+spin K1 30
+spin K4 10
+wait 100
+expect pr_mod 1
+spin PRESET -1
+wait 30
+expect pg_state 1
+spin ALGO 1
+wait 200
+expect pg_state 1
+expect pr_mod 1
+wait 250
+expect pg_state 2
+spin ALGO 1
+wait 30
+expect pg_state 0
+expect pr_kind 1
+expect pr_num 1
+expect pr_mod 0
+expect mpos0 0
+expect mpos3 0
+expect po_on 1
+said REVERTED
+shot ctl_reverted.png
+#     not edited: ALGO over the overlay is no REVERT: a category (FACTORY 5, TEST's second group)
+spin ALGO 1
+wait 30
+expect pr_num 5
+expect po_on 1
+said TEST
+spin ALGO -1
+wait 30
+expect pr_num 1
+#     ALGO back from the first category's first: INIT; on from INIT: FACTORY 1
+spin ALGO -1
+wait 30
+expect pr_kind 0
+spin ALGO 1
+wait 30
+expect pr_kind 1
+expect pr_num 1
+#     SAVE during the warning keeps the edits (to SAVE AS: FACTORY is protected), the warning gone
+spin K1 10
+wait 100
+spin PRESET 1
+wait 30
+expect pg_state 1
+tap SAVE
+wait 100
+expect pg_state 0
+expect page 15
+expect pr_kind 1
+expect pr_num 1
+expect pr_mod 1
+expect mpos0 10
+tap HOME
+wait 30
+spin PRESET 1
+wait 450
+spin ALGO 1
+wait 30
+expect pr_mod 0
+expect mpos0 0
+
+# 12. FACTORY COLLECTION 01: the categories by ALGO (the overlay names each), a user bank among them (U14: USER BANK 2)
+wait 1600
+factory collection
+press SAVE
+wait 650
+release SAVE
+expect page 15
+spin K1 13
+wait 30
+expect pr_to 14
+tap SAVE
+wait 100
+expect pr_kind 2
+expect pr_num 14
+tap HOME
+wait 30
+spin PRESET 1
+wait 30
+expect pr_kind 0
+spin PRESET 1
+wait 30
+expect pr_kind 1
+expect pr_num 1
+shot ctl_overlay.png
+spin ALGO 1
+wait 30
+expect pr_num 5
+said BELLS & METALLICS
+shot ctl_overlay_cat.png
+spin ALGO 5
+wait 30
+expect pr_num 25
+said NOISE & EXPERIMENTAL
+spin PRESET 2
+wait 30
+expect pr_num 27
+spin ALGO 1
+wait 30
+expect pr_num 29
+spin ALGO 1
+wait 30
+expect pr_kind 2
+expect pr_num 14
+said USER BANK 2
+shot ctl_overlay_user.png
+spin ALGO 1
+wait 30
+expect pr_kind 0
+said THE STARTING SOUND
+spin ALGO -1
+wait 30
+expect pr_kind 2
+expect pr_num 14
+#     the overlay goes 1.5 s after the last turn; ALGO is then the page's again (PERFORMANCE: none)
+wait 1600
+expect po_on 0
+spin ALGO 1
+wait 30
+expect po_on 0
+expect pr_kind 2
+expect pr_num 14
+said NO ALGO HERE
+#     a button closes the overlay at once and acts; ALGO after it: the page's (UNCERTAINTY: its trigger), no jump
+spin PRESET -1
+wait 30
+expect po_on 1
+expect pr_kind 1
+expect pr_num 32
+expect rnd_trig 0
+tap LFO
+wait 30
+expect po_on 0
+expect page 4
+spin ALGO 1
+wait 30
+expect rnd_trig 1
+expect pr_kind 1
+expect pr_num 32
+expect pr_mod 1
+
+# 13. a STEP take: ALGO its REST / BACK always; over the edits' warning or PRESET's overlay too: those gone, no preset
+#     loaded, nothing reverted, the rest recorded
+tap SEQ
+spin SELECT 1
+wait 30
+expect page 19
+spin K1 1
+tap REC
+wait 30
+expect ptn_stepping 1
+tapkey 7 100
+wait 30
+expect ptn_cur 1
+spin PRESET 1
+wait 450
+expect pg_state 2
+spin ALGO 1
+wait 30
+expect pg_state 0
+expect ptn_cur 2
+expect pr_kind 1
+expect pr_num 32
+expect pr_mod 1
+said REST
+spin PRESET 1
+wait 450
+spin PRESET 1
+wait 30
+expect po_on 1
+expect pr_kind 2
+expect pr_num 14
+expect pr_mod 0
+spin ALGO 1
+wait 30
+expect po_on 0
+expect ptn_cur 3
+expect pr_kind 2
+expect pr_num 14
+said REST
+spin ALGO -1
+wait 30
+expect ptn_cur 2
+said BACK
+tap REC
+wait 30
+expect ptn_stepping 0
+
+# 14. nothing written but the SAVE AS (one bank and the state), nothing dropped
+expect pr_writes 2
+expect kdrop 0
+expect ev_dropped 0
