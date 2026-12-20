@@ -75,7 +75,8 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_presets easel_presets_audio easel_experiment easel_experiment_audio easel_voltage_art
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
          easel_pattern_demo easel_pattern_edge easel_pf_visual
-         easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls"
+         easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls
+         easel_art easel_ba_audio_on easel_ba_audio_off"
 mkdir -p app/build/host/factory                                     # (FACTORY COLLECTION 01's demonstrations)
 for f in app/tests/fixtures/legacy_*.img.gz; do                     # (9d2442f's flash, for easel_upgrade)
   gunzip -c "$f" > "build/$(basename "$f" .gz)"
@@ -307,6 +308,9 @@ echo "the panel: the module's button lit, as the platform got it (easel_nav: led
 echo "VOLTAGE ART and the sound: 42 s of TEST MATRIX, VOLTAGE ART up 10 s of it (on) or never (off): the same bytes"
 cmp $H/va_audio_on.wav $H/va_audio_off.wav || { echo "FAIL: VOLTAGE ART changed the sound"; exit 1; }
 python3 tools/analyse_mix.py $H/va_audio_on.wav full=0:0 lr=1:1
+echo "BOOT ART and the sound: the same MIDI notes from a boot, the art on (playing under them) or off: the same bytes"
+cmp $H/ba_audio_on.wav $H/ba_audio_off.wav || { echo "FAIL: BOOT ART changed the sound"; exit 1; }
+python3 tools/analyse_mix.py $H/ba_audio_on.wav full=0:0 lr=1:1
 echo "== 17/17 AddressSanitizer + UndefinedBehaviorSanitizer: the core tests and every scripted run (tools/cc_san.sh)"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
 san() {   # san TEST SOURCES...: the core test under the sanitizers
@@ -346,6 +350,7 @@ for t in $SCRIPTS; do
 done
 torn build/easelproto_host_san build/san > /dev/null
 cmp build/san/va_audio_on.wav build/san/va_audio_off.wav || { echo "FAIL: san: VOLTAGE ART changed the sound"; exit 1; }
+cmp build/san/ba_audio_on.wav build/san/ba_audio_off.wav || { echo "FAIL: san: BOOT ART changed the sound"; exit 1; }
 echo "scripted runs: ok"
 echo "all ok. Listen: explorer.exe app/build/host  (demo_pf_press, demo_pf_porta, demo_pf_seqcont, demo_pf_arp .wav;"
 echo "  the pattern sequencer: demo_ptn_live, demo_ptn_step, demo_ptn_vseq, demo_ptn_manual .wav)"

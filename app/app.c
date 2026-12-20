@@ -885,13 +885,14 @@ static void scope_take(const float *x, uint32_t n)   /* audio interrupt: the blo
  * the buffer the main loop's until it says VA_IDLE), a second one so the OSC screen's is left alone: VA_N points of the
  * complex oscillator (osc_buf) and of the modulator's own signal (mod_buf, before LPG 2) side by side, one sample every
  * va_dec (the same instants for both: XY needs pairs), and the main oscillator's phase at the start (the trigger). With
- * it, while VOLTAGE ART is up (va_live), the Source of Uncertainty's draws as they happen: each new value set (its four
- * values, 0..255) into a ring of VA_NODES, inside a sequence count (va_take_nodes: a whole copy or none). Copies only;
- * nothing drawn here; nothing at all while VOLTAGE ART is not up */
+ * it, always (four bytes a draw: VOLTAGE ART's UNCERTAINTY starts from the draws before it came), the Source of
+ * Uncertainty's draws as they happen: each new value set (its four values, 0..255) into a ring of VA_NODES, inside a
+ * sequence count (va_take_nodes: a whole copy or none). Copies only; nothing drawn here; no capture while VOLTAGE
+ * ART is not up */
 #define VA_N 512u
 #define VA_NODES 16u
 enum { VA_IDLE, VA_REQ, VA_RUN, VA_READY };
-static volatile uint8_t va_state, va_live;
+static volatile uint8_t va_state;
 static volatile uint32_t va_dec_req = 1u;     /* main loop -> interrupt (written only in VA_IDLE): samples per point */
 static int16_t va_a[VA_N], va_b[VA_N];        /* main, modulator */
 static uint32_t va_ph0, va_inc0, va_dec;      /* the capture's start: the main phase (Q32), its increment; the grouping */
@@ -935,10 +936,6 @@ static void va_take(const float *x, const float *m, uint32_t n)   /* audio inter
             SC_FENCE();
             va_state = VA_READY;
         }
-    }
-    if (!va_live) {
-        va_rlast = rnd.count;                 /* (the draws before VOLTAGE ART came up are not its) */
-        return;
     }
     if (rnd.count != va_rlast) {              /* a draw (or several) this block: the values now, as a node */
         uint8_t *d = va_node[va_node_n % VA_NODES];
@@ -2208,6 +2205,13 @@ static struct {
     uint32_t act_at, acts;               /* the player's hands: the last key, pressure, button or encoder, and how many
                                           * (MIDI in is not the hands: VOLTAGE ART waits for these) */
 } ui;
+#ifdef PLAT_HOST
+static uint32_t host_act_skew;               /* (act_skew: the device's clock ticking during input(), on the host) */
+#define HOST_ACT_SKEW + host_act_skew
+#else
+#define HOST_ACT_SKEW
+#endif
+static uint8_t ba_on;                         /* BOOT ART up (ba_*, the screen's) */
 
 static void text_cat(char *d, const char *s)
 {
@@ -4097,7 +4101,7 @@ static void input(void)
         act = 1;                             /* (a key or a button, down or up) */
     }
     if (act) {
-        ui.act_at = plat_ms();
+        ui.act_at = plat_ms() HOST_ACT_SKEW;     /* (it can be a millisecond past the frame's own `now`: hands_idle) */
         if (keys != ui.keys || btn != ui.btn || act_press)
             ui.acts++;                       /* (a key, a pressure, a button; the encoders counted above) */
     }
@@ -4117,6 +4121,15 @@ static void input(void)
 }
 
 void app_input_only(void) { input(); }
+
+/* the hands' idle time at now: ms since the last key, pressure, button or encoder. now is the frame's (read before
+ * input()), and the device's clock can tick while input() runs, so the last act can be stamped after it: that is 0 ms
+ * idle, not 2^32 - 1 (the cause of VOLTAGE ART's flashes up for a frame while encoders turned) */
+static uint32_t hands_idle(uint32_t now)
+{
+    uint32_t d = now - ui.act_at;
+    return (int32_t)d < 0 ? 0u : d;
+}
 
 /* ------------------------------------------------------------- the screen --- */
 /* EASEL's panel, after the Buchla Music Easel 208: aluminium, the silkscreen's dark blue, the slider caps' red, green,
@@ -6071,6 +6084,7 @@ static uint16_t va_hist_n[2];
 static int16_t va_pts[VA_N][2];               /* the points of a trace, plot pixels x 4 */
 static uint32_t va_pts_n;
 static uint8_t va_nd[VA_NODES][4];            /* UNCERTAINTY: the draws, oldest first (a copy of the ring) */
+static int32_t va_xw = VA_PW;                 /* the primitives' width (BOOT ART: the screen's) */
 static uint32_t va_nd_n;
 
 /* the primitives: in plot coordinates (pixels, floats), into the band on the canvas, anti-aliased as the oscillator's
@@ -6082,7 +6096,7 @@ static void va_seg(float x0, float y0, float x1, float y1, float w, uint16_t c, 
     int32_t x, y, xa = (int32_t)((x0 < x1 ? x0 : x1) - rout), xb = (int32_t)((x0 > x1 ? x0 : x1) + rout) + 1;
     int32_t ya = (int32_t)((y0 < y1 ? y0 : y1) - rout), yb = (int32_t)((y0 > y1 ? y0 : y1) + rout) + 1;
     xa = xa < 0 ? 0 : xa;
-    xb = xb > VA_PW - 1 ? VA_PW - 1 : xb;
+    xb = xb > va_xw - 1 ? va_xw - 1 : xb;
     ya = ya < va_by0 ? va_by0 : ya;
     yb = yb > va_by1 - 1 ? va_by1 - 1 : yb;
     for (y = ya; y <= yb; y++) {
@@ -6119,7 +6133,7 @@ static void va_dot(float cx, float cy, float r, uint16_t c)   /* a filled disc *
     float rout = r + 0.5f, rin = r - 0.5f;
     int32_t x, y, xa = (int32_t)(cx - rout), xb = (int32_t)(cx + rout) + 1, ya = (int32_t)(cy - rout), yb = (int32_t)(cy + rout) + 1;
     xa = xa < 0 ? 0 : xa;
-    xb = xb > VA_PW - 1 ? VA_PW - 1 : xb;
+    xb = xb > va_xw - 1 ? va_xw - 1 : xb;
     ya = ya < va_by0 ? va_by0 : ya;
     yb = yb > va_by1 - 1 ? va_by1 - 1 : yb;
     for (y = ya; y <= yb; y++)
@@ -6169,14 +6183,23 @@ static uint32_t va_hash_pts(uint32_t h, uint32_t n)
     return h;
 }
 
-/* OSCILLOSCOPE: which samples (va_scope_at): from the main's phase 0, 2.5 of its cycles (at least 96 samples) */
+/* OSCILLOSCOPE (v1.0, task 03): which samples: from the main's phase 0, va_cyc of its cycles (at least 96 samples).
+ * Each of the plot's columns stands for the samples between it and the next: their lowest, highest and mean (as a
+ * digital scope's peak detection), never one sample picked from them (a rich wave, decimated, aliases into a jagged
+ * mass that is not the signal). Drawn: the span a light band (where the signal goes inside the column), the means the
+ * line. Fewer cycles when the line turns more than about one column in three (va_cyc 2.5 -> 1.5 -> 1, back with room:
+ * a hysteresis, from the last picture's turning points); the scale up to x2 for a quiet signal, never past the plot */
 static float va_k0, va_step;
+static float va_cyc = 2.5f, va_gain = 1.0f;   /* the main's cycles shown; the scale (1, 1.5, 2) */
+static int16_t va_col[2][3][VA_PW];           /* each column's lowest, highest, mean (Q15): the main's, the modulator's */
+static uint32_t va_turns;                     /* the main's turning points in the window shown (the last picture) */
+static float va_win(float per) { return per * va_cyc < 96.0f ? 96.0f : per * va_cyc; }
 static void va_scope_window(void)
 {
     float per = va_inc0 ? 4294967296.0f / (float)va_inc0 : 0.0f, avail;
     va_k0 = per >= 2.0f && per <= 6000.0f ? (float)(0u - va_ph0) / (float)va_inc0 + 1.0f : 0.0f;
     avail = (float)(VA_N * va_dec) - va_k0 - 1.0f;
-    va_step = (per >= 2.0f && per <= 6000.0f ? (per * 2.5f < 96.0f ? 96.0f : per * 2.5f) : avail) / (float)(VA_PW - 1);
+    va_step = (per >= 2.0f && per <= 6000.0f ? va_win(per) : avail) / (float)(VA_PW - 1);
     if (va_step * (float)(VA_PW - 1) > avail)
         va_step = avail / (float)(VA_PW - 1);
 }
@@ -6191,27 +6214,153 @@ static float va_at_sample(const int16_t *s, float t)   /* the capture at sample 
     return ((float)s[i] + ((float)s[i + 1u] - (float)s[i]) * f) * (1.0f / 32767.0f);
 }
 
-static void va_scope_pts(int mod)             /* the main's (0) or the modulator's (1) trace into va_pts */
+static void va_scope_cols(int mod)            /* the columns' lowest, highest, mean, of the main (0) or the modulator */
+{
+    const int16_t *s = mod ? va_b : va_a;
+    uint32_t x, i;
+    int32_t dir = 0, last = 0, have = 0;
+    if (!mod)
+        va_turns = 0;
+    for (x = 0; x < (uint32_t)VA_PW; x++) {
+        float t0 = va_k0 + (float)x * va_step, t1 = t0 + va_step, a = va_at_sample(s, t0), lo = a, hi = a, sum = a;
+        uint32_t n = 1, i0 = (uint32_t)(t0 / (float)va_dec) + 1u, i1 = (uint32_t)(t1 / (float)va_dec);
+        for (i = i0; i <= i1 && i < VA_N; i++) {   /* every capture point inside the column */
+            float v = (float)s[i] * (1.0f / 32767.0f);
+            lo = v < lo ? v : lo;
+            hi = v > hi ? v : hi;
+            sum += v;
+            n++;
+            if (!mod) {                        /* its turning points (2 % of full scale at least: not the noise) */
+                if (!have)
+                    last = s[i], have = 1;
+                else if (dir >= 0 && s[i] < last - 655)
+                    va_turns += dir > 0, dir = -1, last = s[i];
+                else if (dir <= 0 && s[i] > last + 655)
+                    va_turns += dir < 0, dir = 1, last = s[i];
+                else if ((dir > 0 && s[i] > last) || (dir < 0 && s[i] < last))
+                    last = s[i];
+            }
+        }
+        va_col[mod][0][x] = va_q15(lo);
+        va_col[mod][1][x] = va_q15(hi);
+        va_col[mod][2][x] = va_q15(sum / (float)n);
+    }
+}
+
+static void va_scope_fit(void)                /* after the columns: the next window (cycles) and this picture's scale */
+{
+    int32_t x, pk = 1;
+    float g;
+    for (x = 0; x < VA_PW; x++) {
+        int32_t a = va_col[0][0][x] < 0 ? -va_col[0][0][x] : va_col[0][0][x];
+        int32_t b = va_col[0][1][x] < 0 ? -va_col[0][1][x] : va_col[0][1][x];
+        pk = a > pk ? a : b > pk ? b : pk;
+    }
+    g = (float)pk * (1.0f / 32767.0f);
+    if (g * va_gain > 0.97f)                  /* the scale: down at once past the plot, up only with room (x1.15) */
+        va_gain = g * 1.5f <= 0.97f ? 1.5f : 1.0f;
+    else if (va_gain < 2.0f && g * (va_gain == 1.0f ? 1.5f : 2.0f) * 1.15f <= 0.97f)
+        va_gain = va_gain == 1.0f ? 1.5f : 2.0f;
+    if (va_turns > 72u && va_cyc > 1.0f)      /* the next capture's window */
+        va_cyc = va_cyc > 2.0f ? 1.5f : 1.0f;
+    else if (va_turns < 26u && va_cyc < 2.5f)
+        va_cyc = va_cyc < 1.25f ? 1.5f : 2.5f;
+}
+
+static float va_scope_y(int mod, int32_t q)   /* a Q15 value as a plot row (the modulator at 0.6 of the main's scale) */
+{
+    return (float)VA_PH * 0.5f - (float)q * (1.0f / 32767.0f) * (float)VA_PH * 0.42f * va_gain * (mod ? 0.6f : 1.0f);
+}
+
+static void va_scope_pts(int mod)             /* the means' line into va_pts */
 {
     uint32_t x;
-    float amp = (float)VA_PH * 0.42f * (mod ? 0.6f : 1.0f);
     for (x = 0; x < (uint32_t)VA_PW; x++)
-        va_pt(x, (float)x, (float)VA_PH * 0.5f - va_at_sample(mod ? va_b : va_a, va_k0 + (float)x * va_step) * amp);
+        va_pt(x, (float)x, va_scope_y(mod, va_col[mod][2][x]));
     va_pts_n = VA_PW;
 }
 
-static void va_xy_pts(void)                   /* LISSAJOUS: each axis to its own peak (a quiet modulator still drawn) */
+static void va_scope_band(int mod, uint16_t c, int32_t alpha)   /* the spans: each column from its lowest to its highest */
+{
+    int32_t x, y;
+    for (x = 0; x < VA_PW; x++) {
+        int32_t ya = (int32_t)va_scope_y(mod, va_col[mod][1][x]), yb = (int32_t)(va_scope_y(mod, va_col[mod][0][x]) + 0.999f);
+        if (yb - ya < 2)                      /* (a span inside the line's own width: the line says it) */
+            continue;
+        ya = ya < va_by0 ? va_by0 : ya < 0 ? 0 : ya;
+        yb = yb > va_by1 - 1 ? va_by1 - 1 : yb > VA_PH - 1 ? VA_PH - 1 : yb;
+        for (y = ya; y <= yb; y++)
+            cv_mix(x, y, c, alpha);
+        va_evals += (uint32_t)(yb >= ya ? yb - ya + 1 : 0);
+    }
+}
+
+/* LISSAJOUS (v1.0, task 03): the main (x) against the modulator (y), sample by sample, over two cycles of the slower,
+ * but never more than VA_XY_FAST cycles of the faster (hundreds of a fast wave's cycles against a slow one's fill the
+ * plot whole: a short stretch of the real path instead; its drift shows in the captures before). Each axis to its
+ * own span about its own middle (a modulator held near one value: a line through the middle, not along an edge). The
+ * denser the path (its length in pixels), the finer the line, the older points the fainter (a trace that fades, as
+ * a scope's phosphor does), and no trails of the captures before when they would only add to the mass */
+#define VA_XY_FAST 6.0f
+static uint32_t va_xy_n = VA_N, va_xy_nreq = VA_N;   /* the points of the capture drawn; as asked with the capture */
+static float va_xy_k = 1.0f;                  /* the window's share (1 .. 1/32): halved while the path is too long to read
+                                              * (a rich main turns many times a cycle), doubled back with room; a
+                                              * shorter window is also a finer capture (no aliasing of a decimated one) */
+static float va_xy_len;                       /* the path's length (plot pixels) */
+static float va_xy_r[2][2];                   /* each axis's range (Q15: lowest, highest), as the captures go */
+static uint8_t va_xy_fresh = 1;               /* the next capture sets the ranges (VOLTAGE ART just up) */
+static void va_xy_range(void)                 /* once a capture: each axis's range takes it in at once, and gives back
+                                              * slowly what it no longer reaches (a shorter window than a slow
+                                              * modulator's cycle: the figure moves through its whole swing, as the
+                                              * signal does, instead of each stretch filling the plot alone) */
+{
+    uint32_t i, k, n = va_xy_n < 2u ? 2u : va_xy_n > VA_N ? VA_N : va_xy_n;
+    for (k = 0; k < 2u; k++) {
+        const int16_t *s = k ? va_b : va_a;
+        float lo = 32767.0f, hi = -32767.0f;
+        for (i = 0; i < n; i++) {
+            lo = (float)s[i] < lo ? (float)s[i] : lo;
+            hi = (float)s[i] > hi ? (float)s[i] : hi;
+        }
+        if (va_xy_fresh) {
+            va_xy_r[k][0] = lo;
+            va_xy_r[k][1] = hi;
+        } else {
+            va_xy_r[k][0] = lo < va_xy_r[k][0] ? lo : va_xy_r[k][0] + (lo - va_xy_r[k][0]) * 0.04f;
+            va_xy_r[k][1] = hi > va_xy_r[k][1] ? hi : va_xy_r[k][1] + (hi - va_xy_r[k][1]) * 0.04f;
+        }
+    }
+    va_xy_fresh = 0;
+}
+static void va_xy_pts(void)
+{
+    uint32_t i, n = va_xy_n < 2u ? 2u : va_xy_n > VA_N ? VA_N : va_xy_n;
+    float ca = 0.5f * (va_xy_r[0][0] + va_xy_r[0][1]), ha = 0.5f * (va_xy_r[0][1] - va_xy_r[0][0]);
+    float cb = 0.5f * (va_xy_r[1][0] + va_xy_r[1][1]), hb = 0.5f * (va_xy_r[1][1] - va_xy_r[1][0]);
+    ha = ha < 3277.0f ? 3277.0f : ha;         /* (a span under 10 % of full scale is not stretched past it) */
+    hb = hb < 3277.0f ? 3277.0f : hb;
+    va_xy_len = 0.0f;
+    for (i = 0; i < n; i++) {
+        va_pt(i, (float)VA_PW * 0.5f + ((float)va_a[i] - ca) / ha * (float)VA_PW * 0.45f,
+              (float)VA_PH * 0.5f - ((float)va_b[i] - cb) / hb * (float)VA_PH * 0.45f);
+        if (i) {
+            float dx = (float)(va_pts[i][0] - va_pts[i - 1u][0]) * 0.25f, dy = (float)(va_pts[i][1] - va_pts[i - 1u][1]) * 0.25f;
+            va_xy_len += fm_sqrtf(dx * dx + dy * dy);
+        }
+    }
+    va_pts_n = n;
+}
+
+static void va_poly_ramp(uint32_t n, float w, uint16_t c, int32_t a0, int32_t a1)   /* va_pts, older fainter */
 {
     uint32_t i;
-    int32_t pa = 1, pb = 1;
-    for (i = 0; i < VA_N; i++) {
-        pa = va_a[i] > pa ? va_a[i] : -va_a[i] > pa ? -va_a[i] : pa;
-        pb = va_b[i] > pb ? va_b[i] : -va_b[i] > pb ? -va_b[i] : pb;
+    for (i = 0; i + 1u < n; i++) {
+        const int16_t *p = va_pts[i], *q = va_pts[i + 1u];
+        float ya = (float)p[1] * 0.25f, yb = (float)q[1] * 0.25f;
+        if ((ya < (float)va_by0 - 3.0f && yb < (float)va_by0 - 3.0f) || (ya > (float)va_by1 + 3.0f && yb > (float)va_by1 + 3.0f))
+            continue;
+        va_seg((float)p[0] * 0.25f, ya, (float)q[0] * 0.25f, yb, w, c, a0 + (a1 - a0) * (int32_t)i / (int32_t)(n - 1u));
     }
-    for (i = 0; i < VA_N; i++)
-        va_pt(i, (float)VA_PW * 0.5f + (float)va_a[i] / (float)pa * (float)VA_PW * 0.45f,
-              (float)VA_PH * 0.5f - (float)va_b[i] / (float)pb * (float)VA_PH * 0.45f);
-    va_pts_n = VA_N;
 }
 
 static const uint16_t VA_INK[5] = {C_BLUE, C_RED, C_GREEN, C_YEL, C_BLK};
@@ -6265,6 +6414,41 @@ static void va_art_pts(const va_layer_t *l)   /* r(th) = R (1 + a sin(n th + rot
     va_pts_n = VA_ART_PTS;
 }
 
+/* UNCERTAINTY (v1.0, task 03): the draws (every one since the power came: the ring keeps the last VA_NODES, VOLTAGE
+ * ART up or not), each a node where its values put it, wired to the hub the matrix's sums move. Between draws each
+ * node moves on its own, slowly: a small orbit (its values its speed, phase and reach), breathing; a new draw grows in
+ * (VA_GROW_MS): only a draw makes a node. The motion's reach follows the sound (the channels' level); FREEZE stops it
+ * (the values held: the picture stands). Round the hub, always: the four outputs' values held now, OUT 1..4 as rings
+ * (blue, red, green, yellow), each as far out as its value, turning slowly: the picture before any draw (real values;
+ * nothing invented), moved by each draw */
+#define VA_GROW_MS 350u
+static uint32_t va_born[VA_NODES], va_seen;   /* when each draw (by its number, mod VA_NODES) came; draws seen */
+static uint32_t va_vt, va_vt_at;              /* the motion's own clock (ms; still while frozen); its last frame */
+static uint32_t va_nd_base;                   /* va_nd[0]'s draw number */
+static float va_lvl;                          /* the channels' level the motion follows (held while frozen) */
+static void va_rnd_clock(uint32_t now, int old)   /* each picture: the clock; the new draws' times (old: long ago) */
+{
+    uint32_t d = now - va_vt_at;
+    va_vt_at = now;
+    if (!rnd_freeze && !old)
+        va_vt += d > 200u ? 200u : d;
+    if (va_node_n - va_seen > VA_NODES)
+        va_seen = va_node_n - VA_NODES;
+    for (; va_seen != va_node_n; va_seen++)
+        va_born[va_seen % VA_NODES] = old ? now - VA_GROW_MS : now;
+}
+static void va_rnd_node(const uint8_t *d, uint32_t born, float lvl, uint32_t now, float *x, float *y, float *r, float *g)
+{
+    float t = (float)va_vt * 0.001f, ph = (float)d[0] * 0.0247f + (float)d[3] * 0.0113f + (float)d[2] * 0.0071f;
+    float w = 0.35f + (float)d[1] * (0.5f / 255.0f), reach = (1.5f + 3.5f * lvl) * (0.6f + (float)d[2] * (0.4f / 255.0f));
+    uint32_t age = now - born;
+    *x = 14.0f + (float)d[0] * (float)(VA_PW - 28) / 255.0f + reach * fm_sinf(w * t + ph);
+    *y = 14.0f + (float)d[1] * (float)(VA_PH - 28) / 255.0f + reach * fm_cosf(0.81f * w * t + 1.3f * ph);
+    *r = (3.0f + (float)d[2] * 6.0f / 255.0f) * (1.0f + 0.07f * fm_sinf(1.3f * w * t + 2.0f * ph));
+    *g = age >= VA_GROW_MS ? 1.0f : (float)age / (float)VA_GROW_MS;
+    *g = *g * (2.0f - *g);                    /* (eased: quick, then settling) */
+}
+
 static int va_take_nodes(void)                /* the draws' ring, oldest first, into va_nd (1: a whole copy) */
 {
     uint32_t tries, s, n, k;
@@ -6279,6 +6463,7 @@ static int va_take_nodes(void)                /* the draws' ring, oldest first, 
         SC_FENCE();
         if (!(s & 1u) && s == va_nseq) {
             va_nd_n = n < VA_NODES ? n : VA_NODES;
+            va_nd_base = n - va_nd_n;
             return 1;
         }
     }
@@ -6294,37 +6479,53 @@ static void va_band(uint32_t m, const vis_t *v, int32_t by0)
     cv_begin(VA_PW, VA_BAND, C_ALU);
     cv_oy = -by0;
     va_grid();
-    if (m == VA_SCOPE) {
+    if (m == VA_SCOPE) {                      /* the modulator under the main; each a band (its columns' spans) and
+                                              * a line (their means), finer when the main turns often */
+        float w = va_turns > 40u ? 1.6f : 2.4f;
+        va_scope_band(1, C_RED, 56);
         va_scope_pts(1);
-        va_poly(va_pts_n, 0, 2.4f, C_RED, 256);
+        va_poly(va_pts_n, 0, w, C_RED, 256);
+        va_scope_band(0, C_BLUE, 84);
         va_scope_pts(0);
-        va_poly(va_pts_n, 0, 2.4f, C_BLUE, 256);
+        va_poly(va_pts_n, 0, w, C_BLUE, 256);
     } else if (m == VA_XY) {
-        int32_t k;
-        for (k = 0; k < 2; k++) {             /* the captures before: green (older), red; every other point (a faint
-                                              * trail: half the segments, half the cost) */
+        int32_t k, mid = va_xy_len > 1200.0f, dense = va_xy_len > 3000.0f;
+        for (k = 0; k < 2 && !dense; k++) {   /* the captures before: green (older), red; every other point (a faint
+                                              * trail: half the segments, half the cost); none on a dense path */
             for (i = 0; 2u * i < va_hist_n[k]; i++) {
                 va_pts[i][0] = (int16_t)(va_hist[k][2u * i][0] * 4);
                 va_pts[i][1] = (int16_t)(va_hist[k][2u * i][1] * 4);
             }
-            va_poly(i, 0, 1.4f, k ? C_RED : C_GREEN, 150);
+            va_poly(i, 0, mid ? 1.0f : 1.4f, k ? C_RED : C_GREEN, mid ? 100 : 150);
         }
         va_xy_pts();
-        va_poly(va_pts_n, 0, 2.0f, C_BLUE, 256);
+        if (!mid)
+            va_poly(va_pts_n, 0, 2.0f, C_BLUE, 256);
+        else
+            va_poly_ramp(va_pts_n, dense ? 1.0f : 1.5f, C_BLUE, dense ? 60 : 110, dense ? 230 : 256);
     } else if (m == VA_RANDOM) {
         float hx = (float)VA_PW * 0.5f + fm_clampf(v->mxo[EASEL_MX_DST_PITCH], -1.0f, 1.0f) * (float)VA_PW * 0.3f;
         float hy = (float)VA_PH * 0.5f - fm_clampf(v->mxo[EASEL_MX_DST_TIMBRE], -1.0f, 1.0f) * (float)VA_PH * 0.3f;
+        float lvl = va_lvl, x, y, r, g;
+        uint32_t now = va_vt_at;
+        for (i = 0; i < 4u; i++) {            /* the four outputs held now (OUT 1..4: blue, red, green, yellow), rings
+                                              * round the hub, each as far as its value, slowly round it */
+            float a = (float)va_vt * 0.00025f + 1.5707963f * (float)i + 0.7853982f;
+            float rr = 12.0f + fm_clampf(v->rv[i], 0.0f, 1.0f) * 58.0f;
+            x = hx + rr * fm_cosf(a);
+            y = hy + rr * fm_sinf(a) * 0.85f;
+            va_seg(hx, hy, x, y, 1.0f, VA_INK[i], 110);
+            va_dot(x, y, 4.4f, VA_INK[i]);
+            va_dot(x, y, 2.6f, C_ALU);
+        }
         for (i = 0; i < va_nd_n; i++) {       /* the wires, the newest darkest */
-            float x = 14.0f + (float)va_nd[i][0] * (float)(VA_PW - 28) / 255.0f;
-            float y = 14.0f + (float)va_nd[i][1] * (float)(VA_PH - 28) / 255.0f;
-            va_seg(hx, hy, x, y, 1.2f, O_TICK, 90 + (int32_t)(166u * (i + 1u) / va_nd_n));
+            va_rnd_node(va_nd[i], va_born[(va_nd_base + i) % VA_NODES], lvl, now, &x, &y, &r, &g);
+            va_seg(hx, hy, x, y, 1.2f, O_TICK, (int32_t)((float)(90 + (int32_t)(166u * (i + 1u) / va_nd_n)) * g));
         }
         for (i = 0; i < va_nd_n; i++) {       /* the nodes: a dark rim, the colour */
-            float x = 14.0f + (float)va_nd[i][0] * (float)(VA_PW - 28) / 255.0f;
-            float y = 14.0f + (float)va_nd[i][1] * (float)(VA_PH - 28) / 255.0f;
-            float r = 3.0f + (float)va_nd[i][2] * 6.0f / 255.0f;
-            va_dot(x, y, r + 1.0f, C_BLK);
-            va_dot(x, y, r, VA_INK[va_nd[i][3] * 5u / 256u]);
+            va_rnd_node(va_nd[i], va_born[(va_nd_base + i) % VA_NODES], lvl, now, &x, &y, &r, &g);
+            va_dot(x, y, (r + 1.0f) * g, C_BLK);
+            va_dot(x, y, r * g, VA_INK[va_nd[i][3] * 5u / 256u]);
         }
         va_dot(hx, hy, 2.0f, C_BLUE);         /* the hub */
     } else {
@@ -6359,12 +6560,20 @@ static uint32_t va_dec_for(uint32_t m)        /* the capture's samples a point *
 {
     float main = cur_hz > 8.0f ? cur_hz : 8.0f, mod = easel_cx_mod_hz(&osc), slow, per;
     uint32_t d;
-    if (m == VA_SCOPE) {                      /* a cycle to find phase 0, then 2.5 of them */
+    if (m == VA_SCOPE) {                      /* a cycle to find phase 0, then va_cyc of them */
         per = 44100.0f / main;
-        d = (uint32_t)((per + (per * 2.5f < 96.0f ? 96.0f : per * 2.5f)) / (float)VA_N) + 1u;
-    } else {                                  /* two cycles of the slower of the two */
+        d = (uint32_t)((per + va_win(per)) / (float)VA_N) + 1u;
+    } else {                                  /* two cycles of the slower, VA_XY_FAST of the faster at most */
+        float fast = mod > main ? mod : main, w;
         slow = mod > 1.0f && mod < main ? mod : main;
-        d = (uint32_t)(2.0f * 44100.0f / slow / (float)VA_N) + 1u;
+        w = 2.0f * 44100.0f / slow;
+        w = w < VA_XY_FAST * 44100.0f / fast ? w : VA_XY_FAST * 44100.0f / fast;
+        w *= va_xy_k;
+        w = w < 64.0f ? 64.0f : w;
+        d = (uint32_t)(w / (float)VA_N) + 1u;
+        d = d > 64u ? 64u : d;
+        va_xy_nreq = (uint32_t)(w / (float)d) + 1u;
+        va_xy_nreq = va_xy_nreq < 32u ? 32u : va_xy_nreq > VA_N ? VA_N : va_xy_nreq;
     }
     return d > 64u ? 64u : d;
 }
@@ -6372,7 +6581,7 @@ static uint32_t va_dec_for(uint32_t m)        /* the capture's samples a point *
 /* main loop, VOLTAGE ART up: the plot when its picture changed, VA_MS apart at least */
 static void va_screen(uint32_t now)
 {
-    uint32_t m = set.va < VA_OFF ? set.va : VA_SCOPE, h = 2166136261u;
+    uint32_t m = set.va < VA_OFF ? set.va : VA_SCOPE, h = 2166136261u, i;
     vis_t v;
     int ready = 0;
     if (va_all)
@@ -6390,29 +6599,45 @@ static void va_screen(uint32_t now)
         SC_FENCE();
         if (m == VA_SCOPE) {
             va_scope_window();
-            va_scope_pts(0);
-            h = va_hash_pts(h, va_pts_n);
-            va_scope_pts(1);
-            h = va_hash_pts(h, va_pts_n);
+            va_scope_cols(0);
+            va_scope_cols(1);
+            va_scope_fit();
+            for (i = 0; i < 2u; i++) {
+                va_scope_pts((int)i);
+                h = va_hash_pts(h, va_pts_n);
+            }
+            h = sig_mix(h, (int32_t)(va_gain * 8.0f));
         } else {
+            va_xy_n = va_xy_nreq;
+            va_xy_range();
             va_xy_pts();
             h = va_hash_pts(h, va_pts_n);
+            if (va_xy_len > 3000.0f && va_xy_k > 0.04f)   /* the next capture's window (a hysteresis: 3000 / 1100) */
+                va_xy_k *= 0.5f;
+            else if (va_xy_len < 1100.0f && va_xy_k < 1.0f)
+                va_xy_k *= 2.0f;
         }
     } else {
         if (!va_all && now - va_at < VA_MS)
             return;
         if (m == VA_RANDOM) {
-            uint32_t i;
             if (!va_take_nodes())
                 return;                       /* (no whole copy this frame) */
+            va_rnd_clock(now, 0);
+            if (!rnd_freeze)
+                va_lvl = fm_clampf((v.pk1 + v.pk2) * 2.0f, 0.0f, 1.0f);
+            h = sig_mix(h, (int32_t)(va_vt / VA_MS));   /* (moving: a picture each VA_MS; frozen, only new values) */
+            h = sig_mix(h, (int32_t)(now - va_born[(va_node_n - 1u) % VA_NODES] < VA_GROW_MS ? now / VA_MS : 0u));
             h = sig_mix(h, (int32_t)va_node_n);
+            for (i = 0; i < 4u; i++)
+                h = sig_mix(h, (int32_t)(v.rv[i] * 255.0f));
+            h = sig_mix(h, (int32_t)(va_lvl * 64.0f));
             h = sig_mix(h, (int32_t)(v.mxo[EASEL_MX_DST_PITCH] * 200.0f));
             h = sig_mix(h, (int32_t)(v.mxo[EASEL_MX_DST_TIMBRE] * 200.0f));
             for (i = 0; i < va_nd_n; i++)
                 h = sig_mix(h, va_nd[i][0] | va_nd[i][1] << 8 | va_nd[i][2] << 16 | va_nd[i][3] << 24);
         } else {
             va_layer_t L[5];
-            uint32_t i;
             va_art_layers(&v, L);
             for (i = 0; i < 5u; i++) {
                 h = sig_mix(h, (int32_t)(L[i].r * 8.0f));
@@ -6429,15 +6654,16 @@ static void va_screen(uint32_t now)
         va_sig = h;
         va_at = now;
         if (m == VA_XY) {                     /* this capture, kept for the next pictures */
-            uint32_t i;
-            for (i = 0; i < VA_N; i++) {
+            for (i = 0; i < VA_N; i++) {      /* (the one before whole, whatever its length; this one's points) */
                 va_hist[0][i][0] = va_hist[1][i][0];
                 va_hist[0][i][1] = va_hist[1][i][1];
-                va_hist[1][i][0] = (uint8_t)(va_pts[i][0] / 4);
-                va_hist[1][i][1] = (uint8_t)(va_pts[i][1] / 4);
+                if (i < va_pts_n) {
+                    va_hist[1][i][0] = (uint8_t)(va_pts[i][0] / 4);
+                    va_hist[1][i][1] = (uint8_t)(va_pts[i][1] / 4);
+                }
             }
             va_hist_n[0] = va_hist_n[1];
-            va_hist_n[1] = VA_N;
+            va_hist_n[1] = (uint16_t)va_pts_n;
         }
     }
     va_all = 0;
@@ -6451,11 +6677,16 @@ static void va_begin(void)                    /* VOLTAGE ART up */
 {
     va_on = 1;
     va_all = 1;
-    va_live = 1;
     va_mark = ui.acts;
+    va_rnd_clock(plat_ms(), 1);               /* (the draws before it: there already, not growing in) */
     va_starts++;
     va_mode_now = set.va;
     va_hist_n[0] = va_hist_n[1] = 0;
+    va_xy_fresh = 1;
+    va_cyc = 2.5f;                            /* (the windows and the scale from their starts: each time it comes, it
+                                              * fits the sound now, in a few captures, whatever it showed before) */
+    va_gain = 1.0f;
+    va_xy_k = 1.0f;
     if (ann_on()) {                           /* (to a screen reader: what is shown; the page's messages are kept) */
         char t[40];
         text_set(t, "VOLTAGE ART ");
@@ -6467,8 +6698,14 @@ static void va_begin(void)                    /* VOLTAGE ART up */
 static void va_end(void)                      /* the hands back: the page as it was, whole */
 {
     va_on = 0;
-    va_live = 0;
     scr.page = 0xFFu;                         /* (screen(): every region of the page again) */
+}
+
+/* VOLTAGE ART may come: VA_IDLE_MS of the hands really off (hands_idle), nothing held (a key, a button), no preset's
+ * overlay or edits' warning up (each its own time, on the screen the hands' last), the boot's art done */
+static int va_may(uint32_t now)
+{
+    return hands_idle(now) >= VA_IDLE_MS && !ui.keys && !ui.btn && !po_on && pg_state == PG_IDLE && !ba_on;
 }
 
 /* main loop, each frame after the input: VOLTAGE ART comes, or goes */
@@ -6482,14 +6719,171 @@ static void va_frame(uint32_t now)
             va_begin();
         return;
     }
-    if (!va_on && set.va != VA_OFF && !ui.keys && !ui.btn && now - ui.act_at >= VA_IDLE_MS)
+    if (!va_on && set.va != VA_OFF && va_may(now))
         va_begin();
+}
+
+/* BOOT ART (v1.0, task 03): at power-on, BA_MS of the panel's own art before the performance screen: four
+ * interwoven curves (harmonographs: two sines at a near-simple ratio, slowly damped, so each spirals in) in the
+ * silkscreen's blue, the caps' red, green and yellow, drawn out along their own paths while they turn, then EASEL FM1
+ * revealed letter by letter on an aluminium plate, a rule under it. Each start a little different: the curves'
+ * phases, ratios' detune, damping and turn from a random state of its own (ba_rs: never the Source of Uncertainty's,
+ * nothing the sound uses), seeded by what the RAM held at power-on (a .noinit word: garbage at a cold start, the
+ * last seed's successor at a reset), the MASTER pot's reading and the clock. Frames from the main loop, BA_FRAME_MS
+ * apart (the two 240 x 120 strips each, as VOLTAGE ART's): nothing blocks, the sound starts as ever. The hands'
+ * first act (a key, a button, an encoder, a pressure) ends it at once, and acts as it would anyway (input() came
+ * first: its page, its message, its overlay are what the screen shows next). Once a run: not again after a restore */
+#define BA_MS 1700u
+#define BA_FRAME_MS 50u
+#define BA_PTS 160u
+#define BA_CURVES 4u
+static uint8_t ba_done;                       /* played (or skipped) in this run */
+static uint32_t ba_t0, ba_at, ba_mark, ba_frames, ba_seed, ba_rs, ba_px;
+static float ba_cp[BA_CURVES][7];             /* each curve: fx, fy, phase x, phase y, damping, turn, turn's speed */
+#ifdef PLAT_HOST
+static uint8_t host_ba_on;                    /* (the host: off unless "boot_art on": the tests' boots as before) */
+static uint32_t host_ba_seed = 1u;
+#else
+static uint32_t ba_noinit __attribute__((section(".noinit")));
+#endif
+
+static uint32_t ba_rand(void)                 /* xorshift32: the art's own */
+{
+    ba_rs ^= ba_rs << 13;
+    ba_rs ^= ba_rs >> 17;
+    ba_rs ^= ba_rs << 5;
+    return ba_rs;
+}
+static float ba_u(void) { return (float)(ba_rand() >> 8) * (1.0f / 16777216.0f); }
+
+static void ba_begin(void)                    /* app_ui_init: at a boot, once */
+{
+    static const float RATIO[BA_CURVES][2] = {{2.0f, 3.0f}, {3.0f, 2.0f}, {1.0f, 2.0f}, {3.0f, 4.0f}};
+    uint32_t c;
+    if (ba_done)
+        return;
+    ba_done = 1;
+#ifdef PLAT_HOST
+    if (!host_ba_on)
+        return;
+    ba_seed = host_ba_seed;
+#else
+    ba_seed = ba_noinit ^ (plat_master() << 20) ^ (plat_ms() * 2654435761u) ^ 0x45415345u;
+    ba_noinit = ba_seed * 1664525u + 1013904223u;   /* (the next reset's: different again) */
+#endif
+    ba_rs = ba_seed ? ba_seed : 0x2545F491u;
+    for (c = 0; c < 4u; c++)
+        ba_rand();
+    for (c = 0; c < BA_CURVES; c++) {
+        ba_cp[c][0] = RATIO[c][0] + (ba_u() - 0.5f) * 0.04f;
+        ba_cp[c][1] = RATIO[c][1] + (ba_u() - 0.5f) * 0.04f;
+        ba_cp[c][2] = ba_u() * 6.2831853f;
+        ba_cp[c][3] = ba_u() * 6.2831853f;
+        ba_cp[c][4] = 0.10f + ba_u() * 0.14f;
+        ba_cp[c][5] = ba_u() * 6.2831853f;
+        ba_cp[c][6] = (ba_u() < 0.5f ? -1.0f : 1.0f) * (0.00016f + ba_u() * 0.00012f);
+    }
+    ba_on = 1;
+    ba_t0 = ba_at = ba_frames = 0;
+    ba_mark = ui.acts;
+}
+
+static void ba_end(void)
+{
+    ba_on = 0;
+    scr.page = 0xFFu;                         /* (the page whole at once) */
+}
+
+static float ba_ease(float x) { x = x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; return x * x * (3.0f - 2.0f * x); }
+
+static void ba_band(uint32_t t, int32_t by0)  /* one 240 x 120 strip of the frame at t ms */
+{
+    static const uint16_t INK[BA_CURVES] = {C_BLUE, C_RED, C_GREEN, C_YEL};
+    const char *name = "EASEL", *tag = "FM1";
+    float grow = ba_ease((float)t / 1150.0f);
+    int32_t c, i, n, we = text_w(&ES_B21, name), wt = text_w(&ES_B21, tag), x0 = 120 - (we + 9 + wt) / 2;
+    int32_t ty = 112, th = cap_h(&ES_B21);
+    cv_begin(240, 120, C_ALU);
+    cv_oy = -by0;
+    va_by0 = by0;
+    va_by1 = by0 + 120;
+    va_xw = 240;
+    n = (int32_t)(grow * (float)BA_PTS);
+    for (c = 0; c < (int32_t)BA_CURVES && n > 1; c++) {   /* the curves, drawn out as far as grow, turning */
+        const float *p = ba_cp[c];
+        float rot = p[5] + p[6] * (float)t, cr = fm_cosf(rot), sr = fm_sinf(rot);
+        float ax = 86.0f - 7.0f * (float)c, ay = 76.0f - 6.0f * (float)c;
+        for (i = 0; i < n; i++) {
+            float s = 6.2831853f * 1.15f * (float)i / (float)(BA_PTS - 1u), d = 1.0f - p[4] * s * (1.0f / 6.2831853f);
+            float x = ax * fm_sinf(p[0] * s + p[2]) * d, y = ay * fm_sinf(p[1] * s + p[3]) * d;
+            va_pts[i][0] = (int16_t)((120.0f + x * cr - y * sr) * 4.0f);
+            va_pts[i][1] = (int16_t)((116.0f + x * sr + y * cr) * 4.0f);
+        }
+        va_poly((uint32_t)n, 0, c == 3 ? 2.0f : 1.7f, INK[c], 236);
+    }
+    if (t >= 480u) {                          /* the plate: the curves under the name fade back (its edges feathered) */
+        int32_t a = (int32_t)(225.0f * ba_ease((float)(t - 480u) / 220.0f)), x, y;
+        int32_t l = x0 - 18, r = x0 + we + 9 + wt + 18, top = ty - 14, bot = ty + th + 16;
+        for (y = top; y < bot; y++)
+            for (x = l; x < r; x++) {
+                int32_t e = x - l < r - 1 - x ? x - l : r - 1 - x, f = y - top < bot - 1 - y ? y - top : bot - 1 - y;
+                e = e < f ? e : f;
+                cv_mix(x, y, C_ALU, e >= 9 ? a : a * (e + 1) / 10);
+            }
+    }
+    if (t >= 560u) {                          /* the name, a letter every 70 ms: EASEL, then FM1 */
+        char a[6], b[4];
+        int32_t k = (int32_t)((t - 560u) / 70u) + 1, ne = k < 5 ? k : 5, nf = k > 6 ? (k - 6 < 3 ? k - 6 : 3) : 0;
+        for (i = 0; i < ne; i++)
+            a[i] = name[i];
+        a[ne] = 0;
+        for (i = 0; i < nf; i++)
+            b[i] = tag[i];
+        b[nf] = 0;
+        text_at(x0, ty, &ES_B21, a, C_BLUE, 0);
+        text_at(x0 + we + 9, ty, &ES_B21, b, C_RED, 0);
+    }
+    if (t >= 1150u) {                         /* the rule under it, drawn out; a green and a yellow point at its end */
+        int32_t len = (int32_t)((float)(we + 9 + wt) * ba_ease((float)(t - 1150u) / 320.0f));
+        cv_rect(x0, ty + th + 6, len, 2, C_BLUE);
+        if (len > 6) {
+            va_dot((float)(x0 + len + 5), (float)(ty + th + 7), 1.8f, C_GREEN);
+            va_dot((float)(x0 + len + 11), (float)(ty + th + 7), 1.8f, C_YEL);
+        }
+    }
+    va_xw = VA_PW;
+    cv_oy = 0;
+    ui_blit(0, (uint32_t)by0);
+    ba_px += 240u * 120u;
+}
+
+static int ba_screen(uint32_t now)            /* screen(), BOOT ART up: 1 drawn (or waiting its frame), 0 over */
+{
+    uint32_t t;
+    if (ui.acts != ba_mark || ui.keys || ui.btn) {   /* the hands: at once, theirs */
+        ba_end();
+        return 0;
+    }
+    if (!ba_frames)
+        ba_t0 = now;
+    t = now - ba_t0;
+    if (t >= BA_MS) {
+        ba_end();
+        return 0;
+    }
+    if (ba_frames && now - ba_at < BA_FRAME_MS)
+        return 1;
+    ba_at = now;
+    ba_frames++;
+    ba_band(t, 0);
+    ba_band(t, 120);
+    return 1;
 }
 
 /* SETUP: the four visualisers (the one picked filled), when VOLTAGE ART comes, the hands' idle time now */
 static void st_box(uint32_t now, int all)
 {
-    uint32_t h = 2166136261u, idle = (now - ui.act_at) / 1000u;
+    uint32_t h = 2166136261u, idle = hands_idle(now) / 1000u;
     int32_t i;
     char t[32], n[12];
     h = sig_mix(h, set.va);
@@ -6909,6 +7303,10 @@ static void screen(uint32_t now)
     int all;
     uint32_t m;
     char t[80];
+    if (ba_on && ba_screen(now)) {            /* BOOT ART: its frames (the hands' first act ends it: the page) */
+        vis_on = 0;
+        return;
+    }
     if (va_on) {                              /* VOLTAGE ART: what the visualisers need from the engine, its screen */
         vis_on = VIS_HOME | VIS_RND | VIS_SEQ | VIS_LPG | VIS_ENV | VIS_MX;
         va_screen(now);
@@ -6994,6 +7392,7 @@ void app_ui_init(void)
     lcd_fill(0, 0, 240, 240, C_ALU);
     scr.page = 0xFFu;                        /* everything at the first frame */
     ui.act_at = plat_ms();                   /* VOLTAGE ART: its 30 s from the boot's screen, not from the clock's 0 */
+    ba_begin();                              /* BOOT ART: at a boot (once a run) */
 }
 
 void app_frame(void)
@@ -7160,11 +7559,29 @@ static int32_t fc_audit(int32_t n)
  * A/B copies are fm1-base's: these reach past them, to the app's own checks). pr_damage_rec U BYTE: user preset U's
  * record (1..64), one byte flipped, its CRC left; pr_newer_rec U: its version made newer (its CRC made right);
  * pr_damage_bank B: bank B's header (0..4); pr_damage_state: the state's last byte; pr_rescan: the flash read again */
-static uint32_t hx_mark[7];
+static uint32_t hx_mark[8];
 int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, const char *d)
 {
     int n;
     (void)c, (void)d;
+    if (!strcmp(cmd, "boot_art")) {             /* boot_art on | off | seed N: BOOT ART at the boots to come (the host:
+                                                 * off unless asked, the tests' boots as ever), its seed (a device's
+                                                 * comes from the RAM, MASTER and the clock) */
+        if (!strcmp(a, "on"))
+            host_ba_on = 1;
+        else if (!strcmp(a, "off"))
+            host_ba_on = 0;
+        else if (!strcmp(a, "seed"))
+            host_ba_seed = (uint32_t)strtoul(b, 0, 0);
+        else
+            return 0;
+        return 1;
+    }
+    if (!strcmp(cmd, "act_skew")) {             /* act_skew MS: the hands' acts stamped MS ms past the clock, as the
+                                                 * device's clock can tick while input() runs (0: as the host) */
+        host_act_skew = (uint32_t)atoi(a);
+        return 1;
+    }
     if (!strcmp(cmd, "pr_damage_rec") || !strcmp(cmd, "pr_newer_rec")) {
         int u = atoi(a) - 1, bk = u / (int)EASEL_PR_PER_BANK;
         uint8_t *r;
@@ -7264,6 +7681,7 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         hx_mark[4] = ptn_strikes;             /* (the pattern's strikes, the hands' note-ons: ptn_strikes_since, ...) */
         hx_mark[5] = man_ons;
         hx_mark[6] = arp_steps;               /* (the arpeggiator's steps: arp_steps_since) */
+        hx_mark[7] = va_vt;                   /* (UNCERTAINTY's motion clock: va_vt_since) */
         return 1;
     }
     if (!strcmp(cmd, "mut_seed")) {           /* mut_seed N: MUTATE's generator from N (reproducible variations) */
@@ -7310,8 +7728,14 @@ void app_host_reboot(void)
         for (m = 0; m < MODULES; m++)
             mod_last[m] = FIRST[m];
     }
-    va_on = va_live = va_preview_req = 0;    /* VOLTAGE ART: down, its capture idle */
+    va_on = va_preview_req = 0;               /* VOLTAGE ART: down, its capture idle, no draws yet (the RAM's, as the
+                                              * device's at power-on) */
     va_state = VA_IDLE;
+    va_node_n = va_nseq = va_seen = va_rlast = va_vt = 0;
+    va_cyc = 2.5f;
+    va_gain = 1.0f;
+    va_xy_k = 1.0f;
+    ba_on = ba_done = 0;                      /* BOOT ART: at the next boot again */
     ex_have = ex_arm = 0;                     /* EXPERIMENT: RAM only, gone at power-off */
     ex_amount = 30;
     ex_count = ex_last = 0;
@@ -7639,8 +8063,24 @@ int app_expect(const char *what, int *got)
         *got = (int)va_node_n;
     else if (!strcmp(what, "va_caps"))
         *got = (int)va_caps;
-    else if (!strcmp(what, "va_idle"))
-        *got = (int)(plat_ms() - ui.act_at);
+    else if (!strcmp(what, "va_cyc10"))      /* OSCILLOSCOPE: the main's cycles shown x 10; the scale x 10 */
+        *got = (int)(va_cyc * 10.0f + 0.5f);
+    else if (!strcmp(what, "va_gain10"))
+        *got = (int)(va_gain * 10.0f + 0.5f);
+    else if (!strcmp(what, "va_turns"))      /* its turning points in the last picture */
+        *got = (int)va_turns;
+    else if (!strcmp(what, "va_xy_div"))     /* LISSAJOUS: the window's share, 1 / this; the path's length (px) */
+        *got = (int)(1.0f / va_xy_k + 0.5f);
+    else if (!strcmp(what, "va_xy_len"))
+        *got = (int)va_xy_len;
+    else if (!strcmp(what, "ba_on"))         /* BOOT ART up; its frames drawn; its pixels sent (k) */
+        *got = ba_on;
+    else if (!strcmp(what, "ba_frames"))
+        *got = (int)ba_frames;
+    else if (!strcmp(what, "ba_px_k"))
+        *got = (int)(ba_px / 1000u);
+    else if (!strcmp(what, "va_idle"))       /* the hands' idle time (hands_idle) */
+        *got = (int)hands_idle(plat_ms());
     else if (!strcmp(what, "ex_have"))       /* EXPERIMENT: a snapshot there; the sound now is it; MUTATE's amount, */
         *got = ex_have;                      /* its mutations since, the last one's changes; FREEZE; takes, recalls */
     else if (!strcmp(what, "ex_same"))
@@ -7673,6 +8113,8 @@ int app_expect(const char *what, int *got)
         *got = (int)(rnd.count - hx_mark[0]) - (int)(ptn_strikes - hx_mark[4]) - (int)(man_ons - hx_mark[5]);
     else if (!strcmp(what, "va_frames_since"))
         *got = (int)(va_frames - hx_mark[3]);
+    else if (!strcmp(what, "va_vt_since"))   /* UNCERTAINTY's motion clock, ms since "mark" (still while frozen) */
+        *got = (int)(va_vt - hx_mark[7]);
     else if (!strcmp(what, "ex_crc16"))      /* the sound now as a preset: its CRC's low 16 bits (the name aside) */
     {
         pr_capture(&pr_b, "");

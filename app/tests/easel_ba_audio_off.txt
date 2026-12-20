@@ -1,0 +1,22 @@
+# EASEL BOOT ART and the sound (pair: easel_ba_audio_on / _off, the same events at the same times but BOOT ART OFF
+# at the boot). The boot again (reboot, at 0 ms: the same audio blocks in both), the same MIDI notes from 20 ms (MIDI
+# is not the hands: the art plays on, the sound under it), 2 s recorded: tools/run_proto.sh: ba_audio_on.wav and
+# ba_audio_off.wav are the same bytes (the art delays nothing and changes nothing of the sound)
+boot_art off
+boot_art seed 7
+reboot
+wav ba_audio_off.wav
+wait 20
+expect ba_on 0
+midi 90 45 100
+wait 600
+midi 80 45 0
+midi 90 52 90
+wait 700
+expect ba_on 0
+midi 80 52 0
+wait 700
+wavstop
+expect ba_on 0
+expect kdrop 0
+expect ev_dropped 0
