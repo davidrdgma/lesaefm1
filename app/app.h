@@ -18,13 +18,15 @@ int template_ble_off(void);
 /* the store: the app's objects, the panel calibration (the platform's) and Bluetooth's address and pairing among
  * them, and their flash offsets */
 enum { OBJ_SETTINGS, OBJ_PANEL, OBJ_BLE, OBJ_PSTATE, OBJ_BANK0, OBJ_BANK1, OBJ_BANK2, OBJ_BANK3, OBJ_BANK4, OBJ_PATTERN,
-       OBJ_NOBJ };
+       OBJ_PBANK0, OBJ_PBANK1, OBJ_PBANK2, OBJ_PBANK3, OBJ_PBANK4, OBJ_PBANK5, OBJ_PBANK6, OBJ_PBANK7, OBJ_NOBJ };
 /* the presets (app.c): OBJ_PSTATE the preset in use at the last SAVE (and its edits), OBJ_BANK0..4 the 64 user presets,
  * 13 a bank. Each an A/B pair of 4 KiB sectors (device/storage.c: CRC, torn-write safe), just under the panel's
  * calibration, in the data area's free part (0x97000..0xDBFFF: nothing else of the platform's or the app's there;
- * the numbers of the first three objects unchanged). OBJ_PATTERN: the pattern sequencer's pattern (app.c pat_save),
- * below the presets, in the same free part */
-#define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u, 0xD0000u, 0xD2000u, 0xD4000u, 0xD6000u, 0xD8000u, 0xDA000u, 0xCE000u}
+ * the numbers of the first three objects unchanged). OBJ_PATTERN: the pattern sequencer's pattern in use (app.c
+ * ptn_save), below the presets, in the same free part. OBJ_PBANK0..7 (task 08): the pattern bank, 64 patterns, 8 a bank
+ * (core/easel_pbank), just below it (0xBE000..0xCDFFF; the objects before keep their numbers) */
+#define APP_STORE_MAP {0xFC000u, 0xDC000u, 0xDE000u, 0xD0000u, 0xD2000u, 0xD4000u, 0xD6000u, 0xD8000u, 0xDA000u, 0xCE000u, \
+                       0xBE000u, 0xC0000u, 0xC2000u, 0xC4000u, 0xC6000u, 0xC8000u, 0xCA000u, 0xCC000u}
 
 /* the objects a computer may keep as files (fm1.toml companion = true: web/companion, tools/fm1_companion.py): object,
  * kind, what it may do, the file's name. Never OBJ_PANEL (the unit's own) or OBJ_BLE (this FM-1's pairings) */

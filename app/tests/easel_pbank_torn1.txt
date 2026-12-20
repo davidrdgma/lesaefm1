@@ -1,0 +1,53 @@
+# TASK 08: a pattern slot's save cut by a power loss (run_proto.sh's torn: bank 0's copy B torn two ways, booted:
+# easel_pbank_torn2). Here: P01 (C4 D4, 7 steps) and P02 (E4) saved, the flash dumped (pn_old); P01 loaded, LENGTH on
+# (8), SAVE: P01 in place (bank 0 written first, then the pattern in use), the flash dumped (pn_new)
+wait 600
+tap REC
+wait 300
+key 7 down 100
+wait 250
+key 7 up
+wait 150
+key 9 down 100
+wait 250
+key 9 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+tap SEQ
+spin SELECT -1
+wait 30
+expect page 19
+tap SAVE
+wait 100
+expect pn_cur 1
+expect pn_steps1 7
+tap REC
+wait 300
+key 11 down 100
+wait 250
+key 11 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+tap SAVE
+wait 100
+expect pn_cur 2
+expect pn_rc 0
+flash_dump build/pn_old.img
+spin ALGO -1
+wait 30
+expect pn_cur 1
+spin K2 1
+wait 30
+expect pn_edited 1
+tap SAVE
+wait 100
+expect pn_rc 0
+expect pn_steps1 8
+expect pn_edited 0
+flash_dump build/pn_new.img

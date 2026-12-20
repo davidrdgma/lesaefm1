@@ -69,7 +69,7 @@ static const fc_t FC[32] = {
  {C(S_ENV, D_PM, 35), C(S_PRS, D_TIM, 30)},
  {{M(Q_PM, 35), M(Q_RATIO, 15)}, {M(Q_DEC, 35)}, {M(Q_RTIM, 35)}, {M(Q_RVB, 50), M(Q_DAMP, -35)}},
  {0, 0, 0, 0}},
-{"BUCHLA DNA", 1, 0x1F, 0xE1EC0003u,        /* the Easel: folds, the modulator into the fold, channel 2 under it */
+{"VOLTAGE DNA", 1, 0x1F, 0xE1EC0003u,        /* the Easel: folds, the modulator into the fold, channel 2 under it */
  {P(Q_RATIO, 7), P(Q_PM, 10), P(Q_FOLD, 30), P(Q_TIMMOD, 20), P(Q_ATK, 2), P(Q_DEC, 16), P(Q_LPG1, 3),
   P(Q_LEV1, 90), P(Q_LEV2, 20), P(Q_LPG2, 2), P(Q_RTRIG, 0), P(Q_RVB, 20), P(Q_RDEC, 4)},
  {C(S_ENV, D_TIM, 35)},

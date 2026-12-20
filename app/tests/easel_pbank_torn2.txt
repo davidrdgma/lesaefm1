@@ -1,0 +1,33 @@
+# TASK 08: P01's save cut half way (its bank's copy B: no header / a torn payload; the pattern in use not written yet):
+# at power-on the save before, whole: P01 as it was (7 steps), P02 too (the same bank), the pattern in use P02's (as
+# the flash had it), not edited; then the save whole (pn_new): P01 at 8 steps
+flash_load build/pn_torn_noheader.img
+reboot
+wait 600
+expect pn_bank0 1
+expect pn_st1 0
+expect pn_steps1 7
+expect pn_notes1 2
+expect pn_st2 0
+expect pn_notes2 1
+expect pn_cur 2
+expect pn_edited 0
+expect ptn_n 1
+flash_load build/pn_torn_badpayload.img
+reboot
+wait 600
+expect pn_bank0 1
+expect pn_st1 0
+expect pn_steps1 7
+expect pn_st2 0
+expect pn_cur 2
+expect pn_edited 0
+flash_load build/pn_new.img
+reboot
+wait 600
+expect pn_st1 0
+expect pn_steps1 8
+expect pn_st2 0
+expect pn_cur 1
+expect pn_edited 0
+expect ptn_steps 8

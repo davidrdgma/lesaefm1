@@ -18,7 +18,7 @@ expect ptn_sync 0
 expect pul_sync 0
 expect pul_div 0
 expect mclk_bpm 120
-expect prm_n 54
+expect prm_n 56
 tap ARP
 wait 30
 expect page 12

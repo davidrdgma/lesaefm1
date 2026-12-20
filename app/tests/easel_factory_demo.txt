@@ -554,7 +554,7 @@ wait 2500
 wavstop
 expect fc_finite 1
 
-# 03 BUCHLA DNA (play)
+# 03 VOLTAGE DNA (play)
 reboot
 wait 600
 spin PRESET 3
@@ -562,7 +562,7 @@ wait 1700
 expect pr_kind 1
 expect pr_num 3
 expect page 13
-wav factory/03_BUCHLA_DNA.wav
+wav factory/03_VOLTAGE_DNA.wav
 key 7 down 100
 wait 300
 key 7 up

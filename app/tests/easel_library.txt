@@ -1,0 +1,302 @@
+# TASK 08: the presets' library from the physical controls: SAVE in place writes only what changed; SAVE AS's actions
+# (ALGO): RENAME (the name alone, no question; the preset in use's EDITED exactly as it was), DELETE (asked; the preset
+# in use deleted: its sound stays, EDITED; SAVE puts it back), the user presets in groups of 16 (ALGO over PRESET's
+# overlay), factory 03's new name (VOLTAGE DNA, the sound as it was), SETTINGS' SAVE as before (no state written unless
+# PATTERN RECALL changed).
+listen
+wait 600
+# 1. two user presets from INIT: MACRO 1 at 30 %, SAVE (protected: SAVE AS), SAVE: U1 INIT; MACRO 1 at 50 %, SAVE AS
+#    (SAVE held) to U2 (K1), its first letter two on (KNIT)
+spin K1 30
+wait 30
+expect pr_mod 1
+tap SAVE
+wait 100
+said PROTECTED
+expect page 15
+expect ps_ctx 0
+expect ps_act 0
+expect pr_to 1
+tap SAVE
+wait 100
+said SAVED U1 INIT
+expect pr_kind 2
+expect pr_num 1
+expect pr_mod 0
+expect obj_writes4 1
+tap HOME
+wait 30
+spin K1 20
+wait 30
+expect pr_mod 1
+press SAVE
+wait 700
+release SAVE
+wait 30
+expect page 15
+spin K1 1
+wait 30
+expect pr_to 2
+said EMPTY
+spin K3 2
+wait 30
+tap SAVE
+wait 100
+said SAVED U2 KNIT
+expect pr_num 2
+expect pr_name_is_KNIT 1
+expect obj_writes4 2
+# 2. SAVE in place, nothing changed: nothing written (the bank, the state, the settings)
+tap HOME
+wait 30
+tap SAVE
+wait 100
+said SAVED
+expect obj_writes4 2
+expect obj_writes3 2
+expect obj_writes0 1
+# 3. RENAME (ALGO on SAVE AS): the preset in use first (U2), its name to edit; SAVE writes the name alone, no question;
+#    the preset in use renamed, not edited
+press SAVE
+wait 700
+release SAVE
+wait 30
+spin ALGO 1
+wait 30
+expect ps_act 1
+said RENAME
+expect pr_to 2
+spin K2 1
+spin K3 3
+wait 30
+shot lib_rename.png
+tap SAVE
+wait 100
+said RENAMED U2 KQIT
+expect pr_name_is_KQIT 1
+expect pr_mod 0
+expect pr_kind 2
+expect pr_num 2
+expect obj_writes4 3
+#    kept over a power-off; the preset as stored, not edited
+reboot
+wait 600
+expect pr_num 2
+expect pr_name_is_KQIT 1
+expect pr_mod 0
+expect mpos0 50
+# 4. RENAME with edits: they stay edits (EDITED, exactly: the knob back clears it); REVERT brings the stored sound
+#    under the new name
+tap HOME
+wait 30
+spin K1 5
+wait 30
+expect pr_mod 1
+press SAVE
+wait 700
+release SAVE
+wait 30
+spin ALGO 1
+wait 30
+spin K3 1
+wait 30
+tap SAVE
+wait 100
+said RENAMED U2 LQIT
+expect pr_name_is_LQIT 1
+expect pr_mod 1
+tap HOME
+wait 30
+spin K1 -5
+wait 30
+expect pr_mod 0
+spin K1 5
+wait 30
+expect pr_mod 1
+expect mpos0 55
+spin PRESET 1
+wait 30
+expect pg_state 1
+wait 500
+spin ALGO 1
+wait 100
+said REVERTED
+expect pr_mod 0
+expect mpos0 50
+expect pr_name_is_LQIT 1
+wait 1600
+# 5. RENAME another preset (U1) with U2 in use: U1's name (a letter past its end: INITA), U2 as it is
+press SAVE
+wait 700
+release SAVE
+wait 30
+spin ALGO 1
+wait 30
+spin K1 -1
+wait 30
+expect pr_to 1
+said U1 INIT
+spin K2 4
+spin K3 1
+wait 30
+tap SAVE
+wait 100
+said RENAMED U1 INITA
+expect pr_name_is_LQIT 1
+expect pr_num 2
+expect pr_mod 0
+# 6. DELETE (ALGO again): the preset in use first (U2); K1 to U1; SAVE asks, the time runs out (3 s): asks again; a
+#    second SAVE within 3 s: deleted
+spin ALGO 1
+wait 30
+expect ps_act 2
+said DELETE
+expect pr_to 2
+spin K1 -1
+wait 30
+expect pr_to 1
+tap SAVE
+wait 100
+said DELETE U1?
+expect pr_user1 0
+shot lib_delete.png
+wait 3100
+tap SAVE
+wait 100
+said DELETE U1?
+expect pr_user1 0
+tap SAVE
+wait 100
+said DELETED U1 INITA
+expect pr_user1 1
+expect obj_writes4 3
+expect obj_writes5 0
+#    nothing there now: K1 finds only U2
+spin K1 -1
+wait 30
+expect pr_to 1
+spin K1 1
+wait 30
+expect pr_to 2
+# 7. the preset in use deleted: its sound stays, EDITED (not stored); SAVE (on HOME) puts it back in its slot
+tap SAVE
+wait 100
+tap SAVE
+wait 100
+said DELETED
+expect pr_user2 1
+expect pr_kind 2
+expect pr_num 2
+expect pr_mod 1
+tap HOME
+wait 30
+shot lib_deleted.png
+tap SAVE
+wait 100
+said SAVED
+expect pr_user2 0
+expect pr_mod 0
+expect pr_name_is_LQIT 1
+# 8. groups of 16: SAVE AS U1, U17, U40 (each the preset in use after); from INIT, ALGO over PRESET's overlay: TEST, then
+#    (two of 4), then USER 1-16, USER 17-32, USER 33-48
+press SAVE
+wait 700
+release SAVE
+wait 30
+spin K1 -1
+wait 30
+expect pr_to 1
+tap SAVE
+wait 100
+expect pr_num 1
+press SAVE
+wait 700
+release SAVE
+wait 30
+spin K1 16
+wait 30
+expect pr_to 17
+tap SAVE
+wait 100
+press SAVE
+wait 700
+release SAVE
+wait 30
+spin K1 23
+wait 30
+expect pr_to 40
+tap SAVE
+wait 100
+expect pr_num 40
+tap HOME
+wait 30
+spin PRESET 1
+wait 30
+expect pr_kind 0
+spin ALGO 1
+wait 30
+expect pr_kind 1
+expect pr_num 1
+spin ALGO 1
+wait 30
+expect pr_kind 1
+expect pr_num 5
+spin ALGO 1
+wait 30
+expect pr_kind 2
+expect pr_num 1
+said USER 1-16
+spin ALGO 1
+wait 30
+expect pr_num 17
+said USER 17-32
+shot lib_group.png
+spin ALGO 1
+wait 30
+expect pr_num 40
+said USER 33-48
+wait 1600
+# 9. FACTORY COLLECTION 01's 03: VOLTAGE DNA (only its name: its sound and seed as before: the factory WAVs)
+factory collection
+spin PRESET 1
+wait 30
+expect pr_kind 0
+spin PRESET 3
+wait 30
+expect pr_kind 1
+expect pr_num 3
+said VOLTAGE DNA
+expect pr_name_is_VOLTAGE_DNA 1
+shot lib_voltage_dna.png
+wait 1600
+# 10. SETTINGS (GLO, SELECT back): SAVE writes the settings only, as before: no state (PATTERN RECALL as stored)
+tap HOME
+wait 30
+tap SAVE
+wait 100
+expect obj_writes3 6
+tap GLO
+spin SELECT -1
+wait 30
+expect page 18
+tap SAVE
+wait 100
+said SAVED SETTINGS
+expect obj_writes3 6
+# 11. an instrument's setting alone changed (the master clock's TEMPO, CLOCK page), the preset as it was: SAVE writes
+#    the state (its record changed, its header not: the state's own CRC would not see it), and it comes back
+tap ARP
+spin SELECT 1
+wait 30
+expect page 21
+spin K1 10
+wait 30
+expect mclk_bpm 130
+expect pr_mod 0
+tap SAVE
+wait 100
+expect obj_writes3 7
+reboot
+wait 600
+expect mclk_bpm 130
+expect pr_mod 0

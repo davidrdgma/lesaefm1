@@ -1,0 +1,782 @@
+# TASK 08: the pattern bank (OBJ_PBANK0..7, 64 patterns P01..P64, numbered), from the physical controls: SAVE on PATTERN
+# (a NEW pattern into the first empty slot; its own slot in place), EDITED exactly (a knob turned back: not), a take
+# leaves its slot, ALGO on PATTERN (the patterns that are there, round; stopped at once, playing at the loop's end),
+# the warning before a pattern not saved is lost, SAVE AS's pattern page (SAVE TO, overwrite asked, DELETE asked, the
+# slot in use deleted and put back by SAVE), nothing written while the transport runs, nothing written that did not
+# change, power-on (all kept, nothing written), a damaged slot, a newer firmware's bank (refused), the bank full.
+listen
+wait 600
+# 1. at the first power-on: the bank empty, nothing written; the two new parameters: no macro, no MUTATE
+expect prm_n 56
+expect pn_cur 0
+expect pn_next 0
+expect pn_st1 1
+expect pn_st64 1
+expect pn_bank0 0
+expect plink 0
+expect pfollow 0
+expect prm_macro54 0
+expect prm_mutate54 0
+expect prm_macro55 0
+expect prm_mutate55 0
+expect obj_writes0 0
+expect obj_writes1 0
+expect obj_writes2 0
+expect obj_writes3 0
+expect obj_writes4 0
+expect obj_writes5 0
+expect obj_writes6 0
+expect obj_writes7 0
+expect obj_writes8 0
+expect obj_writes9 0
+expect obj_writes10 0
+expect obj_writes11 0
+expect obj_writes12 0
+expect obj_writes13 0
+expect obj_writes14 0
+expect obj_writes15 0
+expect obj_writes16 0
+expect obj_writes17 0
+# 2. a LIVE take (C4, D4): NEW, not saved; SAVE on PATTERN: into P01 (the first empty), its bank and the pattern in
+#    use written (its slot kept for the power-on), and the settings and the state (never written before)
+tap REC
+wait 300
+key 7 down 100
+wait 250
+key 7 up
+wait 150
+key 9 down 100
+wait 250
+key 9 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+expect ptn_n 2
+expect pn_cur 0
+expect pn_unsaved 1
+expect pn_edited 0
+tap SEQ
+spin SELECT -1
+wait 30
+expect page 19
+shot pb_new.png
+tap SAVE
+wait 100
+said SAVED + P01
+expect pn_cur 1
+expect pn_st1 0
+expect pn_notes1 2
+expect pn_bank0 1
+expect pn_unsaved 0
+expect obj_writes10 1
+expect obj_writes9 1
+expect obj_writes3 1
+expect obj_writes0 1
+expect pn_writes 1
+#    SAVE again, nothing changed: nothing written (no erase, no silence for nothing)
+tap SAVE
+wait 100
+said SAVED
+expect obj_writes10 1
+expect obj_writes9 1
+expect obj_writes3 1
+expect obj_writes0 1
+expect obj_writes4 0
+shot pb_saved.png
+# 3. EDITED, exactly: LENGTH one up: P01*; back: not edited; up again and SAVE: P01 in place (its bank, the pattern
+#    in use: two writes), not edited
+expect ptn_steps 7
+spin K2 1
+wait 30
+expect pn_edited 1
+expect pn_unsaved 1
+shot pb_edited.png
+spin K2 -1
+wait 30
+expect pn_edited 0
+spin K2 1
+wait 30
+tap SAVE
+wait 100
+said SAVED + P01
+expect pn_cur 1
+expect pn_edited 0
+expect pn_steps1 8
+expect obj_writes10 2
+expect obj_writes9 2
+expect obj_writes3 1
+#    MODE, DIVISION, TEMPO are the pattern's too: TEMPO up, edited; back, not
+spin K4 5
+wait 30
+expect pn_edited 1
+spin K4 -5
+wait 30
+expect pn_edited 0
+# 4. another take (E4): a NEW pattern, out of P01 (SAVE never puts it over P01): SAVE: P02
+tap REC
+wait 300
+key 11 down 100
+wait 250
+key 11 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+expect ptn_n 1
+expect pn_cur 0
+expect pn_unsaved 1
+tap SAVE
+wait 100
+said SAVED + P02
+expect pn_cur 2
+expect pn_st1 0
+expect pn_notes1 2
+expect pn_steps1 8
+expect pn_notes2 1
+expect obj_writes10 3
+# 5. ALGO on PATTERN: P01 (stopped: at once), P02 again; round: past P02, P01; nothing written
+spin ALGO -1
+wait 30
+said PATTERN P01
+expect pn_cur 1
+expect ptn_n 2
+expect ptn_steps 8
+expect pn_edited 0
+spin ALGO 1
+wait 30
+expect pn_cur 2
+expect ptn_n 1
+spin ALGO 1
+wait 30
+expect pn_cur 1
+expect ptn_n 2
+expect obj_writes10 3
+expect obj_writes9 3
+# 6. the warning: a take (NEW, not saved); ALGO: only the warning (ARMED), the pattern kept; ALGO again while it
+#    moves: the same gesture; still 400 ms: READY; ALGO: discarded, P01 loaded (the first from the start)
+tap REC
+wait 300
+key 4 down 100
+wait 250
+key 4 up
+wait 150
+key 7 down 100
+wait 250
+key 7 up
+wait 150
+key 4 down 100
+wait 250
+key 4 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+expect ptn_n 3
+expect pn_unsaved 1
+spin ALGO 1
+wait 30
+expect pn_g 1
+expect ptn_n 3
+said PATTERN NOT SAVED
+shot pb_warn.png
+wait 200
+spin ALGO 1
+wait 200
+expect pn_g 1
+expect ptn_n 3
+wait 250
+expect pn_g 2
+said ALGO: DISCARD, LOAD
+shot pb_ready.png
+spin ALGO 1
+wait 30
+expect pn_g 0
+expect pn_cur 1
+expect ptn_n 2
+#    another control cancels it (DIVISION turned and back: still not saved; the take kept); the time runs out too
+tap REC
+wait 300
+key 4 down 100
+wait 250
+key 4 up
+wait 150
+key 7 down 100
+wait 250
+key 7 up
+wait 150
+key 4 down 100
+wait 250
+key 4 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+spin ALGO 1
+wait 30
+expect pn_g 1
+spin K3 1
+spin K3 -1
+wait 30
+expect pn_g 0
+expect ptn_n 3
+expect pn_unsaved 1
+spin ALGO 1
+wait 30
+expect pn_g 1
+wait 600
+expect pn_g 2
+wait 2500
+expect pn_g 0
+expect ptn_n 3
+#    saved (SAVE: P03), ALGO loads at once: P01
+tap SAVE
+wait 100
+expect pn_cur 3
+spin ALGO -2
+wait 30
+expect pn_g 0
+expect pn_cur 1
+# 7. playing: ALGO asks for P02, NEXT shown, the pattern as it was until the loop's end (8 steps at 120 BPM, 1/16:
+#    1 s), then P02 and the loops go on; SAVE writes nothing meanwhile
+tap PLAY
+wait 100
+expect ptn_state 1
+expect ptn_loops 0
+spin ALGO 1
+wait 30
+expect pn_next 2
+expect ptn_swap 1
+expect ptn_n 2
+expect pn_cur 1
+shot pb_next.png
+tap SAVE
+wait 100
+said STOP THE PATTERN
+expect obj_writes10 4
+wait 500
+expect ptn_n 2
+expect ptn_swap 1
+wait 500
+expect ptn_swap 0
+expect pn_next 0
+expect pn_cur 2
+expect ptn_n 1
+expect ptn_loops 1
+expect ptn_steps 4
+#    a take while a load waits: the load dropped, the take first
+spin ALGO 1
+wait 30
+expect pn_next 3
+tap REC
+wait 30
+expect pn_next 0
+expect ptn_swap 0
+expect ptn_state 2
+tap REC
+wait 30
+expect ptn_state 0
+expect pn_cur 2
+expect ptn_n 1
+# 8. SAVE AS's pattern page (SAVE held on PATTERN): SAVE TO, its own slot (P02) first; K1 to P04 (empty): written,
+#    the pattern P04's now; K1 to P01 (another pattern): asked first, nothing written; again within 3 s: written
+press SAVE
+wait 700
+release SAVE
+wait 30
+expect page 15
+expect ps_ctx 1
+expect ps_act 0
+expect pr_to 2
+said SAVE TO
+spin K1 2
+wait 30
+expect pr_to 4
+said EMPTY
+tap SAVE
+wait 100
+said SAVED
+expect pn_cur 4
+expect pn_st4 0
+expect obj_writes10 5
+spin K1 -3
+wait 30
+expect pr_to 1
+tap SAVE
+wait 100
+said OVERWRITE?
+expect obj_writes10 5
+shot pb_overwrite.png
+tap SAVE
+wait 100
+said SAVED
+expect obj_writes10 6
+expect pn_cur 1
+expect pn_notes1 1
+#    ALGO: DELETE (the slot in use first); K1 to P03; SAVE asks; the time runs out: asks again; then deleted
+spin ALGO 1
+wait 30
+expect ps_act 2
+said DELETE
+expect pr_to 1
+spin K1 2
+wait 30
+expect pr_to 3
+tap SAVE
+wait 100
+said DELETE P03?
+expect pn_st3 0
+shot pb_delete.png
+wait 3100
+tap SAVE
+wait 100
+said DELETE P03?
+expect pn_st3 0
+tap SAVE
+wait 100
+said DELETED
+expect pn_st3 1
+expect obj_writes10 7
+#    the slot in use (P01) deleted: the pattern stays, not saved now; SAVE on PATTERN puts it back
+spin K1 -2
+wait 30
+expect pr_to 1
+tap SAVE
+wait 100
+tap SAVE
+wait 100
+said DELETED
+expect pn_st1 1
+expect pn_cur 1
+expect pn_unsaved 1
+expect ptn_n 1
+tap SEQ
+wait 30
+expect page 19
+tap SAVE
+wait 100
+said SAVED + P01
+expect pn_st1 0
+expect pn_unsaved 0
+# 9. power-on: the bank, the pattern in use and its slot as saved; nothing written
+reboot
+wait 600
+expect pn_cur 1
+expect pn_edited 0
+expect ptn_n 1
+expect pn_st1 0
+expect pn_st2 0
+expect pn_st3 1
+expect pn_st4 0
+expect pn_notes2 1
+expect pn_steps1 4
+expect obj_writes0 0
+expect obj_writes1 0
+expect obj_writes2 0
+expect obj_writes3 0
+expect obj_writes4 0
+expect obj_writes5 0
+expect obj_writes6 0
+expect obj_writes7 0
+expect obj_writes8 0
+expect obj_writes9 0
+expect obj_writes10 0
+expect obj_writes11 0
+expect obj_writes12 0
+expect obj_writes13 0
+expect obj_writes14 0
+expect obj_writes15 0
+expect obj_writes16 0
+expect obj_writes17 0
+# 10. a damaged slot (its record's CRC): DAMAGED, never loaded (ALGO steps over it); written over by SAVE TO
+pn_damage 2
+pn_rescan
+expect pn_st2 2
+tap SEQ
+spin SELECT -1
+wait 30
+expect page 19
+spin ALGO 1
+wait 30
+expect pn_cur 4
+press SAVE
+wait 700
+release SAVE
+wait 30
+spin K1 -2
+wait 30
+expect pr_to 2
+said DAMAGED
+tap SAVE
+wait 100
+said SAVED
+expect pn_st2 0
+expect pn_cur 2
+#    a newer firmware's bank (its version): unreadable, refused: every slot of it damaged, nothing written there;
+#    another bank written as ever (P09)
+pn_newer 0
+pn_rescan
+expect pn_bank0 2
+expect pn_st1 2
+expect pn_st8 2
+spin K1 2
+wait 30
+expect pr_to 4
+tap SAVE
+wait 100
+said BANK DAMAGED
+expect pn_bank0 2
+spin K1 5
+wait 30
+expect pr_to 9
+tap SAVE
+wait 100
+said SAVED
+expect pn_st9 0
+expect pn_bank1 1
+expect pn_cur 9
+tap SEQ
+wait 30
+expect page 19
+spin ALGO 1
+wait 30
+expect pn_cur 9
+# 11. an empty pattern (the clear): NEW, nothing to keep: SAVE writes no slot, SAVE TO says so
+press REC
+wait 700
+release REC
+wait 30
+press REC
+wait 10
+release REC
+wait 30
+expect ptn_n 0
+expect pn_cur 0
+expect pn_unsaved 0
+tap SAVE
+wait 100
+expect pn_writes 2
+press SAVE
+wait 700
+release SAVE
+wait 30
+tap SAVE
+wait 100
+said PATTERN EMPTY
+expect pn_writes 2
+# 12. the bank full: every slot of banks 1..7 filled by SAVE TO (P10..P64; bank 0 is still the newer firmware's); a
+#    NEW pattern, SAVE on PATTERN: SAVE AS's pattern page (nothing written)
+tap SEQ
+wait 30
+tap REC
+wait 300
+key 7 down 100
+wait 250
+key 7 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+press SAVE
+wait 700
+release SAVE
+wait 30
+expect page 15
+expect pr_to 10
+tap SAVE
+wait 90
+expect pn_st10 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st11 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st12 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st13 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st14 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st15 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st16 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st17 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st18 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st19 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st20 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st21 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st22 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st23 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st24 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st25 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st26 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st27 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st28 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st29 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st30 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st31 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st32 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st33 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st34 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st35 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st36 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st37 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st38 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st39 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st40 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st41 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st42 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st43 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st44 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st45 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st46 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st47 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st48 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st49 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st50 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st51 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st52 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st53 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st54 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st55 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st56 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st57 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st58 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st59 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st60 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st61 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st62 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st63 0
+spin K1 1
+wait 20
+tap SAVE
+wait 90
+expect pn_st64 0
+tap SEQ
+wait 30
+tap REC
+wait 300
+key 9 down 100
+wait 250
+key 9 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+expect pn_cur 0
+tap SAVE
+wait 100
+said PATTERN BANK FULL
+expect page 15
+expect ps_ctx 1
+expect pn_cur 0

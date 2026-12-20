@@ -1,6 +1,6 @@
 # EASEL phase 2: the pattern sequencer's edges. 1 a LIVE loop never shorter than its last note (only 64 steps cut);
 # 2 LENGTH: a note at or past the loop's end never plays, the notes kept through shorter and longer; 3 the flash: no
-# write while a pattern plays or records (SAVE, SAVE AS's WRITE and SAVE, the companion's files), a damaged record read
+# write while a pattern plays or records (SAVE, SAVE AS's SAVE (its K4 lever before task 08) and SAVE, the companion's files), a damaged record read
 # as no pattern; 4 the clear asked: kept by any other control (before, during, with REC); 5 what is said; 6 a press
 # that comes while a request waits is done after it. 120 BPM, 1/16: a step 125 ms, 4.096 sub-ticks a ms.
 wait 600
@@ -114,7 +114,7 @@ expect ptn_t7 3584
 tap PLAY
 wait 30
 
-# 3. the flash. Playing: SAVE writes nothing; SAVE AS (SAVE held) its WRITE (K4) and its SAVE nothing; the companion's
+# 3. the flash. Playing: SAVE writes nothing; SAVE AS (SAVE held) its SAVE (pressed twice: task 08 has no K4 lever) nothing; the companion's
 #    files wait (app_file_busy); a LIVE take armed, recording, a STEP take: the same; stopped: SAVE writes
 expect store_writes 0
 expect ptn_dirty 1
@@ -130,8 +130,10 @@ wait 650
 release SAVE
 wait 30
 expect page 15
-spin K4 1
-wait 30
+press SAVE
+wait 10
+release SAVE
+wait 20
 expect store_writes 0
 tap SAVE
 wait 30

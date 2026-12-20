@@ -20,6 +20,7 @@
 #include "easel_arp.h"                 /* the arpeggiator */
 #include "easel_clock.h"               /* MIDI clock in */
 #include "easel_pattern.h"             /* the pattern sequencer */
+#include "easel_pbank.h"                 /* the pattern bank (task 08) */
 #include "easel_font.h"                /* EASEL Sans: the Complex Oscillator's faces (TeX Gyre Heros, fonts/NOTICE.md) */
 
 /* The spring reverb (core/easel_spring) after the mixer, before MASTER; off at boot (the output bit for bit). The
@@ -54,6 +55,18 @@ static settings_t set;
 static uint8_t settings_legacy;          /* the record found was the template's magic (TPL1) */
 enum { VA_SCOPE, VA_XY, VA_RANDOM, VA_ART, VA_OFF, VA_MODES };   /* VOLTAGE ART's visualisers, then off */
 static uint8_t set_dirty;                /* changed since the last save: SAVE is lit */
+static settings_t set_last;              /* (task 08) the record as the flash holds it (set_have): a SAVE that would write
+                                          * the same bytes writes nothing (an erase silences the sound: none for nothing) */
+static uint8_t set_have;
+
+/* the app's writes to the store, each counted by object (the tests: what an action wrote, and only that) */
+static uint32_t st_writes[OBJ_NOBJ];
+static int app_store_save(uint32_t obj, const void *src, uint32_t len)
+{
+    if (obj < OBJ_NOBJ)
+        st_writes[obj]++;
+    return plat_store_save(obj, src, len);
+}
 
 static const char *const WAVE_NAME[] = {"SINE", "TRIANGLE", "SAW", "PULSE"};   /* = easel_wave_t (PRESET) */
 #define WAVES 4u
@@ -364,6 +377,8 @@ static volatile int32_t div_i = 3;       /* ARP K2: CLK_DIV index: 1/16 */
 static volatile int32_t arp_bpm = 120;   /* ARP K3: the arpeggiator's own tempo (FREE), 40..240 BPM */
 static volatile int32_t arp_sync;        /* ARP K1: ES_FREE (its own TEMPO) / ES_CLOCK (the master's) */
 static volatile int32_t mclk_bpm = 120;  /* CLOCK K1: the master clock's tempo (INT), 40..240 BPM */
+static volatile int32_t pr_link;         /* (task 08) the preset's pattern: 0 none, 1..64 the bank's slot (SAVE AS K4) */
+static volatile int32_t pr_follow;       /* SETTINGS K3, PATTERN RECALL: 0 SOUND ONLY, 1 SOUND + PATTERN */
 static volatile int32_t ptn_sync;        /* CLOCK K2: the pattern sequencer's sync */
 static volatile int32_t pul_sync;        /* CLOCK K3: the pulser's sync */
 static volatile int32_t pul_div;         /* the pulser's PERIOD while it follows: 0 the ARP's DIVISION (as before task
@@ -503,6 +518,12 @@ static const char *const PAT_MODE_NAME[PAT_MODES] = {"LIVE", "STEP"};
 #define PAT_BPM_MAX 240
 #define PAT_STEPS_DEFAULT 16u
 static easel_pattern_t pat, ptn_take;
+static easel_pattern_t pat_next;                 /* (task 08) a bank's pattern on its way in (pn_request): the audio takes
+                                                  * it whole, with its MODE, DIVISION and TEMPO, at the loop's end while
+                                                  * the pattern plays, at once when stopped (ptn_swap_in) */
+static easel_pat_cfg_t pat_next_cfg;
+static volatile uint8_t ptn_swap;                /* 1: pat_next waits (set by the main loop under the lock, with pat_next
+                                                  * whole; cleared by the audio as it takes it, or by the main loop) */
 static easel_pat_rec_t ptn_rec;
 static easel_pat_player_t ptn_pl;
 static volatile uint8_t ptn_state = PS_STOP, ptn_req, ptn_flag, ptn_panic;
@@ -535,7 +556,7 @@ static uint32_t ptn_cur;                         /* the STEP take's cursor: the 
 static int ptn_taking(void) { return ptn_stepping || ptn_state == PS_ARM || ptn_state == PS_REC; }
 static int ptn_busy(void)                        /* the transport not stopped (or about to change): no flash */
 {
-    return ptn_state != PS_STOP || ptn_stepping || ptn_req != PQ_NONE || ptn_pend != PQ_NONE;
+    return ptn_state != PS_STOP || ptn_stepping || ptn_req != PQ_NONE || ptn_pend != PQ_NONE || ptn_swap;
 }
 
 static void voice_update(void)           /* audio interrupt: the stack's top is the note that sounds, else the
@@ -757,6 +778,47 @@ static void ptn_commit(void)                 /* audio: the take becomes the patt
     ptn_arev++;
 }
 
+static void ptn_swap_in(void)                /* audio: the waiting pattern becomes the pattern (field by field) */
+{
+    uint32_t i;
+    for (i = 0; i < pat_next.n; i++) {
+        pat.ev[i].t = pat_next.ev[i].t;
+        pat.ev[i].len = pat_next.ev[i].len;
+        pat.ev[i].note = pat_next.ev[i].note;
+        pat.ev[i].vel = pat_next.ev[i].vel;
+    }
+    pat.n = pat_next.n;
+    pat.steps = pat_next.steps;
+    ptn_mode_i = pat_next_cfg.mode;
+    ptn_div_i = pat_next_cfg.div;
+    ptn_bpm = pat_next_cfg.tempo;
+    ptn_arev++;
+    ptn_swap = 0;
+}
+
+/* audio, playing, a pattern waiting: the run of adv units, the swap exactly at the loop's end if it falls in it. The
+ * old pattern to the loop's last unit (every note of its loop begun by then: a note begins on a sub-tick, never there),
+ * then the new one from its start for the rest (its notes at 0 at once): adv units in all, the one between the two the
+ * loop's end itself. The old note ends there (a loop's end ends every note). Its loop count goes on */
+static void ptn_run_swap(uint32_t adv, easel_pat_out_t *o)
+{
+    uint32_t L = easel_pat_loop(&pat), r = ptn_pl.pos < L ? L - ptn_pl.pos : 0u, loops = ptn_pl.loops;
+    int on = 0;
+    if (adv < r) {
+        easel_pat_play_run(&ptn_pl, &pat, adv, o);
+        return;
+    }
+    if (r > 1u) {
+        easel_pat_play_run(&ptn_pl, &pat, r - 1u, o);
+        on = o->on;
+    }
+    ptn_swap_in();
+    easel_pat_play_start(&ptn_pl, 0);
+    ptn_pl.loops = loops + 1u;
+    easel_pat_play_run(&ptn_pl, &pat, adv - r, o);
+    o->on = (uint8_t)(o->on | on);
+}
+
 static void ptn_play_from(uint32_t pos, int16_t *note, uint8_t *vel, int *on)   /* audio: the player starts at pos */
 {
     easel_pat_out_t o;
@@ -833,6 +895,8 @@ static void ptn_block(uint32_t n_prev)
         st = PS_STOP;
         note = -1;
     }
+    if (ptn_swap && st == PS_STOP)           /* a bank's pattern, stopped: at once (playing: at the loop's end, below) */
+        ptn_swap_in();
     /* the time that passed */
     if (st == PS_PLAY) {
         if (restart) {                       /* MIDI Start: from the top, at the first tick (the clock's beat 1) */
@@ -849,7 +913,10 @@ static void ptn_block(uint32_t n_prev)
             easel_pat_play_silence(&ptn_pl);
             note = -1;
         } else {
-            easel_pat_play_run(&ptn_pl, &pat, midi ? a_midi : a_m, &o);
+            if (ptn_swap)                    /* (a bank's pattern waits: in at the loop's end) */
+                ptn_run_swap(midi ? a_midi : a_m, &o);
+            else
+                easel_pat_play_run(&ptn_pl, &pat, midi ? a_midi : a_m, &o);
             note = o.note;
             vel = o.vel;
             on = o.on;
@@ -1782,6 +1849,8 @@ static int settings_easel_state(void)    /* an EASEL state (OBJ_PSTATE: "EPST") 
 static void settings_load(void)          /* the saved settings, or the defaults when there are none or they are wrong */
 {
     int n = plat_store_load(OBJ_SETTINGS, &set, sizeof set);
+    set_last = set;                          /* (the bytes as read: SAVE compares with them) */
+    set_have = n == (int)sizeof set && set.magic == SET_MAGIC;
     settings_legacy = n == (int)sizeof set && set.magic == SET_MAGIC_TPL;
     if (settings_legacy && settings_easel_state())
         set.magic = SET_MAGIC;               /* EASEL's own, from before (kept as it was; written as EAS1 at a SAVE) */
@@ -1790,6 +1859,23 @@ static void settings_load(void)          /* the saved settings, or the defaults 
         settings_defaults();                 /* (another firmware's, damaged, or none: EASEL's defaults) */
     if (set.va >= VA_MODES)                  /* (only this byte, if it alone is wrong: the rest kept) */
         set.va = VA_SCOPE;
+}
+
+static int settings_save(void)           /* SAVE: the settings, if they differ from the flash's: 0 ok (or nothing to do) */
+{
+    const uint8_t *a = (const uint8_t *)&set, *b = (const uint8_t *)&set_last;
+    uint32_t i, same = set_have;
+    int rc;
+    for (i = 0; i < sizeof set && same; i++)
+        same = a[i] == b[i];
+    if (same)
+        return 0;
+    rc = app_store_save(OBJ_SETTINGS, &set, sizeof set);
+    if (rc == 0) {
+        set_last = set;
+        set_have = 1;
+    }
+    return rc;
 }
 
 /* ---------------------------------------------------------- presets, macros --- */
@@ -1846,10 +1932,13 @@ static const prm_t PRM_T[] = {
     {&ptn_sync, 0, ES_COUNT - 1, 0, PU_IDX, 0},               /* 51: the pattern sequencer's */
     {&pul_sync, 0, ES_COUNT - 1, 0, PU_IDX, 0},               /* 52: the pulser's */
     {&pul_div, 0, PUL_DIV_N - 1, 0, PU_IDX, 0},               /* 53: the pulser's division (0: the ARP's) */
+    {&pr_link, 0, 64, 0, PU_IDX, 0},                          /* 54 (task 08): the preset's pattern (0 none, P1..64) */
+    {&pr_follow, 0, 1, 0, PU_IDX, 0},                         /* 55: PATTERN RECALL (the instrument's) */
 };
 #define PRM_N ((int32_t)(sizeof PRM_T / sizeof PRM_T[0]))
 typedef char prm_fits[PRM_N <= (int32_t)EASEL_PR_PARAMS ? 1 : -1];   /* (a preset holds them all) */
-typedef char prm_count[PRM_N == 54 ? 1 : -1];   /* (task 07: 49 + the clock's five; a new one: its migration first) */
+typedef char prm_count[PRM_N == 56 ? 1 : -1];   /* (task 07: 49 + the clock's five; task 08: the pattern's link and
+                                                 * PATTERN RECALL; a new one: its migration first) */
 enum { PRM_FOLD = 2, PRM_PERIOD = 21, PRM_RNDTIM = 26, PRM_REVERB = 37 };   /* the four macros' first targets */
 /* THE INSTRUMENT'S CLOCK SET-UP (v1.0; task 07): ARP's MODE, DIVISION and TEMPO (45, 47, 48), the master clock's SOURCE
  * (46: SYNC before task 07, the same values, INT 0 / MIDI 1) and TEMPO (49), each engine's sync (50 ARP, 51 PATTERN, 52
@@ -1859,10 +1948,16 @@ enum { PRM_FOLD = 2, PRM_PERIOD = 21, PRM_RNDTIM = 26, PRM_REVERB = 37 };   /* t
  * them (the format as it was: what SAVE writes, ignored when loaded); the state at the last SAVE brings them back at
  * power-on. A state of 49 parameters (before task 07) with SYNC MIDI had its three engines on the MIDI clock and the
  * pulser on the ARP's DIVISION: it comes back so (pr_clock_migrate) */
+/* THE PRESET'S PATTERN (task 08, 54): a sound's, stored with it (EDITED sees it, SAVE keeps it; no macro, no MUTATE),
+ * 0 none or a slot of the pattern bank; recalled with the sound only when PATTERN RECALL (55) says so, never as a
+ * browse's side effect. PATTERN RECALL is the instrument's, as the clock set-up: presets, REVERT, RECALL and MUTATE leave
+ * it, EDITED does not see it, the state at the last SAVE brings it back. A record of 54 (task 07) or fewer: none, SOUND
+ * ONLY (INIT's) */
 enum { PRM_ARP = 45, PRM_SYNC = 46, PRM_DIV = 47, PRM_ARPBPM = 48, PRM_MBPM = 49, PRM_ASYNC = 50, PRM_PSYNC = 51,
-       PRM_USYNC = 52, PRM_UDIV = 53, PRM_GLAST = PRM_UDIV };
+       PRM_USYNC = 52, PRM_UDIV = 53, PRM_PLINK = 54, PRM_FOLLOW = 55 };
 #define PRM_N_V10 49                          /* the parameters before task 07 (v1.0 .. 3f52652) */
-static int prm_global(int32_t i) { return i >= PRM_ARP && i <= PRM_GLAST; }
+#define PRM_N_V11 54                          /* before task 08 (f2d734b) */
+static int prm_global(int32_t i) { return (i >= PRM_ARP && i <= PRM_UDIV) || i == PRM_FOLLOW; }
 #define MACROS EASEL_PR_MACROS
 #define MSLOTS EASEL_PR_ASSIGN
 static const char *const MACRO_NAME[MACROS] = {"TIMBRE", "MOTION", "RANDOM", "SPACE"};
@@ -1961,6 +2056,11 @@ static const char *fact_name(int32_t n)       /* factory slot n's name, 0: none 
     return FC[n].name;
 }
 enum { PS_EMPTY = EASEL_PR_EMPTY, PS_OK = EASEL_PR_OK, PS_BAD = EASEL_PR_BAD };
+static int text_same(const char *a, const char *b);
+static uint32_t pst_last;                     /* the state as the flash holds it (pst_have), its signature (pst_sig):
+                                               * SAVE writes it only if it changed */
+static uint8_t pst_have;
+static int32_t pst_follow;                    /* PATTERN RECALL as the state in the flash holds it (SETTINGS: SAVED) */
 static uint8_t pr_kind, pr_mod;               /* the preset in use; its edit buffer differs from its stored form */
 static int32_t pr_num;
 static uint32_t pr_clean;
@@ -2095,22 +2195,25 @@ static uint32_t pr_crc(const easel_preset_t *p)   /* (the clock set-up left out:
 {
     int32_t i;
     easel_pr_encode(p, pr_rec);
-    for (i = PRM_ARP; i <= PRM_GLAST; i++) {
-        pr_rec[22 + 2 * i] = (uint8_t)prm_boot[i];
-        pr_rec[23 + 2 * i] = (uint8_t)((uint16_t)prm_boot[i] >> 8);
-    }
+    for (i = 0; i < PRM_N; i++)
+        if (prm_global(i)) {
+            pr_rec[22 + 2 * i] = (uint8_t)prm_boot[i];
+            pr_rec[23 + 2 * i] = (uint8_t)((uint16_t)prm_boot[i] >> 8);
+        }
     return easel_pr_crc32(pr_rec, EASEL_PR_BODY);   /* (the body: over the record with its own CRC, any CRC is one constant) */
 }
-static uint32_t pr_crc_v10(const uint8_t *rec)   /* a stored record of 49 parameters, its clean CRC as v1.0 took it (the
-                                                  * clock set-up 45..48 as INIT's) */
+static uint32_t pr_crc_rec(const uint8_t *rec)   /* a stored record of 49 parameters or more, its clean CRC as the
+                                                  * firmware that wrote it took it: the instrument's parameters it held
+                                                  * as INIT's (v1.0: 45..48; task 07: 45..53; now 45..53 and 55) */
 {
     int32_t i;
     for (i = 0; i < (int32_t)EASEL_PR_BODY; i++)
         pr_rec[i] = rec[i];
-    for (i = PRM_ARP; i <= PRM_ARPBPM; i++) {
-        pr_rec[22 + 2 * i] = (uint8_t)prm_boot[i];
-        pr_rec[23 + 2 * i] = (uint8_t)((uint16_t)prm_boot[i] >> 8);
-    }
+    for (i = 0; i < PRM_N && i < (int32_t)rec[20]; i++)
+        if (prm_global(i)) {
+            pr_rec[22 + 2 * i] = (uint8_t)prm_boot[i];
+            pr_rec[23 + 2 * i] = (uint8_t)((uint16_t)prm_boot[i] >> 8);
+        }
     return easel_pr_crc32(pr_rec, EASEL_PR_BODY);
 }
 
@@ -2232,9 +2335,13 @@ static uint8_t pst_buf[PST_BYTES];
 /* the state (OBJ_PSTATE), at each SAVE: the preset in use, its clean CRC and the edit buffer whole (edits included),
  * so a power-on comes back to what was there at the last SAVE: "EPST", version, kind, number, flags, clean, record,
  * CRC-32 of the rest */
+/* the state's signature: the CRC of its header and its record's body. (Not the state's own CRC: that one runs over the
+ * record's CRC too, and a CRC over data followed by the data's own CRC is one constant whatever the data: it sees
+ * only the header. The record's body is what the edits change) */
+static uint32_t pst_sig(const uint8_t *b) { return easel_pr_crc32(b, 12u + EASEL_PR_BODY); }
 static int pr_state_save(void)
 {
-    uint32_t c;
+    uint32_t c, g;
     pst_buf[0] = 'E', pst_buf[1] = 'P', pst_buf[2] = 'S', pst_buf[3] = 'T';
     pst_buf[4] = (uint8_t)EASEL_PR_VERSION;
     pst_buf[5] = pr_kind;
@@ -2249,8 +2356,14 @@ static int pr_state_save(void)
     pst_buf[PST_BYTES - 2u] = (uint8_t)(c >> 16), pst_buf[PST_BYTES - 1u] = (uint8_t)(c >> 24);
     if (ptn_busy())                           /* (as pr_user_write) */
         return pr_last_rc = -9;
+    g = pst_sig(pst_buf);
+    if (pst_have && g == pst_last)            /* the same as stored: nothing written */
+        return pr_last_rc = 0;
     pr_writes++;
-    return pr_last_rc = plat_store_save(OBJ_PSTATE, pst_buf, PST_BYTES);
+    pr_last_rc = app_store_save(OBJ_PSTATE, pst_buf, PST_BYTES);
+    if (pr_last_rc == 0)
+        pst_last = g, pst_have = 1, pst_follow = pr_follow;
+    return pr_last_rc;
 }
 
 /* A STATE FROM BEFORE v1.0 (9d2442f and earlier: a record of 48 parameters): its clean CRC was taken the earlier way,
@@ -2279,10 +2392,13 @@ static void pr_clock_migrate(void)
 }
 
 /* A STATE OF 49 PARAMETERS (v1.0 .. 3f52652, before task 07's five): its clean CRC was taken with the clock set-up
- * 45..48 as INIT's but over 49 parameters, so it is checked that way (pr_crc_v10), then the same as above */
+ * 45..48 as INIT's but over 49 parameters, so it is checked that way (pr_crc_rec), then the same as above. A STATE OF
+ * 54 (task 07, f2d734b): the same, its clean CRC over 54 (45..53 as INIT's); the preset's pattern none, PATTERN RECALL
+ * SOUND ONLY. A FACTORY PRESET RENAMED SINCE (task 08: 03 BUCHLA DNA is VOLTAGE DNA, the sound the same): the name is the
+ * firmware's (set before this: the clean form taken with it); saved unedited, it is still not edited */
 static void pr_state_migrate(const uint8_t *rec, uint32_t legacy_clean)
 {
-    uint32_t c = rec[20] >= (uint8_t)PRM_N_V10 ? pr_crc_v10(rec) : easel_pr_crc32(rec, EASEL_PR_BODY);
+    uint32_t c = rec[20] >= (uint8_t)PRM_N_V10 ? pr_crc_rec(rec) : easel_pr_crc32(rec, EASEL_PR_BODY);
     if (c == legacy_clean) {                  /* saved unedited */
         pr_capture(&pr_b, pr_name);
         pr_clean = pr_crc(&pr_b);
@@ -2315,10 +2431,20 @@ static int pr_state_load(void)                /* at power-on: 1 the state back (
     pr_kind = pst_buf[5];
     pr_num = pst_buf[6];
     pr_clean = pst_buf[8] | (uint32_t)pst_buf[9] << 8 | (uint32_t)pst_buf[10] << 16 | (uint32_t)pst_buf[11] << 24;
-    if (pr_a.nparams < (uint8_t)PRM_N) {      /* an earlier firmware's state: its clean CRC its way; its clock */
+    if (pst_buf[5] == PK_FACT && fact_name(pr_num) && !text_same(pr_name, fact_name(pr_num))) {
+        char fn[EASEL_PR_NAME];               /* (a factory preset renamed since: the firmware's name) */
+        pr_name_set(fn, fact_name(pr_num));
+        if (!text_same(pr_name, fn)) {
+            pr_name_set(pr_name, fn);
+            pr_state_migrate(pst_buf + 12, pr_clean);
+        }
+    } else if (pr_a.nparams < (uint8_t)PRM_N) /* an earlier firmware's state: its clean CRC its way */
         pr_state_migrate(pst_buf + 12, pr_clean);
+    if (pr_a.nparams < (uint8_t)PRM_N_V11)    /* (before task 07: its clock) */
         pr_clock_migrate();
-    }
+    pst_last = pst_sig(pst_buf);              /* (the state as stored: a SAVE with nothing changed writes nothing) */
+    pst_have = 1;
+    pst_follow = pr_follow;
     return 1;
 }
 
@@ -2338,7 +2464,7 @@ static int pr_user_write(int32_t u, const char *name)
     pr_capture(&pr_b, name);
     easel_pr_encode(&pr_b, easel_pr_bank_rec(bk, (uint32_t)(u % (int32_t)EASEL_PR_PER_BANK)));
     pr_writes++;
-    rc = pr_last_rc = plat_store_save(OBJ_BANK0 + (uint32_t)b, bk, EASEL_PR_BANK_BYTES);
+    rc = pr_last_rc = app_store_save(OBJ_BANK0 + (uint32_t)b, bk, EASEL_PR_BANK_BYTES);
     if (rc)
         return rc;
     pr_bank_st[b] = 1;
@@ -2352,10 +2478,72 @@ static int pr_user_write(int32_t u, const char *name)
     return 0;
 }
 
-static void pr_track(void)                    /* main loop, every frame: EDITED, from the edit buffer's CRC */
+/* RENAME (task 08): user slot u's stored name, nothing else of it (its sound, its pattern as stored; the edit buffer's
+ * edits kept as edits). The preset in use: its name too, and EDITED exactly as it was: the clean CRC moved by the name's
+ * change alone (the CRC is affine: crc(C ^ D) = crc(C) ^ crc(X) ^ crc(X ^ D) for any X of the same length; X the buffer
+ * under the old name, X ^ D under the new). 0 ok; -1 no preset there; -2 unreadable; -9 busy; else the store's error */
+static int pr_user_rename(int32_t u, const char *name)
+{
+    int32_t b = u / (int32_t)EASEL_PR_PER_BANK, rc;
+    uint8_t *bk, *r;
+    char nm[EASEL_PR_NAME];
+    if (u < 0 || u >= USER_N || pr_ust[u] != PS_OK)
+        return -1;
+    if (ptn_busy())
+        return -9;
+    if (!(bk = pr_bank_read(b)))
+        return pr_last_rc = -2;
+    r = easel_pr_bank_rec(bk, (uint32_t)(u % (int32_t)EASEL_PR_PER_BANK));
+    if (easel_pr_decode(r, &pr_b) != EASEL_PR_OK) {
+        pr_ust[u] = PS_BAD;
+        return pr_last_rc = -2;
+    }
+    pr_name_set(nm, name);
+    pr_name_set(pr_b.name, nm);
+    easel_pr_encode(&pr_b, r);
+    pr_writes++;
+    rc = pr_last_rc = app_store_save(OBJ_BANK0 + (uint32_t)b, bk, EASEL_PR_BANK_BYTES);
+    if (rc)
+        return rc;
+    pr_name_set(pr_uname[u], nm);
+    if (pr_kind == PK_USER && pr_num == u) {
+        uint32_t x;
+        pr_capture(&pr_b, pr_name);
+        x = pr_crc(&pr_b);
+        pr_capture(&pr_b, nm);
+        pr_clean ^= x ^ pr_crc(&pr_b);
+        pr_name_set(pr_name, nm);
+    }
+    return 0;
+}
+
+/* DELETE (task 08): user slot u empty. The preset in use: its sound stays (the buffer), EDITED (not stored now): SAVE
+ * writes it back to its slot, until another preset is loaded. 0 ok; else as RENAME */
+static int pr_user_delete(int32_t u)
+{
+    int32_t b = u / (int32_t)EASEL_PR_PER_BANK, rc;
+    uint8_t *bk;
+    if (u < 0 || u >= USER_N || pr_ust[u] != PS_OK)
+        return -1;
+    if (ptn_busy())
+        return -9;
+    if (!(bk = pr_bank_read(b)))
+        return pr_last_rc = -2;
+    easel_pr_encode_empty(easel_pr_bank_rec(bk, (uint32_t)(u % (int32_t)EASEL_PR_PER_BANK)));
+    pr_writes++;
+    rc = pr_last_rc = app_store_save(OBJ_BANK0 + (uint32_t)b, bk, EASEL_PR_BANK_BYTES);
+    if (rc)
+        return rc;
+    pr_ust[u] = PS_EMPTY;
+    pr_name_set(pr_uname[u], "");
+    return 0;
+}
+
+static void pr_track(void)                    /* main loop, every frame: EDITED, from the edit buffer's CRC (a user
+                                               * preset in use whose slot is empty, DELETE: not stored, edited) */
 {
     pr_capture(&pr_b, pr_name);
-    pr_mod = pr_crc(&pr_b) != pr_clean;
+    pr_mod = pr_crc(&pr_b) != pr_clean || (pr_kind == PK_USER && pr_ust[pr_num] == PS_EMPTY);
 }
 
 static void pr_boot(void)                     /* app_init: the flash read, then the state at the last SAVE */
@@ -2372,6 +2560,8 @@ static void pr_boot(void)                     /* app_init: the flash read, then 
     for (i = 0; i < (int32_t)(MACROS * MSLOTS); i++)
         mac_as[i / MSLOTS][i % MSLOTS] = pr_a.as[i / MSLOTS][i % MSLOTS];
     pr_scan();
+    pst_have = 0;                             /* (no state read yet: the first SAVE writes one) */
+    pst_follow = 0;
     if (!pr_state_load()) {                   /* no state (a first start, an older firmware's flash) or a bad one:
                                                * INIT, the settings' wave kept (as before the presets) */
         pr_kind = PK_INIT;
@@ -2384,9 +2574,20 @@ static void pr_boot(void)                     /* app_init: the flash read, then 
 
 /* the pattern in the store (OBJ_PATTERN, core/easel_pattern's record: the notes, MODE, DIVISION, TEMPO, LENGTH): read
  * at power-on (none, or a bad one: empty, LIVE, 1/16, 120 BPM), written by SAVE when it changed, only with the
- * transport stopped (ptn_busy) */
-static uint8_t ptn_buf[EASEL_PAT_REC_MAX];
+ * transport stopped (ptn_busy). After the record (task 08), 8 bytes: 'P' 'N', its slot in the bank (0 none), 0, the
+ * slot's record's CRC as loaded or saved (pn_clean): where it came from comes back at power-on. An earlier firmware's
+ * record has none (NEW); an earlier firmware reading this one stops at the record (easel_pat_unpack takes the bytes it
+ * needs; the store's load, as many as its buffer holds) */
+#define PN_N 64
+#define PN_BANKS 8
+#define PN_TRAIL 8u
+static uint8_t ptn_buf[EASEL_PAT_REC_MAX + PN_TRAIL];
 static uint32_t ptn_urev, ptn_saved;          /* the main loop's changes (MODE .. TEMPO, LENGTH); the count saved */
+static int32_t pn_cur, pn_next;               /* the pattern in use's slot + 1 (0: NEW: a take, a clear, an earlier
+                                               * firmware's); the one asked for, on its way in (pn_request) */
+static uint32_t pn_clean, pn_next_clean;      /* their records' CRCs as their slots hold them */
+static int32_t ptn_saved_cur;                 /* OBJ_PATTERN's trailer as the flash holds it */
+static uint32_t ptn_saved_clean;
 static volatile int32_t ptn_wrote;            /* the last save's result (the tests) */
 static uint32_t ptn_rev(void) { return ptn_urev + ptn_arev; }
 static int ptn_dirty(void) { return ptn_rev() != ptn_saved; }
@@ -2403,22 +2604,33 @@ static void ptn_load(void)                    /* app_init: before the engine run
 {
     easel_pat_cfg_t c;
     int n = plat_store_load(OBJ_PATTERN, ptn_buf, sizeof ptn_buf);
+    pn_cur = 0;
+    pn_clean = 0;
     if (n <= 0 || !easel_pat_unpack(&pat, &c, ptn_buf, (uint32_t)n) || c.mode >= PAT_MODES ||
         c.div >= (uint8_t)CLK_DIV_N || c.tempo < PAT_BPM_MIN || c.tempo > PAT_BPM_MAX)
         ptn_defaults();
     else {
+        uint32_t k = EASEL_PAT_REC_HEAD + 6u * pat.n;
         ptn_mode_i = c.mode;
         ptn_div_i = c.div;
         ptn_bpm = c.tempo;
+        if (n >= (int)(k + PN_TRAIL) && ptn_buf[k] == 'P' && ptn_buf[k + 1u] == 'N' && ptn_buf[k + 2u] >= 1u &&
+            ptn_buf[k + 2u] <= PN_N && ptn_buf[k + 3u] == 0) {
+            pn_cur = ptn_buf[k + 2u];
+            pn_clean = ptn_buf[k + 4u] | (uint32_t)ptn_buf[k + 5u] << 8 | (uint32_t)ptn_buf[k + 6u] << 16 |
+                       (uint32_t)ptn_buf[k + 7u] << 24;
+        }
     }
     ptn_saved = ptn_rev();
+    ptn_saved_cur = pn_cur;
+    ptn_saved_clean = pn_clean;
 }
 
 static int ptn_save(void)                     /* SAVE (the transport stopped): 0 written or nothing to write */
 {
     easel_pat_cfg_t c;
     uint32_t n;
-    if (!ptn_dirty())
+    if (!ptn_dirty() && pn_cur == ptn_saved_cur && pn_clean == ptn_saved_clean)
         return 0;
     if (ptn_busy())
         return ptn_wrote = -9;
@@ -2426,17 +2638,200 @@ static int ptn_save(void)                     /* SAVE (the transport stopped): 0
     c.div = (uint8_t)ptn_div_i;
     c.tempo = (uint8_t)ptn_bpm;
     n = easel_pat_pack(&pat, &c, ptn_buf);
-    ptn_wrote = plat_store_save(OBJ_PATTERN, ptn_buf, n);
-    if (ptn_wrote == 0)
+    ptn_buf[n] = 'P';                         /* (its slot: the trailer) */
+    ptn_buf[n + 1u] = 'N';
+    ptn_buf[n + 2u] = (uint8_t)pn_cur;
+    ptn_buf[n + 3u] = 0;
+    ptn_buf[n + 4u] = (uint8_t)pn_clean, ptn_buf[n + 5u] = (uint8_t)(pn_clean >> 8);
+    ptn_buf[n + 6u] = (uint8_t)(pn_clean >> 16), ptn_buf[n + 7u] = (uint8_t)(pn_clean >> 24);
+    ptn_wrote = app_store_save(OBJ_PATTERN, ptn_buf, n + PN_TRAIL);
+    if (ptn_wrote == 0) {
         ptn_saved = ptn_rev();
+        ptn_saved_cur = pn_cur;
+        ptn_saved_clean = pn_clean;
+    }
     return ptn_wrote;
+}
+
+/* THE PATTERN BANK (task 08: OBJ_PBANK0..7, core/easel_pbank): 64 patterns, P01..P64, 8 a bank, each a record as
+ * OBJ_PATTERN holds one (the notes, LENGTH, MODE, DIVISION, TEMPO): numbered, not named. The pattern in use knows its
+ * slot (pn_cur) and the record's CRC as the slot holds it (pn_clean): EDITED exactly when it now packs otherwise (a
+ * knob turned back: not edited). A take or a clear makes a NEW pattern (out of its slot: SAVE never puts another take
+ * over the slot it came from). A slot's whole bank is read into pr_buf (the presets' buffer, used in turn), main loop
+ * only. Written by SAVE (the pattern's slot, in place; on PATTERN, a NEW one into the first empty slot) and by SAVE
+ * AS's pattern page (SAVE TO, DELETE), never with the transport running (ptn_busy). Loaded by ALGO on PATTERN or with a
+ * preset (PATTERN RECALL): into pat_next, the audio's at once when stopped, at the loop's end while it plays */
+typedef char pn_fits[EASEL_PB_BANK_BYTES <= EASEL_PR_BANK_BYTES && PN_N == PN_BANKS * (int)EASEL_PB_PER_BANK &&
+                     OBJ_PBANK7 == OBJ_PBANK0 + PN_BANKS - 1 && OBJ_PBANK0 == OBJ_PATTERN + 1 ? 1 : -1];
+static uint8_t pn_st[PN_N], pn_steps[PN_N], pn_notes[PN_N];   /* each slot: PS_*, its LENGTH and notes (shown) */
+static uint8_t pn_bank_st[PN_BANKS];          /* 0 never written, 1 ours, 2 unreadable (refused for writing) */
+static uint32_t pn_crc_at = 0xFFFFFFFFu, pn_crc_v;   /* the pattern in use's CRC, as it was at ptn_rev() == pn_crc_at */
+static int32_t pn_last_rc, pn_writes;
+
+static int pn_cfg_ok(const easel_pat_cfg_t *c)
+{
+    return c->mode < PAT_MODES && c->div < (uint8_t)CLK_DIV_N && c->tempo >= PAT_BPM_MIN && c->tempo <= PAT_BPM_MAX;
+}
+static void pn_cfg_now(easel_pat_cfg_t *c)
+{
+    c->mode = (uint8_t)ptn_mode_i;
+    c->div = (uint8_t)ptn_div_i;
+    c->tempo = (uint8_t)ptn_bpm;
+}
+static uint8_t *pn_bank_read(int32_t b)       /* bank b into pr_buf: its state (pn_bank_st); 0 = not usable */
+{
+    int n = plat_store_load(OBJ_PBANK0 + (uint32_t)b, pr_buf, sizeof pr_buf);
+    if (n < 0) {                              /* never written: every slot empty */
+        easel_pb_init(pr_buf, (uint32_t)b);
+        pn_bank_st[b] = 0;
+        return pr_buf;
+    }
+    pn_bank_st[b] = easel_pb_check(pr_buf, (uint32_t)n, (uint32_t)b) ? 1u : 2u;
+    return pn_bank_st[b] == 1u ? pr_buf : 0;
+}
+static int pn_decode(const uint8_t *bk, int32_t slot, easel_pattern_t *p, easel_pat_cfg_t *c)   /* PS_*: a slot */
+{
+    int r = !bk ? EASEL_PB_BAD : easel_pb_get(bk, (uint32_t)slot % EASEL_PB_PER_BANK, p, c);
+    return r == EASEL_PB_OK && !pn_cfg_ok(c) ? EASEL_PB_BAD : r;
+}
+static void pn_note(int32_t slot, int st, const easel_pattern_t *p)   /* a slot's state and what it holds, kept */
+{
+    pn_st[slot] = (uint8_t)st;
+    pn_steps[slot] = st == PS_OK ? p->steps : 0;
+    pn_notes[slot] = st == PS_OK ? p->n : 0;
+}
+static void pn_scan(void)                     /* app_init: every slot (decoded into pat_next: nothing waits yet) */
+{
+    int32_t b, s;
+    for (b = 0; b < PN_BANKS; b++) {
+        uint8_t *bk = pn_bank_read(b);
+        for (s = 0; s < (int32_t)EASEL_PB_PER_BANK; s++) {
+            int32_t k = b * (int32_t)EASEL_PB_PER_BANK + s;
+            pn_note(k, pn_decode(bk, k, &pat_next, &pat_next_cfg), &pat_next);
+        }
+    }
+}
+static uint32_t pn_crc_now(void)              /* the pattern in use's record's CRC (again only when it changed) */
+{
+    uint32_t r = ptn_rev();
+    if (r != pn_crc_at) {
+        easel_pat_cfg_t c;
+        pn_cfg_now(&c);
+        pn_crc_at = r;
+        pn_crc_v = easel_pb_crc(&pat, &c, ptn_buf);
+    }
+    return pn_crc_v;
+}
+static int pn_edited(void)                    /* the pattern in use differs from its slot (or its slot is gone) */
+{
+    return pn_cur && pat.n && (pn_st[pn_cur - 1] != PS_OK || pn_crc_now() != pn_clean);
+}
+static int pn_unsaved(void)                   /* a load would lose it: notes no slot holds as they are */
+{
+    return pat.n && (!pn_cur || pn_edited());
+}
+static void pn_detach(void)                   /* a NEW pattern (a take, a clear): out of its slot */
+{
+    pn_cur = 0;
+    pn_clean = 0;
+}
+static void pn_adopt(void)                    /* main loop: a load the audio took: the pattern in use is that slot's */
+{
+    if (pn_next && !ptn_swap) {
+        pn_cur = pn_next;
+        pn_clean = pn_next_clean;
+        pn_next = 0;
+    }
+}
+static void pn_cancel(void)                   /* a load still waiting: dropped (a take, a clear go first) */
+{
+    uint32_t f;
+    pn_adopt();
+    f = plat_lock();
+    ptn_swap = 0;
+    plat_unlock(f);
+    pn_next = 0;
+}
+static int pn_request(int32_t slot)           /* slot's pattern in (stopped: at once; playing: at the loop's end): 1
+                                               * asked; 0 not there (its state noted) */
+{
+    uint32_t f;
+    int st;
+    pn_cancel();                              /* (pat_next is the main loop's again: the audio leaves it) */
+    st = pn_decode(pn_bank_read(slot / (int32_t)EASEL_PB_PER_BANK), slot, &pat_next, &pat_next_cfg);
+    pn_note(slot, st, &pat_next);
+    if (st != PS_OK)
+        return 0;
+    pn_next = slot + 1;
+    pn_next_clean = easel_pb_crc(&pat_next, &pat_next_cfg, ptn_buf);
+    f = plat_lock();
+    ptn_swap = 1;
+    plat_unlock(f);
+    return 1;
+}
+static int pn_write(int32_t slot)             /* the pattern in use into slot (it is that slot's now): 0 ok; -2 the bank
+                                               * unreadable; -3 no note to keep; -9 busy; else the store's error */
+{
+    int32_t b = slot / (int32_t)EASEL_PB_PER_BANK;
+    uint8_t *bk;
+    easel_pat_cfg_t c;
+    if (!pat.n)
+        return pn_last_rc = -3;
+    if (ptn_busy())
+        return pn_last_rc = -9;
+    if (!(bk = pn_bank_read(b)))
+        return pn_last_rc = -2;
+    pn_cfg_now(&c);
+    easel_pb_put(bk, (uint32_t)slot % EASEL_PB_PER_BANK, &pat, &c);
+    pn_writes++;
+    pn_last_rc = app_store_save(OBJ_PBANK0 + (uint32_t)b, bk, EASEL_PB_BANK_BYTES);
+    if (pn_last_rc)
+        return pn_last_rc;
+    pn_bank_st[b] = 1;
+    pn_note(slot, PS_OK, &pat);
+    pn_cur = slot + 1;
+    pn_clean = pn_crc_now();
+    return 0;
+}
+static int pn_delete(int32_t slot)            /* slot empty (the pattern in use, if it was that slot's, stays: not
+                                               * stored now, SAVE puts it back): 0 ok; -1 nothing there; else pn_write's */
+{
+    int32_t b = slot / (int32_t)EASEL_PB_PER_BANK;
+    uint8_t *bk;
+    if (pn_st[slot] != PS_OK)
+        return pn_last_rc = -1;
+    if (ptn_busy())
+        return pn_last_rc = -9;
+    if (!(bk = pn_bank_read(b)))
+        return pn_last_rc = -2;
+    easel_pb_clear(bk, (uint32_t)slot % EASEL_PB_PER_BANK);
+    pn_writes++;
+    pn_last_rc = app_store_save(OBJ_PBANK0 + (uint32_t)b, bk, EASEL_PB_BANK_BYTES);
+    if (pn_last_rc)
+        return pn_last_rc;
+    pn_bank_st[b] = 1;
+    pn_note(slot, PS_EMPTY, &pat);
+    return 0;
+}
+static int32_t pn_links(int32_t slot)         /* the user presets stored with slot as their pattern */
+{
+    int32_t b, s, n = 0;
+    for (b = 0; b < USER_BANKS; b++) {
+        uint8_t *bk = pr_bank_read(b);
+        for (s = 0; bk && s < (int32_t)EASEL_PR_PER_BANK && b * (int32_t)EASEL_PR_PER_BANK + s < USER_N; s++)
+            if (easel_pr_decode(easel_pr_bank_rec(bk, (uint32_t)s), &pr_b) == EASEL_PR_OK && pr_b.nparams > PRM_PLINK &&
+                pr_b.p[PRM_PLINK] == slot + 1)
+                n++;
+    }
+    return n;
 }
 
 void app_init(void)
 {
     settings_load();
     pr_boot();                               /* the presets: the state at the last SAVE, before the engine starts */
-    ptn_load();                              /* the pattern (stopped) */
+    pn_scan();                               /* the pattern bank's slots */
+    ptn_load();                              /* the pattern (stopped), and its slot */
     easel_notes_init(&notes);
     cur_hz = easel_midi_to_hz(NOTE_DEFAULT);
     easel_cx_init(&osc, 44100.0f);           /* nominal; the hardware runs at ~44117.6 Hz (felucca-bsp BOARD_IO.md) */
@@ -2553,7 +2948,7 @@ static const char *const MOD_NAME[PAGES][4] = {{"RATIO", "PM", "TIMBRE", "AM"}, 
                                                {"TO", "CURSOR", "LETTER", "WRITE"},
                                                {"MACRO", "SLOT", "TARGET", "DEPTH"},
                                                {"SNAPSHOT", "AMOUNT", "MUTATE", "FREEZE"},
-                                               {"VOLT ART", "PREVIEW", "AFTER", "SETTING"},
+                                               {"VOLT ART", "PREVIEW", "RECALL", "SETTING"},
                                                {"MODE", "LENGTH", "DIVISION", "TEMPO"},
                                                {"GENERATE", "INTENSITY", "MUTATE", "EVOLVE"},
                                                {"SOURCE", "TEMPO", "PATTERN", "PULSER"}};
@@ -2678,7 +3073,11 @@ static void param_text(int id, char *b)
 }
 static volatile uint8_t page = PAGE_HOME;   /* main loop only; at boot the performance screen (no splash) */
 static int is_mod_enc(uint32_t k) { return k >= (uint32_t)EN_K1 && k <= (uint32_t)EN_K4; }
-static const char *knob_name(uint32_t k) { return MOD_NAME[page][k - (uint32_t)EN_K1]; }
+static const char *ps_knob_name(uint32_t kk);
+static const char *knob_name(uint32_t k)
+{
+    return page == PAGE_STORE ? ps_knob_name(k - (uint32_t)EN_K1) : MOD_NAME[page][k - (uint32_t)EN_K1];
+}
 static void time_text(int32_t ms, char *b)   /* 5MS, 150MS, 1.5S, 10S */
 {
     char t[4] = {'.', 0, 0, 0};
@@ -2691,8 +3090,11 @@ static void time_text(int32_t ms, char *b)   /* 5MS, 150MS, 1.5S, 10S */
 }
 /* HOME's pages (SELECT: PERFORMANCE, MACROS, EXPERIMENT; SAVE AS outside the round; the preset's band over all four):
  *   PERFORMANCE  K1..K4 the macros' positions; each shows its first target's real value (unit and all)
- *   SAVE AS      K1 TO (a user slot), K2 CURSOR, K3 LETTER: the name; SAVE (or K4 WRITE turned up) writes it there;
- *                another preset in that slot: the first asks (OVERWRITE?), a second within 3 s writes
+ *   SAVE AS      (task 08) SAVE held: the preset's (anywhere but PATTERN) or the pattern's (on PATTERN); ALGO the action,
+ *                SAVE does it. The preset's: SAVE AS (K1 TO a user slot, K2 CURSOR, K3 LETTER: the name, K4 PATTERN:
+ *                the preset's pattern, NONE or P01..P64), RENAME (K1 a user preset, K2 K3 its name: only the name
+ *                written), DELETE (K1 a user preset). The pattern's: SAVE TO (K1 a slot), DELETE (K1 a pattern). Another
+ *                preset or pattern in the slot written, or a DELETE: the first SAVE asks, a second within 3 s does it
  *   MACROS       ALGO the macro; K1 SLOT (its four targets), K2 TARGET (NONE or a parameter), K3 DEPTH -100..+100 %
  * SAVE elsewhere: the settings as before, and a user preset in place; INIT or a factory one (protected) edited: to SAVE
  * AS; not edited: the state only (the preset comes back at power-on). Every SAVE keeps the state (OBJ_PSTATE). */
@@ -2744,7 +3146,16 @@ static void pr_guard_frame(uint32_t now)      /* each frame: READY after the sti
 #define PO_MS 1500u
 static uint8_t po_on;
 static uint32_t po_until, po_mark;
+enum { POL_NONE, POL_IN, POL_NEXT, POL_KEPT, POL_EMPTY };   /* (task 08) what PATTERN RECALL did with a preset's load:
+                                               * nothing (no pattern, or SOUND ONLY), in (or in already), in at the loop's
+                                               * end, kept (the pattern in use not saved, or a take), its slot empty */
+static uint8_t po_link_st;
+static void pn_follow(void);
 static int32_t ps_to, ps_cur;                 /* SAVE AS: the slot written, the name's letter edited */
+enum { PSC_PRESET, PSC_PATTERN };             /* (task 08) SAVE AS: the preset's page or the pattern's */
+enum { PSA_SAVE, PSA_RENAME, PSA_DELETE };    /* its action (ALGO): the pattern's: SAVE (TO) and DELETE */
+static uint8_t ps_ctx, ps_act, ps_opened;
+static int32_t ps_links;                      /* DELETE (a pattern) asked: the user presets stored with it */
 static char ps_name[EASEL_PR_NAME];
 static uint32_t ps_confirm;                   /* until then a second write overwrites */
 static int32_t pm_mac, pm_slot;               /* MACROS: the macro and target edited */
@@ -2779,30 +3190,202 @@ static int pp_state(int32_t kind, int32_t num)   /* a slot: PS_OK, PS_EMPTY, PS_
     return num >= 0 && num < USER_N ? pr_ust[num] : PS_EMPTY;
 }
 
-static void ps_begin(void)                    /* SAVE AS: the slot (this user preset's, or the first empty) and name */
+static int32_t ps_find(int pat, int st, int32_t from, int32_t dir)   /* from `from` on in dir, the first slot in state
+                                                                     * st (the user presets' or the patterns'), -1 */
+{
+    int32_t i;
+    for (i = from; i >= 0 && i < USER_N; i += dir)
+        if ((pat ? pn_st[i] : pr_ust[i]) == st)
+            return i;
+    return -1;
+}
+
+static void pn_slot_name(int32_t u, char *b)  /* P01 .. P64 */
+{
+    b[0] = 'P';
+    b[1] = (char)('0' + (u + 1) / 10);
+    b[2] = (char)('0' + (u + 1) % 10);
+    b[3] = 0;
+}
+
+static void ps_slot_text(int32_t u, char *b)  /* a slot and what it holds: U05 NAME, P05 16 ST 23 N, ... EMPTY / DAMAGED */
+{
+    char n[12];
+    int st = ps_ctx == PSC_PATTERN ? pn_st[u] : pr_ust[u];
+    if (ps_ctx == PSC_PATTERN)
+        pn_slot_name(u, b);
+    else {
+        text_set(b, "U");
+        int_text(u + 1, n);
+        text_cat(b, n);
+    }
+    text_cat(b, " ");
+    if (st == PS_BAD)
+        text_cat(b, "DAMAGED");
+    else if (st != PS_OK)
+        text_cat(b, "EMPTY");
+    else if (ps_ctx == PSC_PATTERN) {
+        int_text(pn_steps[u], n);
+        text_cat(b, n);
+        text_cat(b, " ST ");
+        int_text(pn_notes[u], n);
+        text_cat(b, n);
+        text_cat(b, " N");
+    } else
+        text_cat(b, pr_uname[u]);
+}
+
+static const char *ps_act_name(void)
+{
+    if (ps_ctx == PSC_PATTERN)
+        return ps_act == PSA_DELETE ? "DELETE" : "SAVE TO";
+    return ps_act == PSA_RENAME ? "RENAME" : ps_act == PSA_DELETE ? "DELETE" : "SAVE AS";
+}
+
+static void ps_begin(int ctx)                 /* SAVE AS: its first action, SAVE: the preset's slot (this user preset's,
+                                               * or the first empty) and name; the pattern's slot (its own, or the
+                                               * first empty) */
 {
     int32_t u;
+    ps_ctx = (uint8_t)ctx;
+    ps_act = PSA_SAVE;
+    ps_cur = 0;
+    ps_confirm = 0;
+    if (ctx == PSC_PATTERN) {
+        u = ps_find(1, PS_EMPTY, 0, 1);
+        ps_to = pn_cur ? pn_cur - 1 : u >= 0 ? u : 0;
+        return;
+    }
     ps_to = pr_kind == PK_USER ? pr_num : 0;
     if (pr_kind != PK_USER)
         for (u = USER_N - 1; u >= 0; u--)
             if (pr_ust[u] == PS_EMPTY)
                 ps_to = u;
     pr_name_set(ps_name, pr_name);
-    ps_cur = 0;
-    ps_confirm = 0;
+}
+
+static void scr_again(void);
+static void ps_open(int ctx)                  /* SAVE AS's page, from the start */
+{
+    page = PAGE_STORE;
+    ps_begin(ctx);
+    ps_opened = 1;
+    scr_again();
+}
+
+static void ps_set_act(int32_t e)             /* ALGO on SAVE AS: the next action (round); its slot: the one in use's,
+                                               * or the first that holds one */
+{
+    int32_t n = ps_ctx == PSC_PATTERN ? 2 : 3, i = ps_ctx == PSC_PATTERN ? ps_act == PSA_DELETE : ps_act, u;
+    char t[32];
+    i = ((i + e % n) % n + n) % n;
+    if (ps_ctx == PSC_PATTERN) {
+        ps_act = i ? PSA_DELETE : PSA_SAVE;
+        ps_confirm = 0;
+        if (ps_act == PSA_SAVE)
+            ps_begin(PSC_PATTERN);
+        else
+            ps_to = pn_cur && pn_st[pn_cur - 1] == PS_OK ? pn_cur - 1 : (u = ps_find(1, PS_OK, 0, 1)) >= 0 ? u : 0;
+    } else if (i == PSA_SAVE)
+        ps_begin(PSC_PRESET);
+    else {
+        ps_act = (uint8_t)i;
+        ps_confirm = 0;
+        ps_cur = 0;
+        ps_to = pr_kind == PK_USER && pr_ust[pr_num] == PS_OK ? pr_num : (u = ps_find(0, PS_OK, 0, 1)) >= 0 ? u : 0;
+        pr_name_set(ps_name, pr_ust[ps_to] == PS_OK ? pr_uname[ps_to] : "");
+    }
+    scr_again();                              /* (the knobs' names: this action's) */
+    ps_slot_text(ps_to, t);
+    app_say(ps_act_name(), t);
 }
 
 static int ptn_busy(void);
-static void ps_write(void)                    /* SAVE AS: the edit buffer into slot ps_to, named ps_name */
+static void ps_write_pattern(uint32_t now, int armed)   /* SAVE on SAVE AS, the pattern's */
 {
-    uint32_t now = plat_ms();
     int rc;
-    char n[24], t[12];
-    if (ptn_busy()) {                         /* nothing written to the flash while the pattern plays or records */
-        app_say("SAVE AS", "STOP THE PATTERN");
+    char n[8];
+    pn_slot_name(ps_to, n);
+    if (ps_act == PSA_DELETE) {
+        if (pn_st[ps_to] != PS_OK) {
+            app_say("DELETE", "EMPTY SLOT");
+            return;
+        }
+        if (!armed) {                         /* asked first, with the presets stored with it */
+            char t[16];
+            ps_links = pn_links(ps_to);
+            ps_confirm = now + 3000u;
+            text_set(t, "DELETE ");
+            text_cat(t, n);
+            text_cat(t, "?");
+            app_say(t, ps_links ? "LINKED: SAVE AGAIN" : "SAVE AGAIN");
+            return;
+        }
+        ps_confirm = 0;
+        rc = pn_delete(ps_to);
+        app_say(rc == 0 ? "DELETED" : rc == -2 ? "BANK DAMAGED" : "DELETE FAILED", n);
         return;
     }
-    if (pr_ust[ps_to] == PS_OK && !(pr_kind == PK_USER && pr_num == ps_to) && (int32_t)(ps_confirm - now) <= 0) {
+    if (!pat.n) {
+        app_say("SAVE TO", "PATTERN EMPTY");
+        return;
+    }
+    if (pn_st[ps_to] == PS_OK && ps_to + 1 != pn_cur && !armed) {   /* another pattern there: ask first */
+        ps_confirm = now + 3000u;
+        app_say("OVERWRITE?", "SAVE AGAIN");
+        return;
+    }
+    ps_confirm = 0;
+    rc = pn_write(ps_to);
+    if (rc == 0 && ptn_save() != 0)           /* (the pattern in use's slot, kept for the next power-on) */
+        rc = ptn_wrote;
+    app_say(rc == 0 ? "SAVED" : rc == -2 ? "BANK DAMAGED" : "SAVE FAILED", rc == 0 ? n : "NOT WRITTEN");
+}
+
+static void ps_write(void)                    /* SAVE on SAVE AS: its action */
+{
+    uint32_t now = plat_ms();
+    int rc, armed = (int32_t)(ps_confirm - now) > 0;
+    char n[24], t[16];
+    if (ptn_busy()) {                         /* nothing written to the flash while the pattern plays or records */
+        app_say(ps_act_name(), "STOP THE PATTERN");
+        return;
+    }
+    if (ps_ctx == PSC_PATTERN) {
+        ps_write_pattern(now, armed);
+        return;
+    }
+    if (ps_act == PSA_RENAME) {               /* the name alone, no question (nothing lost) */
+        if (!ps_name[0])
+            pr_name_set(ps_name, "USER");
+        rc = pr_user_rename(ps_to, ps_name);
+        if (rc == 0)
+            pr_state_save();                  /* (the preset in use renamed: its state) */
+        ps_slot_text(ps_to, n);
+        app_say(rc == 0 ? "RENAMED" : rc == -1 ? "RENAME" : rc == -2 ? "BANK DAMAGED" : "SAVE FAILED",
+                rc == 0 ? n : rc == -1 ? "EMPTY SLOT" : "NOT WRITTEN");
+        return;
+    }
+    if (ps_act == PSA_DELETE) {
+        if (pr_ust[ps_to] != PS_OK) {
+            app_say("DELETE", "EMPTY SLOT");
+            return;
+        }
+        ps_slot_text(ps_to, n);
+        if (!armed) {
+            ps_confirm = now + 3000u;
+            text_set(t, "DELETE U");
+            int_text(ps_to + 1, t + 8);
+            text_cat(t, "?");
+            app_say(t, "SAVE AGAIN");
+            return;
+        }
+        ps_confirm = 0;
+        rc = pr_user_delete(ps_to);
+        app_say(rc == 0 ? "DELETED" : rc == -2 ? "BANK DAMAGED" : "DELETE FAILED", rc == 0 ? n : "NOT WRITTEN");
+        return;
+    }
+    if (pr_ust[ps_to] == PS_OK && !(pr_kind == PK_USER && pr_num == ps_to) && !armed) {
         ps_confirm = now + 3000u;             /* another preset there: ask first (a damaged slot holds none) */
         app_say("OVERWRITE?", "SAVE AGAIN");
         return;
@@ -2821,32 +3404,73 @@ static void ps_write(void)                    /* SAVE AS: the edit buffer into s
     app_say(rc == 0 ? "SAVED" : rc == -2 ? "BANK DAMAGED" : "SAVE FAILED", rc == 0 ? n : "NOT WRITTEN");
 }
 
-static void pr_save_button(void)              /* SAVE (the settings already written, as before) */
+/* SAVE's pattern (task 08): its slot, in place, if it is edited (or its slot was deleted: back); on PATTERN, a NEW
+ * pattern into the first empty slot. 0 nothing to do; 1 + the slot written; PN_FULL the bank full (on PATTERN: SAVE AS's
+ * pattern page, to choose); else pn_write's error */
+#define PN_FULL (-100)
+static int pn_save_short(void)
 {
+    int32_t u;
     int rc;
-    if (page == PAGE_SETUP) {                 /* SETUP: the settings only */
-        app_say("SAVED", "SETTINGS");
+    if (!pat.n)
+        return 0;
+    if (pn_cur && pn_edited())
+        u = pn_cur - 1;
+    else if (!pn_cur && page == PAGE_PATTERN) {
+        if ((u = ps_find(1, PS_EMPTY, 0, 1)) < 0)
+            return PN_FULL;
+    } else
+        return 0;
+    rc = pn_write(u);
+    return rc == 0 ? u + 1 : rc;
+}
+
+static void pr_save_button(void)              /* SAVE (the settings already written, if they changed): what has a place
+                                               * and changed, in place, in this order: the pattern's slot, the user
+                                               * preset in use, the state (the next power-on's), the pattern in use */
+{
+    int rc = 0, pw;
+    char a[24], n[8];
+    if (page == PAGE_SETUP) {                 /* SETUP: the settings only (not the preset); the state too if PATTERN
+                                               * RECALL changed (it keeps it) */
+        if (pr_follow != pst_follow)
+            rc = pr_state_save();
+        app_say(rc == 0 ? "SAVED" : "SAVE FAILED", "SETTINGS");
         return;
     }
     if (page == PAGE_STORE) {
         ps_write();
         return;
     }
-    if (pr_kind == PK_USER && pr_ust[pr_num] != PS_BAD) {   /* a user preset: in place */
-        rc = pr_user_write(pr_num, pr_name);
+    pw = pn_save_short();
+    if (pw == PN_FULL) {                      /* a NEW pattern, the bank full: SAVE AS's pattern page (nothing written) */
+        ps_open(PSC_PATTERN);
+        app_say("PATTERN BANK FULL", "SAVE TO");
+        return;
+    }
+    text_set(a, "SAVED");
+    if (pw > 0) {                             /* (the pattern's slot written: said with the rest) */
+        pn_slot_name(pw - 1, n);
+        text_cat(a, " + ");
+        text_cat(a, n);
+    }
+    if (pr_kind == PK_USER && pr_ust[pr_num] != PS_BAD) {   /* a user preset: in place, if it changed (or was deleted) */
+        if (pr_mod)
+            rc = pr_user_write(pr_num, pr_name);
         if (rc == 0)
-            pr_state_save();
-        app_say(rc == 0 ? "SAVED" : rc == -2 ? "BANK DAMAGED" : "SAVE FAILED", rc == 0 ? pr_name : "NOT WRITTEN");
-        return;
-    }
-    if (pr_mod || pr_kind == PK_USER) {       /* INIT or a factory preset, edited (or a damaged slot's): SAVE AS */
-        page = PAGE_STORE;
-        ps_begin();
+            rc = pr_state_save();
+        app_say(rc == 0 ? a : rc == -2 ? "BANK DAMAGED" : "SAVE FAILED", rc == 0 ? pr_name : "NOT WRITTEN");
+    } else if (pr_mod || pr_kind == PK_USER) {   /* INIT or a factory preset, edited (or a damaged slot's): SAVE AS */
+        ps_open(PSC_PRESET);
         app_say(pr_kind == PK_USER ? "DAMAGED" : "PROTECTED", "SAVE AS");
-        return;
+    } else {
+        rc = pr_state_save();                 /* not edited: which preset, for the next power-on (if it changed) */
+        app_say(rc == 0 ? a : "SAVE FAILED", pr_name);
     }
-    rc = pr_state_save();                     /* not edited: which preset, for the next power-on */
-    app_say(rc == 0 ? "SAVED" : "SAVE FAILED", pr_name);
+    if (pw < 0)
+        app_say("PATTERN", pw == -2 ? "BANK DAMAGED" : "NOT SAVED");
+    else if (ptn_save() != 0)                 /* the pattern in use, if it changed */
+        app_say("PATTERN", "NOT SAVED");
 }
 
 static int32_t pm_target_index(int32_t t)     /* MACROS' list of targets: NONE, then every macro's parameter */
@@ -2912,6 +3536,7 @@ static const struct { uint8_t kind; int16_t cap_lo, cap_hi; } EX_MUT[] = {
     {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
     {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},
     {EASEL_MUT_KEEP, 0, 0},                   /* 49..53: the clock (task 07), the instrument's: never mutated */
+    {EASEL_MUT_KEEP, 0, 0}, {EASEL_MUT_KEEP, 0, 0},   /* 54, 55 (task 08): the preset's pattern, PATTERN RECALL */
 };
 typedef char ex_mut_rows[(int32_t)(sizeof EX_MUT / sizeof EX_MUT[0]) == PRM_N ? 1 : -1];   /* (a row a parameter) */
 #define EX_ARM_MS 2500u
@@ -3379,12 +4004,82 @@ static void rp_turn(uint32_t kk, int32_t e)   /* RANDOM PATCH's K1..K4 */
 /* SETUP (HOME's page before EXPERIMENT): the instrument's settings that are not a sound's. K1 VOLT ART: which of
  * VOLTAGE ART's visualisers comes up after 30 s with the hands off the panel (or OFF); in the settings (set.va), kept
  * by SAVE as the octave and the wave are (SAVE on this page: the settings only, not the preset). K2 PREVIEW: up, VOLTAGE
- * ART now (any key or knob takes it away). K3 AFTER, K4 SETTING (saved or not): shown only */
+ * ART now (any key or knob takes it away). K3 PATTERN RECALL (task 08): SOUND (a preset's load leaves the pattern) or
+ * +PATTERN (a preset with a pattern brings it: pn_follow); the instrument's, kept in the state: SAVE here writes the
+ * settings, and the state if it changed (no preset). K4 SETTING (saved or not): shown only. (VOLTAGE ART's 30 s: in the
+ * display) */
 static const char *const VA_SHORT[VA_MODES] = {"SCOPE", "XY", "RANDOM", "ART", "OFF"};
 static const char *const VA_LONG[VA_MODES] = {"OSCILLOSCOPE", "LISSAJOUS", "UNCERTAINTY", "GENERATIVE EASEL", "OFF"};
 static uint8_t va_preview_req;                /* SETUP's PREVIEW: VOLTAGE ART at this frame's end */
 
 static const char *ex_depth_name(int32_t a) { return a == 0 ? "NONE" : a < 34 ? "SUBTLE" : a < 67 ? "MEDIUM" : "DEEP"; }
+
+static int home_range(uint32_t kk, int32_t *v, int32_t *lo, int32_t *hi);
+static const char *ps_knob_name(uint32_t kk) /* SAVE AS: K1..K4's names, the action's */
+{
+    int named = ps_ctx == PSC_PRESET && ps_act != PSA_DELETE;
+    if (kk == 0)
+        return ps_act == PSA_SAVE ? "TO" : "SLOT";
+    if (kk == 3)
+        return ps_ctx == PSC_PRESET && ps_act == PSA_SAVE ? "PATTERN" : "";
+    return !named ? "" : kk == 1 ? "CURSOR" : "LETTER";
+}
+
+static void ps_turn(uint32_t kk, int32_t e)   /* SAVE AS: K1..K4 turned */
+{
+    char t[32];
+    int named = ps_ctx == PSC_PRESET && ps_act != PSA_DELETE, pat = ps_ctx == PSC_PATTERN;
+    if (kk == 0) {
+        if (ps_act == PSA_SAVE)               /* any slot */
+            ps_to = clamp(ps_to + e, 0, USER_N - 1);
+        else {                                /* the slots that hold one */
+            int32_t d = e > 0 ? 1 : -1, c, u;
+            for (c = e > 0 ? e : -e; c > 0; c--)
+                if ((u = ps_find(pat, PS_OK, ps_to + d, d)) >= 0)
+                    ps_to = u;
+            if (ps_act == PSA_RENAME) {
+                pr_name_set(ps_name, pr_ust[ps_to] == PS_OK ? pr_uname[ps_to] : "");
+                ps_cur = 0;
+            }
+        }
+        ps_confirm = 0;
+        if (pat || ps_act != PSA_SAVE) {
+            ps_slot_text(ps_to, t);
+            app_say(ps_act == PSA_SAVE ? "TO" : ps_act_name(), t);
+        } else {
+            text_set(t, pr_ust[ps_to] == PS_OK ? pr_uname[ps_to] : pr_ust[ps_to] == PS_BAD ? "DAMAGED" : "EMPTY");
+            app_say("TO", t);
+        }
+        return;
+    }
+    if (kk == 3 && !pat && ps_act == PSA_SAVE) {   /* the preset's pattern: an edit of the preset (EDITED, SAVE keeps it) */
+        pr_link = clamp(pr_link + e, 0, PN_N);
+        if (pr_link > 0) {
+            pn_slot_name(pr_link - 1, t);
+            text_cat(t, pn_st[pr_link - 1] == PS_OK ? "" : " EMPTY");
+        } else
+            text_set(t, "NONE");
+        app_say("PATTERN", t);
+        return;
+    }
+    if (!named || kk == 3) {
+        app_say(ps_act_name(), "K1: THE SLOT");
+        return;
+    }
+    if (kk == 1)
+        ps_cur = clamp(ps_cur + e, 0, (int32_t)EASEL_PR_NAME_MAX - 1);
+    else {
+        int32_t lo, hi, v, j;
+        home_range(2, &v, &lo, &hi);
+        v = clamp(v + e, 0, PS_NCHARS - 1);
+        for (j = 0; j < ps_cur; j++)          /* (a letter past the end: spaces up to it) */
+            if (!ps_name[j])
+                ps_name[j] = ' ';
+        ps_name[ps_cur] = PS_CHARS[v];
+        for (v = (int32_t)EASEL_PR_NAME_MAX - 1; v >= 0 && (ps_name[v] == ' ' || !ps_name[v]); v--)
+            ps_name[v] = 0;                   /* (trailing spaces dropped) */
+    }
+}
 
 static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values */
 {
@@ -3399,6 +4094,13 @@ static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values *
         else
             text_cat(b, "--");
     } else if (page == PAGE_STORE) {
+        int named = ps_ctx == PSC_PRESET && ps_act != PSA_DELETE;
+        if (kk == 0 && ps_ctx == PSC_PATTERN) {
+            pn_slot_name(ps_to, b);
+            return;
+        }
+        if ((kk == 1 || kk == 2) && !named)
+            return;
         switch (kk) {
         case 0:  text_cat(b, "U"); int_text(ps_to + 1, t); text_cat(b, t); break;
         case 1:  int_text(ps_cur + 1, b); break;
@@ -3413,14 +4115,21 @@ static void home_text(uint32_t kk, char *b)   /* HOME's pages: K1..K4's values *
             }
             break;
         }
-        default: text_cat(b, "TURN UP"); break;
+        default:
+            if (ps_ctx == PSC_PRESET && ps_act == PSA_SAVE) {   /* the preset's pattern */
+                if (pr_link > 0)
+                    pn_slot_name(pr_link - 1, b);
+                else
+                    text_cat(b, "NONE");
+            }
+            break;
         }
     } else if (page == PAGE_SETUP) {
         switch (kk) {
         case 0:  text_cat(b, VA_SHORT[set.va < VA_MODES ? set.va : 0]); break;
         case 1:  text_cat(b, set.va == VA_OFF ? "--" : "TURN UP"); break;
-        case 2:  text_cat(b, set.va == VA_OFF ? "NEVER" : "30 S"); break;
-        default: text_cat(b, set_dirty ? "UNSAVED" : "SAVED"); break;
+        case 2:  text_cat(b, pr_follow ? "+PATTERN" : "SOUND"); break;   /* (task 08: PATTERN RECALL) */
+        default: text_cat(b, set_dirty || pr_follow != pst_follow ? "UNSAVED" : "SAVED"); break;
         }
     } else if (page == PAGE_RPATCH) {
         uint32_t now = plat_ms();
@@ -3473,16 +4182,19 @@ static int home_range(uint32_t kk, int32_t *v, int32_t *lo, int32_t *hi)
     if (page == PAGE_STORE) {
         const char *c = PS_CHARS;
         int32_t i = 0;
+        int named = ps_ctx == PSC_PRESET && ps_act != PSA_DELETE;
         while (c[i] && c[i] != (ps_name[ps_cur] ? ps_name[ps_cur] : ' '))
             i++;
-        *v = kk == 0 ? ps_to : kk == 1 ? ps_cur : kk == 2 ? i : 0;
-        *hi = kk == 0 ? USER_N - 1 : kk == 1 ? (int32_t)EASEL_PR_NAME_MAX - 1 : kk == 2 ? PS_NCHARS - 1 : 1;
-        return 1;
+        *v = kk == 0 ? ps_to : kk == 1 ? ps_cur : kk == 2 ? i : pr_link;
+        *hi = kk == 0 ? USER_N - 1 : kk == 1 ? (int32_t)EASEL_PR_NAME_MAX - 1 : kk == 2 ? PS_NCHARS - 1 : PN_N;
+        if (kk == 3)                          /* K4: the preset's pattern (SAVE AS) */
+            return ps_ctx == PSC_PRESET && ps_act == PSA_SAVE;
+        return kk == 0 || named;
     }
-    if (page == PAGE_SETUP) {                 /* K1 the visualiser; K2 a lever; K3, K4 shown only */
-        *v = kk == 0 ? set.va : 0;
+    if (page == PAGE_SETUP) {                 /* K1 the visualiser; K2 a lever; K3 PATTERN RECALL; K4 shown only */
+        *v = kk == 0 ? set.va : kk == 2 ? pr_follow : 0;
         *hi = kk == 0 ? VA_MODES - 1 : 1;
-        return kk < 2;
+        return kk < 3;
     }
     if (page == PAGE_RPATCH) {                /* K1, K3: levers (up, down); K2 the intensity; K4 EVOLVE's rate (0: off) */
         *v = kk == 0 ? rp_have_back : kk == 1 ? rp_int : kk == 2 ? 0 : rp_evolving ? rp_rate : 0;
@@ -3508,34 +4220,9 @@ static void home_turn(uint32_t kk, int32_t e) /* HOME's pages: K1..K4 turned e *
         mac_pos[kk] = clamp(mac_pos[kk] + e, 0, 100);
         prm_sync();                           /* (at once: the value said is the one the engine gets) */
     } else if (page == PAGE_STORE) {
-        if (kk == 3) {
-            if (e > 0)
-                ps_write();
+        ps_turn(kk, e);                       /* (it says what it did; the name's CURSOR and LETTER: below) */
+        if (kk == 0 || kk == 3 || ps_ctx != PSC_PRESET || ps_act == PSA_DELETE)
             return;
-        }
-        if (kk == 0) {
-            ps_to = clamp(ps_to + e, 0, USER_N - 1);
-            ps_confirm = 0;
-            text_set(t, pr_ust[ps_to] == PS_OK ? pr_uname[ps_to] : pr_ust[ps_to] == PS_BAD ? "DAMAGED" : "EMPTY");
-            app_say("TO", t);
-            return;
-        }
-        if (kk == 1)
-            ps_cur = clamp(ps_cur + e, 0, (int32_t)EASEL_PR_NAME_MAX - 1);
-        else {
-            int32_t lo, hi, v;
-            home_range(2, &v, &lo, &hi);
-            v = clamp(v + e, 0, PS_NCHARS - 1);
-            {                                 /* (a letter past the end: spaces up to it) */
-                int32_t j;
-                for (j = 0; j < ps_cur; j++)
-                    if (!ps_name[j])
-                        ps_name[j] = ' ';
-            }
-            ps_name[ps_cur] = PS_CHARS[v];
-            for (v = (int32_t)EASEL_PR_NAME_MAX - 1; v >= 0 && (ps_name[v] == ' ' || !ps_name[v]); v--)
-                ps_name[v] = 0;               /* (trailing spaces dropped) */
-        }
     } else if (page == PAGE_SETUP) {
         if (kk == 0) {
             int32_t v = clamp((int32_t)set.va + e, 0, VA_MODES - 1);
@@ -3549,6 +4236,9 @@ static void home_turn(uint32_t kk, int32_t e) /* HOME's pages: K1..K4 turned e *
                 app_say("VOLTAGE ART", "OFF");
             else
                 va_preview_req = 1;
+        } else if (kk == 2) {                 /* PATTERN RECALL (the state keeps it: SAVE) */
+            pr_follow = clamp(pr_follow + e, 0, 1);
+            app_say("PATTERN RECALL", pr_follow ? "SOUND + PATTERN" : "SOUND ONLY");
         }
         return;
     } else if (page == PAGE_RPATCH) {
@@ -4333,13 +5023,15 @@ static int32_t pr_list_pos(void)              /* the preset in use in that list 
     return best;
 }
 
-/* PRESET's categories: INIT; the factory's eight, four presets each (the TEST fixtures: TEST); each user bank */
+/* PRESET's categories: INIT; the factory's eight, four presets each (the TEST fixtures: TEST); the user presets by 16 */
 static const char *const FACT_CAT[FACT_N / 4] = {"WEST COAST CLASSICS", "BELLS & METALLICS", "DARK AMBIENT",
                                                  "ORGANIC DRONES", "EXPERIMENTAL IDM", "GENERATIVE SYSTEMS",
                                                  "NOISE & EXPERIMENTAL", "MINIMAL STRUCTURES"};
 static int32_t pr_cat(int32_t k, int32_t nm)  /* a preset's category: 0 INIT, then the factory's, then the banks */
 {
-    return k == PK_INIT ? 0 : k == PK_FACT ? 1 + nm / 4 : 1 + FACT_N / 4 + nm / (int32_t)EASEL_PR_PER_BANK;
+    return k == PK_INIT ? 0 : k == PK_FACT ? 1 + nm / 4 : 1 + FACT_N / 4 + nm / 16;   /* (task 08: the user presets in
+                                                                                     * groups of 16, not the store's
+                                                                                     * banks of 13) */
 }
 static void pr_cat_name(int32_t k, int32_t nm, char *b)
 {
@@ -4349,8 +5041,11 @@ static void pr_cat_name(int32_t k, int32_t nm, char *b)
     else if (k == PK_FACT)
         text_set(b, pr_fixtures ? "TEST" : FACT_CAT[clamp(nm / 4, 0, FACT_N / 4 - 1)]);
     else {
-        text_set(b, "USER BANK ");
-        int_text(nm / (int32_t)EASEL_PR_PER_BANK + 1, n);
+        text_set(b, "USER ");
+        int_text(nm / 16 * 16 + 1, n);
+        text_cat(b, n);
+        text_cat(b, "-");
+        int_text(nm / 16 * 16 + 16, n);
         text_cat(b, n);
     }
 }
@@ -4387,6 +5082,7 @@ static void pr_step(int32_t e)                /* PRESET: e on in the round (INIT
         app_say("PRESET", "NOT LOADED");
         return;
     }
+    pn_follow();                              /* (PATTERN RECALL: its pattern, if asked for) */
     pr_show(k, nm, 0);
 }
 
@@ -4410,12 +5106,15 @@ static void pr_jump(int32_t e)                /* ALGO over the overlay: e catego
         app_say("PRESET", "NOT LOADED");
         return;
     }
+    pn_follow();
     pr_cat_name(k, nm, t);
     pr_show(k, nm, t);
 }
 
-static void pr_revert(void)                   /* the warning's ALGO: the preset in use, as stored */
+static void pr_revert(void)                   /* the warning's ALGO: the preset in use, as stored (the sound only:
+                                               * PATTERN RECALL not asked) */
 {
+    po_link_st = POL_NONE;
     if (pr_load(pr_kind, pr_num))
         pr_show(pr_kind, pr_num, "REVERTED");
     else
@@ -4549,8 +5248,10 @@ static void ptn_rec_down(void)                /* REC goes down */
     ui.rec_long = 0;
     ui.rec_at = plat_ms();
 }
+static void pn_cancel(void);
 static void ptn_rec_short(void)               /* REC up, short: a take, LIVE or STEP (MODE) */
 {
+    pn_cancel();                              /* (task 08: a bank's pattern still waiting: the take comes first) */
     if (ptn_mode_i == PAT_LIVE) {
         ptn_post(PQ_REC);
         app_say("REC", "PLAY A NOTE");
@@ -4602,6 +5303,8 @@ static void ptn_buttons(uint32_t btn, uint32_t keys, uint32_t now)
 {
     if (ptn_clr == PC_SURE) {
         if (ui.acts == ptn_clr_mark + 1u && btn == 1u << B_REC && !keys) {
+            pn_cancel();                      /* (a load waiting: dropped; the pattern NEW, empty) */
+            pn_detach();
             ptn_post(PQ_CLEAR);
             app_say("PATTERN", "CLEARED");
         } else
@@ -4657,6 +5360,7 @@ static void ptn_flags(void)                   /* main loop: what the audio did (
         if (f == PF_EMPTY)
             app_say("NOTHING RECORDED", "PATTERN KEPT");
         else {
+            pn_detach();                      /* (a take: a NEW pattern, out of its slot) */
             int_text(pat.n, t);
             text_cat(t, pat.n == 1 ? " NOTE " : " NOTES ");
             int_text(pat.steps, n);
@@ -4669,12 +5373,119 @@ static void ptn_flags(void)                   /* main loop: what the audio did (
     was = st;
 }
 
+/* PATTERN's ALGO (task 08): the bank's patterns that are there, round, each loaded as it comes (stopped: at once;
+ * playing: at the loop's end, NEXT shown till then). The pattern in use not saved (NEW with notes, or edited since its
+ * slot): the first turn only warns (ARMED), and ALGO turned while it keeps moving is the same gesture; still
+ * PG_STILL_MS, READY: the next turn discards it and loads. Any other control, the page left, or PG_WAIT_MS: gone,
+ * nothing lost. Never during a take */
+static uint8_t pn_g;                          /* PG_IDLE / PG_ARMED / PG_READY */
+static uint32_t pn_g_last, pn_g_mark;
+
+static void pn_algo(int32_t e)
+{
+    uint32_t now = plat_ms();
+    int32_t u, i, c, d = e > 0 ? 1 : -1;
+    char t[24];
+    if (ptn_taking()) {
+        app_say("PATTERN", "RECORDING");
+        return;
+    }
+    if (pn_g == PG_ARMED || (pn_g == PG_IDLE && pn_unsaved())) {
+        if (pn_g == PG_IDLE)
+            app_say("PATTERN NOT SAVED", "LET GO OF ALGO");
+        pn_g = PG_ARMED;
+        pn_g_last = now;
+        pn_g_mark = acts_other(1u << EN_ALGO);
+        return;
+    }
+    pn_g = PG_IDLE;
+    u = pn_next ? pn_next - 1 : pn_cur ? pn_cur - 1 : d > 0 ? -1 : PN_N;
+    for (c = e > 0 ? e : -e; c > 0; c--) {
+        for (i = 0; i < PN_N; i++) {
+            u = ((u + d) % PN_N + PN_N) % PN_N;
+            if (pn_st[u] == PS_OK)
+                break;
+        }
+        if (i == PN_N) {
+            app_say("PATTERN BANK", "EMPTY");
+            return;
+        }
+    }
+    if (!pn_request(u)) {
+        app_say("PATTERN", "NOT LOADED");
+        return;
+    }
+    text_set(t, "");
+    pn_slot_name(u, t);
+    app_say(ptn_state == PS_PLAY ? "NEXT PATTERN" : "PATTERN", t);
+}
+
+static void pn_frame(uint32_t now)            /* each frame: a load taken by the audio; the warning ready, gone */
+{
+    pn_adopt();
+    if (pn_g == PG_IDLE)
+        return;
+    if (page != PAGE_PATTERN || acts_other(1u << EN_ALGO) != pn_g_mark || !pn_unsaved() || ptn_taking() ||
+        now - pn_g_last >= PG_WAIT_MS)
+        pn_g = PG_IDLE;
+    else if (pn_g == PG_ARMED && now - pn_g_last >= PG_STILL_MS) {
+        pn_g = PG_READY;
+        app_say("PATTERN NOT SAVED", "ALGO: DISCARD, LOAD");
+    }
+}
+
+/* PATTERN RECALL (SETTINGS K3, task 08), after a preset's load by PRESET or ALGO over its overlay: SOUND + PATTERN and a
+ * pattern of its own: that slot's pattern in (stopped: at once; playing: at the loop's end), unless the pattern in use
+ * would be lost (not saved, or a take: kept) or it is that one already (as stored). What it did: the overlay's */
+static void pn_follow(void)
+{
+    int32_t u = pr_link - 1;
+    po_link_st = POL_NONE;
+    if (!pr_follow || pr_link <= 0 || pr_link > PN_N)
+        return;
+    if (pn_st[u] != PS_OK)
+        po_link_st = POL_EMPTY;
+    else if ((pn_next ? pn_next : pn_cur) == u + 1 && !pn_edited())
+        po_link_st = pn_next && ptn_state == PS_PLAY ? POL_NEXT : POL_IN;
+    else if (ptn_taking() || pn_unsaved())
+        po_link_st = POL_KEPT;
+    else if (!pn_request(u))
+        po_link_st = POL_EMPTY;
+    else
+        po_link_st = ptn_state == PS_PLAY ? POL_NEXT : POL_IN;
+}
+
+static void pn_label(char *b)                 /* the pattern in use's slot as shown: P05, P05* (edited), NEW, NEXT P07 */
+{
+    char n[8];
+    b[0] = 0;
+    if (pn_next) {
+        text_cat(b, "NEXT ");
+        pn_slot_name(pn_next - 1, n);
+        text_cat(b, n);
+    } else if (pn_cur) {
+        pn_slot_name(pn_cur - 1, b);
+        if (pn_edited())
+            text_cat(b, "*");
+    } else if (pat.n)
+        text_cat(b, "NEW");
+}
+
+static void ps_set_act(int32_t e);
 static void algo_turn(int32_t e)              /* ALGO: the page's structural control (its window, or the footer) */
 {
     uint32_t m = module_of(page);
     int a = algo_knob();
     if (page == PAGE_PATTERN && ptn_stepping) {   /* a STEP take: silences (back: undo) */
         ptn_step_rest(e);
+        return;
+    }
+    if (page == PAGE_PATTERN) {               /* (task 08) the pattern bank */
+        pn_algo(e);
+        return;
+    }
+    if (page == PAGE_STORE) {                 /* SAVE AS: the action */
+        ps_set_act(e);
         return;
     }
     if (page == PAGE_RPATCH) {                /* RANDOM PATCH: the profile, round */
@@ -4811,22 +5622,19 @@ static void input(void)
                                               * SAVE_HOLD_MS, SAVE AS (the page: SAVE there writes) */
         if (btn >> B_SAVE & 1u) {
             if (!ui.save_long && plat_ms() - ui.save_t >= SAVE_HOLD_MS) {
-                ui.save_long = 1;
-                page = PAGE_STORE;
-                ps_begin();
-                app_say("SAVE HELD", "SAVE AS");
+                ui.save_long = 1;               /* (on PATTERN: the pattern's; on SAVE AS: as it is) */
+                ps_open(page == PAGE_STORE ? ps_ctx : page == PAGE_PATTERN ? PSC_PATTERN : PSC_PRESET);
+                app_say("SAVE HELD", ps_ctx == PSC_PATTERN ? "SAVE TO" : "SAVE AS");
             }
         } else {
             ui.save_down = 0;
             if (!ui.save_long) {
                 if (ptn_busy())              /* nothing written to the flash while the pattern plays or records */
                     app_say("SAVE", "STOP THE PATTERN");
-                else if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
+                else if (settings_save() == 0) {   /* (written only if they changed: settings_save) */
                     set_dirty = 0;
                     app_say("SAVED", "");
-                    pr_save_button();
-                    if (ptn_save() != 0)     /* the pattern, if it changed */
-                        app_say("PATTERN", "NOT SAVED");
+                    pr_save_button();        /* the pattern's slot, the preset, the state, the pattern in use */
                 } else
                     app_say("SAVE", "FAILED");
             }
@@ -4918,7 +5726,7 @@ static void input(void)
     mod_last[module_of(page)] = page;        /* (where the module's button comes back to) */
     /* the lights: the buttons held; the module shown, lit for as long as it is (whatever else is lit); then what is on:
      * SAVE while something is not saved, PLAY (green) while the drone sounds. The rest glow, readable in the dark */
-    ui.led_mask = btn | 1u << MODULE_BUTTON[module_of(page)] | (set_dirty || pr_mod || ptn_dirty() ? 1u << B_SAVE : 0u) |
+    ui.led_mask = btn | 1u << MODULE_BUTTON[module_of(page)] | (set_dirty || pr_mod || ptn_dirty() || pr_follow != pst_follow ? 1u << B_SAVE : 0u) |
                   (drone_on || ptn_state == PS_PLAY ? 1u << B_PLAY : 0u) |
                   (ptn_clr != PC_NONE || (ptn_taking() && plat_ms() % 500u < 250u) ? 1u << B_REC : 0u);   /* PLAY: the
                   * drone or the pattern playing; REC: a take, flashing (2 a second); lit, the clear asked */
@@ -5480,7 +6288,12 @@ static void pnl_footer(int all)
         text_set(c, "LFO TRIGGER");              /* (ALGO's: in the K4 window) */
     else if (page == PAGE_PATTERN && ptn_stepping)
         text_set(c, "ALGO REST");                /* (a STEP take: ALGO's silences) */
-    else if (m == M_SEQ)
+    else if (page == PAGE_PATTERN)
+        text_set(c, "ALGO BANK");                /* (task 08: the pattern bank) */
+    else if (page == PAGE_STORE) {
+        text_set(c, "ALGO ");                    /* (SAVE AS: its action) */
+        text_cat(c, ps_act_name());
+    } else if (m == M_SEQ)
         text_set(c, "SEQ STEP");
     else if (page == PAGE_RPATCH) {          /* (RANDOM PATCH: ALGO the profile) */
         text_set(c, "ALGO ");
@@ -6811,46 +7624,101 @@ static void hm_band(int all)
     ui_blit(0, 32);
 }
 
-/* SAVE AS: where (TO, and what is there now), the name, the letter K3 changes underlined; what SAVE will do */
+/* SAVE AS: the action and where (TO / the slot, and what is there now), the name (the letter K3 changes underlined;
+ * DELETE: the name as it is), what SAVE will do (red: a second SAVE does it). The pattern's: the slot, its LENGTH and
+ * notes, and the pattern in use's */
 static void ps_box(uint32_t now, int all)
 {
     uint32_t h = 2166136261u, armed = (int32_t)(ps_confirm - now) > 0;
-    int32_t i, x;
-    char t[24], n[EASEL_PR_NAME + 1];
+    int32_t i, x, ip = ps_ctx == PSC_PATTERN, st = ip ? pn_st[ps_to] : pr_ust[ps_to];
+    int named = !ip && ps_act != PSA_DELETE;
+    char t[40], n[EASEL_PR_NAME + 1];
+    const char *tail;
     for (i = 0; i < (int32_t)EASEL_PR_NAME_MAX; i++)
         h = sig_mix(h, ps_name[i]);
     h = sig_mix(h, ps_to * 64 + ps_cur);
-    h = sig_mix(h, pr_ust[ps_to] * 2 + (int32_t)armed);
+    h = sig_mix(h, st * 2 + (int32_t)armed);
+    h = sig_mix(h, ps_ctx * 16 + ps_act * 4 + ps_links * 256);
+    h = sig_mix(h, pr_link * 1024 + pn_cur * 8 + ip * (pn_edited() + 2 * (pat.n > 0) + 4 * pat.n + 1024 * pat.steps));
     if (!all && (h == scr.box || now - scr.box_at < SCOPE_MS))
         return;
     scr.box = h;
     scr.box_at = now;
     cv_begin(SC_W, SC_H, C_ALU);
-    text_set(t, "TO U");
-    int_text(ps_to + 1, n);
+    if (ip)
+        pn_slot_name(ps_to, n);
+    else {
+        text_set(n, "U");
+        int_text(ps_to + 1, t);
+        text_cat(n, t);
+    }
+    text_set(t, ps_act == PSA_SAVE ? "TO " : ps_act == PSA_RENAME ? "RENAME " : "DELETE ");
     text_cat(t, n);
     x = text_at_x(6, 4, &ES_B10, t, C_BLUE);
-    text_at(x + 8, 4, &ES_R10, pr_ust[ps_to] == PS_OK ? pr_uname[ps_to] : pr_ust[ps_to] == PS_BAD ? "DAMAGED" : "EMPTY",
-            pr_ust[ps_to] == PS_OK ? C_BLK : pr_ust[ps_to] == PS_BAD ? C_RED : O_TICK, 0);
-    for (i = 0; i < (int32_t)EASEL_PR_NAME_MAX; i++)   /* the name, spaces kept up to the cursor */
-        n[i] = ps_name[i] ? ps_name[i] : i <= ps_cur ? ' ' : 0;
-    n[EASEL_PR_NAME_MAX] = 0;
+    if (st == PS_OK) {
+        if (ip) {
+            ps_slot_text(ps_to, t);
+            tail = t + 4;                     /* (past "P05 ") */
+        } else
+            tail = pr_uname[ps_to];
+    } else
+        tail = st == PS_BAD ? "DAMAGED" : "EMPTY";
+    text_at(x + 8, 4, &ES_R10, tail, st == PS_OK ? C_BLK : st == PS_BAD ? C_RED : O_TICK, 0);
     cv_rect(6, 17, SC_W - 12, 22, O_LIGHT);
     cv_rect(6, 17, SC_W - 12, 1, C_BLUE);
     cv_rect(6, 38, SC_W - 12, 1, C_BLUE);
-    {
-        char pre[EASEL_PR_NAME + 1], c[2] = {0, 0};
-        int32_t cx;
-        for (i = 0; i < ps_cur; i++)
-            pre[i] = n[i];
-        pre[ps_cur] = 0;
-        cx = 12 + text_w(&ES_B14, pre);
-        c[0] = n[ps_cur] && n[ps_cur] != ' ' ? n[ps_cur] : 'M';
-        cv_rect(cx, 35, text_w(&ES_B14, c), 2, C_RED);   /* the letter K3 changes */
-        text_at(12, 21, &ES_B14, n, C_BLK, 0);
+    if (ip && ps_act == PSA_DELETE)           /* DELETE: what the slot holds */
+        text_at(12, 21, &ES_B14, st == PS_OK ? t : "", C_BLK, 0);
+    else if (ip) {                            /* SAVE TO: the pattern in use (its slot, LENGTH, notes) */
+        char m[12];
+        pn_label(t);
+        if (!t[0])
+            text_set(t, "EMPTY");
+        text_cat(t, "  ");
+        int_text(pat.steps, m);
+        text_cat(t, m);
+        text_cat(t, " ST  ");
+        int_text(pat.n, m);
+        text_cat(t, m);
+        text_cat(t, pat.n == 1 ? " NOTE" : " NOTES");
+        text_at(12, 21, &ES_B14, t, C_BLK, 0);
+    } else if (!named)                        /* DELETE: the name as it is */
+        text_at(12, 21, &ES_B14, st == PS_OK ? pr_uname[ps_to] : "", C_BLK, 0);
+    else {
+        for (i = 0; i < (int32_t)EASEL_PR_NAME_MAX; i++)   /* the name, spaces kept up to the cursor */
+            n[i] = ps_name[i] ? ps_name[i] : i <= ps_cur ? ' ' : 0;
+        n[EASEL_PR_NAME_MAX] = 0;
+        {
+            char pre[EASEL_PR_NAME + 1], c[2] = {0, 0};
+            int32_t cx;
+            for (i = 0; i < ps_cur; i++)
+                pre[i] = n[i];
+            pre[ps_cur] = 0;
+            cx = 12 + text_w(&ES_B14, pre);
+            c[0] = n[ps_cur] && n[ps_cur] != ' ' ? n[ps_cur] : 'M';
+            cv_rect(cx, 35, text_w(&ES_B14, c), 2, C_RED);   /* the letter K3 changes */
+            text_at(12, 21, &ES_B14, n, C_BLK, 0);
+        }
     }
-    text_at(SC_W / 2, 45, &ES_B10, armed ? "ANOTHER PRESET THERE: SAVE AGAIN" : "SAVE WRITES IT",
-            armed ? C_RED : C_BLUE, 1);
+    if (ps_act == PSA_DELETE)
+        tail = !armed ? "SAVE DELETES IT" : ip && ps_links ? "PRESETS USE IT: SAVE AGAIN" : "DELETE IT? SAVE AGAIN";
+    else if (ps_act == PSA_RENAME)
+        tail = "SAVE RENAMES IT";
+    else if (armed)
+        tail = ip ? "ANOTHER PATTERN THERE: SAVE AGAIN" : "ANOTHER PRESET THERE: SAVE AGAIN";
+    else if (ip && !pat.n)
+        tail = "NO NOTES TO SAVE";
+    else
+        tail = "SAVE WRITES IT";
+    text_set(t, tail);
+    if (!ip && ps_act == PSA_SAVE && !armed && pr_link > 0) {   /* (with its pattern) */
+        pn_slot_name(pr_link - 1, n);
+        text_cat(t, ", WITH ");
+        text_cat(t, n);
+        if (text_w(&ES_B10, t) > SC_W - 8)
+            text_set(t, tail);
+    }
+    text_at(SC_W / 2, 45, &ES_B10, t, armed || (ip && !pat.n && ps_act == PSA_SAVE) ? C_RED : C_BLUE, 1);
     box_frame();
     ui_blit(SC_X, SC_Y);
     scr.n_box++;
@@ -8130,10 +8998,31 @@ static void pb_status(const easel_pattern_t *p)
     } else
         text_set(t, st == PS_PLAY ? (wait ? "PLAY: WAIT MIDI" : "PLAY") : st == PS_ARM ? "REC: PLAY A NOTE"
                     : st == PS_REC ? "REC" : ptn_clr == PC_ASK ? "CLEAR? REC AGAIN" : "STOP");
-    text_at(17, 3, &ES_B10, t, ptn_taking() || ptn_clr == PC_ASK ? C_RED : C_BLK, 0);
-    int_text(p->n, t);
-    text_cat(t, p->n == 1 ? " NOTE" : " NOTES");
-    text_at(SC_W - 6, 3, &ES_R10, p->n ? t : "NO NOTES", C_BLUE, 2);
+    if (pn_g != PG_IDLE && !ptn_taking())     /* (task 08) ALGO's warning: the pattern in use not saved */
+        text_set(t, pn_g == PG_READY ? "ALGO: DISCARD, LOAD" : "NOT SAVED: LET GO");
+    text_at(17, 3, &ES_B10, t, ptn_taking() || ptn_clr == PC_ASK || pn_g != PG_IDLE ? C_RED : C_BLK, 0);
+    {
+        int32_t lw = 17 + text_w(&ES_B10, t) + 8;
+        char s2[40], lb[16];
+        int_text(p->n, s2);
+        text_cat(s2, p->n == 1 ? " NOTE" : " NOTES");
+        if (!p->n)
+            text_set(s2, "NO NOTES");
+        lb[0] = 0;
+        if (!ptn_taking())                    /* its slot (P05, P05*, NEW, NEXT P07) before the count, if they fit */
+            pn_label(lb);
+        if (lb[0]) {
+            char both[56];
+            text_set(both, lb);
+            text_cat(both, "  ");
+            text_cat(both, s2);
+            if (lw + text_w(&ES_R10, both) <= SC_W - 6)
+                text_set(s2, both);
+            else if (lw + text_w(&ES_R10, lb) <= SC_W - 6)
+                text_set(s2, lb);
+        }
+        text_at(SC_W - 6, 3, &ES_R10, s2, C_BLUE, 2);
+    }
     ui_blit(SC_X, SC_Y);
 }
 
@@ -8209,6 +9098,7 @@ static void ptn_box(uint32_t now, int all)
     a = sig_mix(a, st * 64 + ptn_stepping * 8 + ptn_clr * 2 +
                    (st == PS_PLAY && ptn_midi() && (!clk.running || ptn_mlost)));
     a = sig_mix(a, (int32_t)ptn_cur * 128 + p->n);
+    a = sig_mix(a, pn_next * 4096 + pn_cur * 16 + pn_g * 4 + (ptn_taking() ? 0 : pn_edited() + 2 * (pat.n > 0)));
     if (all || a != pb_sig_a) {               /* the transport */
         pb_sig_a = a;
         pb_status(p);
@@ -8254,7 +9144,7 @@ static void ov_line(int32_t y, const felucca_font_t *f, const char *t, uint16_t 
 
 static void ov_draw(int warn, uint32_t left_ms, uint32_t total_ms, uint32_t now)
 {
-    char t[40], n[12];
+    char t[64], n[12];                        /* (t: "N OF M  -  PATTERN P01 KEPT: NOT SAVED" at most, task 08) */
     int32_t pos = pr_list_pos() + 1, cnt, k, nm, bar;
     const felucca_font_t *big;
     uint32_t h = 2166136261u, i;
@@ -8262,6 +9152,7 @@ static void ov_draw(int warn, uint32_t left_ms, uint32_t total_ms, uint32_t now)
     h = sig_mix(h, warn * 4 + (warn ? pg_state : 0) + (warn ? pg_from * 16 : 0));
     h = sig_mix(h, pr_kind * 1000 + pr_num);
     h = sig_mix(h, pos * 1000 + cnt);
+    h = sig_mix(h, pr_link * 8 + po_link_st);
     for (i = 0; pr_name[i]; i++)
         h = sig_mix(h, pr_name[i]);
     bar = (int32_t)(left_ms > total_ms ? 218u : left_ms * 218u / total_ms);
@@ -8302,7 +9193,19 @@ static void ov_draw(int warn, uint32_t left_ms, uint32_t total_ms, uint32_t now)
         text_cat(t, " OF ");
         int_text(cnt, n);
         text_cat(t, n);
-        ov_line(48, &ES_R10, t, O_TICK);
+        if (pr_link > 0 && !warn) {           /* (task 08) its pattern, and what PATTERN RECALL did with it */
+            char l[40];
+            static const char *const W[5] = {"", " IN", " AT THE LOOP'S END", " KEPT: NOT SAVED", " EMPTY"};
+            text_set(l, "PATTERN ");
+            pn_slot_name(pr_link - 1, n);
+            text_cat(l, n);
+            text_cat(l, W[po_link_st < 5 ? po_link_st : 0]);
+            text_cat(t, "  -  ");
+            text_cat(t, l);
+            if (text_w(&ES_R10, t) > 206)
+                text_set(t, l);
+        }
+        ov_line(48, &ES_R10, t, pr_link > 0 && !warn ? C_BLUE : O_TICK);   /* (its pattern: in the panel's blue) */
         if (warn) {                           /* what the hands can do now: once both are still, each one's */
             int rdy = pg_state == PG_READY;   /* (ARMED: the choices shown, dim, under what to do first) */
             if (rdy)
@@ -8449,13 +9352,15 @@ void app_frame(void)
     input();
     {                                        /* SAVE AS just shown starts from the preset in use */
         static uint8_t was = 0xFFu;
-        if (page != was && page == PAGE_STORE)   /* (SAVE AS: from the preset in use) */
-            ps_begin();
+        if (page != was && page == PAGE_STORE && !ps_opened)   /* (SAVE AS: from the preset in use) */
+            ps_begin(PSC_PRESET);
+        ps_opened = 0;
         was = page;
     }
     prm_sync();                              /* the knobs' steps into the bases, the macros onto them */
     pr_track();                              /* EDITED */
     pr_guard_frame(now);                     /* the edits' warning: ready, cancelled, gone */
+    pn_frame(now);                           /* the pattern bank: a load taken; PATTERN's warning */
     rp_frame(now);                           /* RANDOM PATCH: other hands' edits taken, EVOLVE, the glides */
     if (po_on && (acts_other(PG_ENCS) != po_mark || (int32_t)(po_until - now) <= 0)) {
         po_on = 0;                           /* PRESET's overlay: another control (it has acted), or its time out */
@@ -8677,6 +9582,28 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         plat_store_save(OBJ_BANK0 + (uint32_t)bk, pr_buf, (uint32_t)n);
         return 1;
     }
+    if (!strcmp(cmd, "pn_damage") || !strcmp(cmd, "pn_newer")) {   /* (task 08) pn_damage SLOT (1..64): a byte of its
+                                                 * record flipped (its CRC: damaged); pn_newer BANK (0..7): its header a
+                                                 * newer version's, its CRC right (refused) */
+        int u = atoi(a) - 1, bk = !strcmp(cmd, "pn_newer") ? atoi(a) : u / (int)EASEL_PB_PER_BANK;
+        if (bk < 0 || bk >= PN_BANKS || (n = plat_store_load(OBJ_PBANK0 + (uint32_t)bk, pr_buf, sizeof pr_buf)) < 0)
+            return 1;
+        if (cmd[3] == 'd' && u >= 0 && u < PN_N)
+            pr_buf[EASEL_PB_HEAD + (uint32_t)(u % (int)EASEL_PB_PER_BANK) * EASEL_PB_SLOT + 12u] ^= 0x04u;
+        else if (cmd[3] == 'n') {
+            uint32_t crc;
+            pr_buf[4] = (uint8_t)(EASEL_PB_VERSION + 1u);
+            crc = easel_pr_crc32(pr_buf, 12);
+            pr_buf[12] = (uint8_t)crc, pr_buf[13] = (uint8_t)(crc >> 8), pr_buf[14] = (uint8_t)(crc >> 16);
+            pr_buf[15] = (uint8_t)(crc >> 24);
+        }
+        plat_store_save(OBJ_PBANK0 + (uint32_t)bk, pr_buf, (uint32_t)n);
+        return 1;
+    }
+    if (!strcmp(cmd, "pn_rescan")) {          /* the bank's slots read again (after pn_damage) */
+        pn_scan();
+        return 1;
+    }
     if (!strcmp(cmd, "pr_damage_bank")) {
         int bk = atoi(a);
         if (bk >= 0 && bk < USER_BANKS && (n = plat_store_load(OBJ_BANK0 + (uint32_t)bk, pr_buf, sizeof pr_buf)) > 0) {
@@ -8703,13 +9630,16 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
     if (!strcmp(cmd, "ptn_damage")) {           /* the pattern's record damaged past the store's CRC (written back whole):
                                                  * order (the second note over the first; one note: past 64 steps),
                                                  * version, count (65 notes), short (cut), note (200), steps (0) */
-        static uint8_t pb[EASEL_PAT_REC_MAX];
+        static uint8_t pb[EASEL_PAT_REC_MAX + PN_TRAIL];
+        int k;                                /* (the record's own length: its slot's trailer after it, task 08) */
         n = plat_store_load(OBJ_PATTERN, pb, sizeof pb);
         if (n < (int)EASEL_PAT_REC_HEAD)
             return 0;
-        if (!strcmp(a, "order") && n >= (int)EASEL_PAT_REC_HEAD + 12)
+        k = (int)EASEL_PAT_REC_HEAD + 6 * pb[9];
+        k = k < n ? k : n;
+        if (!strcmp(a, "order") && k >= (int)EASEL_PAT_REC_HEAD + 12)
             pb[EASEL_PAT_REC_HEAD + 6] = 0, pb[EASEL_PAT_REC_HEAD + 7] = 0;
-        else if (!strcmp(a, "order") && n >= (int)EASEL_PAT_REC_HEAD + 6)
+        else if (!strcmp(a, "order") && k >= (int)EASEL_PAT_REC_HEAD + 6)
             pb[EASEL_PAT_REC_HEAD + 2] = 0xFF, pb[EASEL_PAT_REC_HEAD + 3] = 0xFF;
         else if (!strcmp(a, "version"))
             pb[4] = 9;
@@ -8717,7 +9647,7 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
             pb[9] = 65;
         else if (!strcmp(a, "short"))
             n = (int)EASEL_PAT_REC_HEAD + 3;
-        else if (!strcmp(a, "note") && n >= (int)EASEL_PAT_REC_HEAD + 6)
+        else if (!strcmp(a, "note") && k >= (int)EASEL_PAT_REC_HEAD + 6)
             pb[EASEL_PAT_REC_HEAD + 4] = 200;
         else if (!strcmp(a, "steps"))
             pb[8] = 0;
@@ -8801,6 +9731,16 @@ void app_host_reboot(void)
     memset(&ui, 0, sizeof ui);
     pp_kind = pp_num = ps_to = ps_cur = pm_mac = pm_slot = 0;
     ps_confirm = 0;
+    ps_ctx = ps_act = ps_opened = 0;          /* (task 08) SAVE AS, the pattern bank, PATTERN RECALL: as at power-on */
+    ps_links = 0;
+    pn_cur = pn_next = 0;
+    pn_clean = pn_next_clean = 0;
+    pn_g = PG_IDLE;
+    pn_crc_at = 0xFFFFFFFFu;
+    pn_last_rc = pn_writes = 0;
+    ptn_swap = 0;
+    po_link_st = 0;
+    memset(st_writes, 0, sizeof st_writes);
     pg_state = PG_IDLE;
     po_on = 0;
     pr_writes = pr_last_rc = 0;
@@ -9295,6 +10235,49 @@ int app_expect(const char *what, int *got)
         pr_capture(&pr_b, "");
         *got = (int)(pr_crc(&pr_b) & 0xFFFFu);
     }
+    /* (task 08) the pattern bank: the pattern in use's slot (1..64, 0 NEW), the one on its way in, edited (from its
+     * slot), not saved (a load would lose it), the warning on PATTERN (0, 1 ARMED, 2 READY), the last write's result,
+     * writes made; a slot's state (pn_stN, 1..64: 0 ok 1 empty 2 damaged), LENGTH and notes; a bank's (pn_bankN, 0..7:
+     * 0 never written 1 ours 2 unreadable); a load waiting for the audio */
+    else if (!strcmp(what, "pn_cur"))
+        *got = pn_cur;
+    else if (!strcmp(what, "pn_next"))
+        *got = pn_next;
+    else if (!strcmp(what, "pn_edited"))
+        *got = pn_edited();
+    else if (!strcmp(what, "pn_unsaved"))
+        *got = pn_unsaved();
+    else if (!strcmp(what, "pn_g"))
+        *got = pn_g;
+    else if (!strcmp(what, "pn_rc"))
+        *got = pn_last_rc;
+    else if (!strcmp(what, "pn_writes"))
+        *got = pn_writes;
+    else if (!strncmp(what, "pn_steps", 8))
+        *got = pn_steps[clamp(atoi(what + 8) - 1, 0, PN_N - 1)];
+    else if (!strncmp(what, "pn_notes", 8))
+        *got = pn_notes[clamp(atoi(what + 8) - 1, 0, PN_N - 1)];
+    else if (!strncmp(what, "pn_st", 5))
+        *got = pn_st[clamp(atoi(what + 5) - 1, 0, PN_N - 1)];
+    else if (!strncmp(what, "pn_bank", 7))
+        *got = pn_bank_st[clamp(atoi(what + 7), 0, PN_BANKS - 1)];
+    else if (!strcmp(what, "ptn_swap"))
+        *got = ptn_swap;
+    /* the preset's pattern (0 none, 1..64), PATTERN RECALL (0 SOUND, 1 +PATTERN), what it did at the last load (POL_*:
+     * 0 nothing 1 in 2 at the loop's end 3 kept 4 empty); SAVE AS's page (0 the preset's, 1 the pattern's) and action
+     * (0 SAVE, 1 RENAME, 2 DELETE); the app's store writes to object N (app.h's numbers) */
+    else if (!strcmp(what, "plink"))
+        *got = pr_link;
+    else if (!strcmp(what, "pfollow"))
+        *got = pr_follow;
+    else if (!strcmp(what, "po_link"))
+        *got = po_link_st;
+    else if (!strcmp(what, "ps_ctx"))
+        *got = ps_ctx;
+    else if (!strcmp(what, "ps_act"))
+        *got = ps_act;
+    else if (!strncmp(what, "obj_writes", 10))
+        *got = (int)st_writes[clamp(atoi(what + 10), 0, OBJ_NOBJ - 1)];
     else if (!strcmp(what, "pr_kind"))       /* the preset in use: 0 INIT 1 FACTORY 2 USER; its number (1..); edited */
         *got = pr_kind;
     else if (!strcmp(what, "pr_num"))

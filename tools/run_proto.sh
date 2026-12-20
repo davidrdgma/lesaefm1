@@ -60,6 +60,10 @@ tail -1 build/test_rpatch.log
 $CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_pattern core/tests/test_pattern.c core/easel_pattern.c -lm
 build/test_pattern > build/test_pattern.log || { cat build/test_pattern.log; echo "FAIL: test_pattern"; exit 1; }
 tail -2 build/test_pattern.log
+$CC -std=c99 -Wall -Wextra -pedantic -O2 -ffp-contract=off -o build/test_pbank core/tests/test_pbank.c core/easel_pbank.c \
+    core/easel_pattern.c core/easel_preset.c -lm
+build/test_pbank > build/test_pbank.log || { cat build/test_pbank.log; echo "FAIL: test_pbank"; exit 1; }
+tail -1 build/test_pbank.log
 echo "== 2/17 core has no undefined symbols (no libm, no libc calls)"
 for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol easel_lpg easel_mix easel_pulser easel_random easel_seq easel_spring easel_matrix easel_glide easel_arp easel_clock easel_preset easel_mutate easel_pattern easel_rpatch; do
   $CC -std=c99 -O2 -c core/$f.c -o build/$f.o
@@ -67,6 +71,8 @@ for f in easel_osc easel_notes easel_pitch easel_wave easel_env easel_vactrol ea
 done
 $CC -std=c99 -O2 -c core/easel_cx.c -o build/easel_cx.o        # easel_cx calls easel_wave only
 if nm build/easel_cx.o | grep " U " | grep -qv " easel_wv_"; then echo "FAIL: easel_cx.o needs: $(nm build/easel_cx.o | grep ' U ')"; exit 1; fi
+$CC -std=c99 -O2 -c core/easel_pbank.c -o build/easel_pbank.o  # the pattern bank calls the pattern's record and the CRC only
+if nm build/easel_pbank.o | grep " U " | grep -qv " easel_pat_\| easel_pr_crc32"; then echo "FAIL: easel_pbank.o needs: $(nm build/easel_pbank.o | grep ' U ')"; exit 1; fi
 echo "ok"
 echo "== 3/17 host simulator (fm1-base tools/build.py --host)"
 python3 "$BASE/tools/build.py" "$ROOT/app" --host
@@ -81,10 +87,12 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls
          easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_demo
          easel_rpatch_view easel_rpview_audio_switch easel_rpview_audio_still
-         easel_clock easel_clock_migrate easel_clkmig_audio easel_clkleg_audio"
+         easel_clock easel_clock_migrate easel_clkmig_audio easel_clkleg_audio
+         easel_pbank easel_library easel_plink easel_lib_migrate"
 mkdir -p app/build/host/factory                                     # (FACTORY COLLECTION 01's demonstrations)
 for f in app/tests/fixtures/legacy_*.img.gz; do                     # (9d2442f's flash, for easel_upgrade; 3f52652's,
-                                                                     # for easel_clock_migrate)
+                                                                     # for easel_clock_migrate; f2d734b's, for
+                                                                     # easel_lib_migrate)
   gunzip -c "$f" > "build/$(basename "$f" .gz)"
 done
 for t in $SCRIPTS; do
@@ -299,6 +307,14 @@ torn() {   # torn SIM: a SAVE cut by a power loss half way (the store's copy B t
   $1 app/tests/easel_presets_torn2.txt $2 > build/torn2.log 2>&1 && ! grep -q FAIL build/torn2.log \
     || { cat build/torn2.log; echo "FAIL: easel_presets_torn2"; exit 1; }
   echo "a save cut half way (no header / a torn payload): the save before, whole: checks ok: $(cat build/torn1.log build/torn2.log | grep -c '  ok')"
+  $1 app/tests/easel_pbank_torn1.txt $2 > build/pn_torn1.log 2>&1 && ! grep -q FAIL build/pn_torn1.log \
+    || { cat build/pn_torn1.log; echo "FAIL: easel_pbank_torn1"; exit 1; }
+  for m in noheader badpayload; do                                  # (task 08: the pattern bank's bank 0, 0xBE000)
+    python3 tools/torn_image.py build/pn_old.img build/pn_new.img build/pn_torn_$m.img BE000 $m > /dev/null
+  done
+  $1 app/tests/easel_pbank_torn2.txt $2 > build/pn_torn2.log 2>&1 && ! grep -q FAIL build/pn_torn2.log \
+    || { cat build/pn_torn2.log; echo "FAIL: easel_pbank_torn2"; exit 1; }
+  echo "a pattern's save cut half way: the save before, whole: checks ok: $(cat build/pn_torn1.log build/pn_torn2.log | grep -c '  ok')"
 }
 torn app/build/host/easelproto_host app/build/host
 python3 tools/analyse_rnd.py $H/ex_freeze.wav pitch 220 12 plateaus=10: match=1:1        # free, frozen, free: the values
@@ -330,6 +346,9 @@ cmp $H/rpview_audio_switch.wav $H/rpview_audio_still.wav || { echo "FAIL: RANDOM
 cmp $H/rv_noise16_a.png $H/rv_noise16_b.png || { echo "FAIL: the patch field: a stale cable"; exit 1; }
 echo "THE MASTER CLOCK: a state saved with the one SYNC MIDI of before (3f52652's) plays as SYNC MIDI set now: the same bytes"
 cmp $H/clkmig_audio.wav $H/clkleg_audio.wav || { echo "FAIL: a migrated SYNC MIDI plays otherwise"; exit 1; }
+for f in user f03; do                                               # (task 08: f2d734b's flash, booted: nothing written)
+  cmp build/legacy_v11_$f.img build/lm_boot_$f.img || { echo "FAIL: f2d734b's flash ($f) written at power-on"; exit 1; }
+done
 echo "BOOT ART and the sound: the same MIDI notes from a boot, the art on (playing under them) or off: the same bytes"
 cmp $H/ba_audio_on.wav $H/ba_audio_off.wav || { echo "FAIL: BOOT ART changed the sound"; exit 1; }
 python3 tools/analyse_mix.py $H/ba_audio_on.wav full=0:0 lr=1:1
@@ -356,6 +375,7 @@ san test_preset core/easel_preset.c
 san test_mutate core/easel_mutate.c
 san test_rpatch core/easel_rpatch.c
 san test_pattern core/easel_pattern.c
+san test_pbank core/easel_pbank.c core/easel_pattern.c core/easel_preset.c
 echo "core tests: ok"
 chmod +x tools/cc_san.sh                                            # (an editor may drop the bit)
 cp app/build/host/easelproto_host build/easelproto_host.plain      # the plain simulator stays where it was
@@ -376,6 +396,9 @@ cmp build/san/va_audio_on.wav build/san/va_audio_off.wav || { echo "FAIL: san: V
 cmp build/san/ba_audio_on.wav build/san/ba_audio_off.wav || { echo "FAIL: san: BOOT ART changed the sound"; exit 1; }
 cmp build/san/rpview_audio_switch.wav build/san/rpview_audio_still.wav || { echo "FAIL: san: RANDOM PATCH's view changed the sound"; exit 1; }
 cmp build/san/clkmig_audio.wav build/san/clkleg_audio.wav || { echo "FAIL: san: a migrated SYNC MIDI plays otherwise"; exit 1; }
+for f in user f03; do
+  cmp build/legacy_v11_$f.img build/lm_boot_$f.img || { echo "FAIL: san: f2d734b's flash ($f) written at power-on"; exit 1; }
+done
 echo "scripted runs: ok"
 echo "all ok. Listen: explorer.exe app/build/host  (demo_pf_press, demo_pf_porta, demo_pf_seqcont, demo_pf_arp .wav;"
 echo "  the pattern sequencer: demo_ptn_live, demo_ptn_step, demo_ptn_vseq, demo_ptn_manual .wav)"

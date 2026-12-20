@@ -691,8 +691,10 @@ wait 650
 release SAVE
 wait 30
 expect page 15
-spin K4 1
-wait 30
+press SAVE
+wait 10
+release SAVE
+wait 20
 expect pr_kind 2
 tap ARP
 spin ALGO 1

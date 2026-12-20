@@ -1,0 +1,282 @@
+# TASK 08: a preset's pattern (parameter 54: SAVE AS K4) and PATTERN RECALL (55, SETTINGS K3): browsing presets never
+# changes the pattern unless RECALL says SOUND + PATTERN; then a preset with a pattern brings it (stopped: at once;
+# playing: at the loop's end), never over a pattern not saved; the link an edit of the preset (EDITED, SAVE keeps it);
+# RECALL the instrument's (presets leave it, EDITED does not see it, SETTINGS' SAVE keeps it over a power-off); a
+# pattern deleted: its presets' link shown EMPTY, skipped (asked first: LINKED).
+listen
+wait 600
+# 1. two patterns in the bank: P01 (C4 D4), P02 (E4)
+tap REC
+wait 300
+key 7 down 100
+wait 250
+key 7 up
+wait 150
+key 9 down 100
+wait 250
+key 9 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+tap SEQ
+spin SELECT -1
+wait 30
+expect page 19
+tap SAVE
+wait 100
+expect pn_cur 1
+tap REC
+wait 300
+key 11 down 100
+wait 250
+key 11 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+tap SAVE
+wait 100
+expect pn_cur 2
+# 2. INIT edited (MACRO 1), SAVE: SAVE AS (protected); K4 PATTERN: P01 (an edit of the preset); SAVE: U1, with P01
+tap HOME
+wait 30
+spin K1 30
+wait 30
+tap SAVE
+wait 100
+expect page 15
+expect ps_ctx 0
+expect plink 0
+spin K4 1
+wait 30
+said PATTERN P01
+expect plink 1
+expect pr_mod 1
+shot pl_saveas.png
+tap SAVE
+wait 100
+said SAVED U1 INIT
+expect pr_kind 2
+expect pr_num 1
+expect pr_mod 0
+expect plink 1
+#    the link an edit: K4 on: P02, EDITED; back to P01: not edited
+press SAVE
+wait 700
+release SAVE
+wait 30
+spin K4 1
+wait 30
+expect plink 2
+expect pr_mod 1
+spin K4 -1
+wait 30
+expect plink 1
+expect pr_mod 0
+tap HOME
+wait 30
+# 3. RECALL SOUND ONLY (the default): browsing to U1 leaves the pattern (P02): INIT has none, U1's shown, not loaded
+expect pfollow 0
+expect pn_cur 2
+spin PRESET -1
+wait 30
+expect pr_kind 1
+expect pn_cur 2
+spin PRESET 1
+wait 30
+expect pr_kind 2
+expect pr_num 1
+expect plink 1
+expect pn_cur 2
+expect po_link 0
+shot pl_overlay_off.png
+wait 1600
+# 4. SETTINGS (GLO, SELECT back) K3: SOUND + PATTERN; not a sound's: not EDITED; SAVE there: the settings and the
+#    state (it changed); kept over a power-off
+tap GLO
+spin SELECT -1
+wait 30
+expect page 18
+spin K3 1
+wait 30
+said SOUND + PATTERN
+expect pfollow 1
+expect pr_mod 0
+shot pl_settings.png
+tap SAVE
+wait 100
+said SAVED SETTINGS
+expect obj_writes3 3
+reboot
+wait 600
+expect pfollow 1
+expect pr_num 1
+expect pr_mod 0
+expect pn_cur 2
+expect obj_writes0 0
+expect obj_writes1 0
+expect obj_writes2 0
+expect obj_writes3 0
+expect obj_writes4 0
+expect obj_writes5 0
+expect obj_writes6 0
+expect obj_writes7 0
+expect obj_writes8 0
+expect obj_writes9 0
+expect obj_writes10 0
+expect obj_writes11 0
+expect obj_writes12 0
+expect obj_writes13 0
+expect obj_writes14 0
+expect obj_writes15 0
+expect obj_writes16 0
+expect obj_writes17 0
+# 5. RECALL on: a preset without one (INIT and the TEST presets) leaves the pattern; U1 brings P01 (stopped: at once)
+spin PRESET -1
+wait 30
+expect pr_kind 1
+expect pn_cur 2
+expect po_link 0
+spin PRESET 1
+wait 30
+expect pr_num 1
+expect po_link 1
+expect pn_cur 1
+expect ptn_n 2
+shot pl_overlay_in.png
+wait 1600
+#    MUTATE, macros: never the link nor RECALL (no macro target, MUTATE keeps them)
+expect prm_macro54 0
+expect prm_mutate54 0
+expect prm_macro55 0
+expect prm_mutate55 0
+# 6. the pattern in use not saved (LENGTH on: P01*): U1 again: the pattern kept (KEPT: NOT SAVED); back: not edited
+tap SEQ
+spin SELECT -1
+wait 30
+expect page 19
+spin K2 1
+wait 30
+expect pn_edited 1
+spin PRESET -1
+wait 30
+spin PRESET 1
+wait 30
+expect pr_num 1
+expect po_link 3
+expect pn_cur 1
+expect pn_edited 1
+shot pl_overlay_kept.png
+wait 1600
+spin K2 -1
+wait 30
+expect pn_edited 0
+#    a NEW take: kept too
+tap REC
+wait 300
+key 4 down 100
+wait 250
+key 4 up
+wait 200
+press REC
+wait 10
+release REC
+wait 30
+expect pn_cur 0
+spin PRESET -1
+wait 30
+spin PRESET 1
+wait 30
+expect po_link 3
+expect pn_cur 0
+expect ptn_n 1
+wait 1600
+#    stored (P03), then U1: P01 in
+tap SAVE
+wait 100
+expect pn_cur 3
+spin PRESET -1
+wait 30
+spin PRESET 1
+wait 30
+expect po_link 1
+expect pn_cur 1
+wait 1600
+# 7. playing (P02 by ALGO): U1 brings P01 at the loop's end (P02: 4 steps, 0.5 s); the sound at once
+spin ALGO 1
+wait 30
+expect pn_cur 2
+tap PLAY
+wait 100
+expect ptn_state 1
+spin PRESET -1
+wait 30
+spin PRESET 1
+wait 30
+expect po_link 2
+expect pn_next 1
+expect pn_cur 2
+shot pl_overlay_next.png
+wait 600
+expect pn_next 0
+expect pn_cur 1
+expect ptn_state 1
+tap PLAY
+wait 100
+expect ptn_state 0
+wait 1600
+# 8. P01 deleted (SAVE AS on PATTERN, ALGO: DELETE): asked, LINKED (U1 stored with it); deleted: U1's link EMPTY,
+#    skipped (the pattern in use kept)
+spin ALGO 1
+wait 30
+expect pn_cur 2
+press SAVE
+wait 700
+release SAVE
+wait 30
+expect ps_ctx 1
+spin ALGO 1
+wait 30
+expect ps_act 2
+spin K1 -1
+wait 30
+expect pr_to 1
+tap SAVE
+wait 100
+said LINKED: SAVE AGAIN
+shot pl_delete_linked.png
+tap SAVE
+wait 100
+said DELETED P01
+expect pn_st1 1
+tap HOME
+wait 30
+spin PRESET -1
+wait 30
+spin PRESET 1
+wait 30
+expect pr_num 1
+expect po_link 4
+expect pn_cur 2
+shot pl_overlay_empty.png
+wait 1600
+# 9. RECALL back to SOUND ONLY: U1 leaves the pattern; RECALL not a preset's: browsing leaves it as it is
+tap GLO
+spin SELECT -1
+wait 30
+expect page 18
+spin K3 -1
+wait 30
+said SOUND ONLY
+expect pfollow 0
+spin PRESET -1
+wait 30
+spin PRESET 1
+wait 30
+expect pfollow 0
+expect po_link 0
+expect pn_cur 2
+wait 1600

@@ -79,7 +79,7 @@ expect pr_mod 0
 expect fc_finite 1
 spin PRESET 1
 wait 40
-said BUCHLA DNA
+said VOLTAGE DNA
 expect pr_kind 1
 expect pr_num 3
 expect pr_mod 0
@@ -1871,7 +1871,7 @@ expect ev_dropped 0
 expect kdrop 0
 expect store_writes 0
 
-# 8. a user preset from a factory one (BUCHLA DNA, SAVE AS to U1): written, kept over a power-off, loaded as it
+# 8. a user preset from a factory one (VOLTAGE DNA, SAVE AS to U1): written, kept over a power-off, loaded as it
 #    was; with the fixtures in the factory slots too (the user slots are not theirs)
 reboot
 wait 600
@@ -1884,8 +1884,10 @@ wait 650
 release SAVE
 wait 30
 expect page 15
-spin K4 1
-wait 30
+press SAVE
+wait 10
+release SAVE
+wait 20
 expect store_writes >0
 expect pr_kind 2
 expect pr_num 1
@@ -1931,5 +1933,7 @@ expect pval24 0
 expect pval37 20
 expect pval38 4
 factory collection
-expect store_writes 2
+# (3: the bank, the state, and the settings: SAVE AS by its SAVE now (task 08: no K4 lever), and SAVE writes the
+#  settings when the flash does not hold them yet)
+expect store_writes 3
 expect kdrop 0
