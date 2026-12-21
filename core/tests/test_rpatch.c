@@ -368,6 +368,94 @@ static void t_evolve_moves(void)
            (unsigned)org_mv[1]);
 }
 
+/* a patch taken as it is (a preset after a GENERATE: task 12): easel_rp_adopt makes its cords' depths the walks'
+ * centres, RHYTHMIC's levels. Without it the walks kept the GENERATE's centres, slot by slot (a cord before it there) */
+static void t_adopt(void)
+{
+    static const int32_t SPAN[EASEL_RP_PROFILES] = {43, 0, 0, 50, 0};   /* dmax - dmin + 10: ORGANIC, DRONE */
+    uint32_t k, seed, prof, field_bad = 0, rh_bad = 0, rh_n = 0;
+    uint32_t in[EASEL_RP_PROFILES][2], life[EASEL_RP_PROFILES][2];   /* [adopted, not]: events inside its own window */
+    easel_rp_t r, r2;
+    easel_pr_cord_t g[NC], p[NC];
+    memset(in, 0, sizeof in);
+    memset(life, 0, sizeof life);
+    easel_rp_seed(&r, 5u);
+    easel_rp_seed(&r2, 6u);
+    memset(g, 0, sizeof g);
+    memset(p, 0, sizeof p);
+    easel_rp_generate(&r, g, EASEL_RP_NOISE, 100, &ALL);
+    easel_rp_generate(&r2, p, EASEL_RP_ORGANIC, 100, &ALL);
+    {
+        easel_rp_t was = r;
+        easel_rp_adopt(&r, p, 0x00FFu);
+        for (k = 0; k < NC; k++)
+            field_bad += k < 8u ? (r.home[k] != (p[k].state ? p[k].depth : 0) || r.vel[k] != 0)
+                                : (r.home[k] != was.home[k] || r.vel[k] != was.vel[k]);
+    }
+    for (prof = 0; prof < EASEL_RP_PROFILES; prof++) {
+        int a;
+        if (prof != EASEL_RP_ORGANIC && prof != EASEL_RP_DRONE && prof != EASEL_RP_RHYTHMIC)
+            continue;
+        for (a = 0; a < 2; a++)
+            for (seed = 1; seed <= 200; seed++) {
+                int32_t own[NC];
+                uint32_t e, alive = 0;
+                memset(g, 0, sizeof g);
+                memset(p, 0, sizeof p);
+                easel_rp_seed(&r, seed);
+                easel_rp_generate(&r, g, prof, 100, &ALL);             /* the patch before */
+                easel_rp_seed(&r2, seed * 7919u + 13u);
+                easel_rp_generate(&r2, p, prof, 100, &ALL);            /* the preset loaded after it */
+                if (!a)
+                    easel_rp_adopt(&r, p, ~0u);
+                for (k = 0; k < NC; k++) {
+                    own[k] = p[k].depth;
+                    alive |= (uint32_t)(p[k].state != 0) << k;
+                }
+                for (e = 0; e < 300u; e++) {
+                    easel_pr_cord_t was[NC];
+                    memcpy(was, p, sizeof p);
+                    easel_rp_evolve(&r, p, prof, 100, &ALL, 0);
+                    for (k = 0; k < NC; k++) {
+                        int32_t d;
+                        if (!(alive >> k & 1u))
+                            continue;
+                        if (!p[k].state || p[k].src != was[k].src || p[k].dst != was[k].dst) {
+                            alive &= ~(1u << k);              /* (re-routed, taken out: no longer the preset's) */
+                            continue;
+                        }
+                        d = p[k].depth - own[k];
+                        if (prof == EASEL_RP_RHYTHMIC) {      /* its levels: never past its own depth */
+                            if (!a) {
+                                rh_n++;
+                                rh_bad += (own[k] >= 0 ? p[k].depth > own[k] || p[k].depth < 0
+                                                       : p[k].depth < own[k] || p[k].depth > 0);
+                            }
+                            continue;
+                        }
+                        life[prof][a]++;
+                        in[prof][a] += (d < 0 ? -d : d) <= SPAN[prof] / 2;
+                    }
+                }
+            }
+    }
+    TU_CHECK(!field_bad, "adopt: the cords named taken (their depths, at rest), the others untouched (%u)",
+             (unsigned)field_bad);
+    TU_CHECK(in[EASEL_RP_ORGANIC][0] * 100u >= life[EASEL_RP_ORGANIC][0] * 99u &&
+             in[EASEL_RP_DRONE][0] * 100u >= life[EASEL_RP_DRONE][0] * 99u,
+             "a preset's walks round its own depths: ORGANIC %u of %u, DRONE %u of %u events inside",
+             (unsigned)in[EASEL_RP_ORGANIC][0], (unsigned)life[EASEL_RP_ORGANIC][0], (unsigned)in[EASEL_RP_DRONE][0],
+             (unsigned)life[EASEL_RP_DRONE][0]);
+    TU_CHECK(rh_n > 1000u && !rh_bad, "RHYTHMIC: a preset's cords on their own levels (%u of %u past)",
+             (unsigned)rh_bad, (unsigned)rh_n);
+    printf("adopt: a preset after a GENERATE, its walks round its own depths: ORGANIC %.1f %% of events inside (the "
+           "GENERATE's centres kept: %.1f %%), DRONE %.1f %% (%.1f %%); RHYTHMIC %u levels, none past its depth\n",
+           100.0 * in[EASEL_RP_ORGANIC][0] / life[EASEL_RP_ORGANIC][0],
+           100.0 * in[EASEL_RP_ORGANIC][1] / life[EASEL_RP_ORGANIC][1],
+           100.0 * in[EASEL_RP_DRONE][0] / life[EASEL_RP_DRONE][0], 100.0 * in[EASEL_RP_DRONE][1] / life[EASEL_RP_DRONE][1],
+           (unsigned)rh_n);
+}
+
 int main(void)
 {
     t_zero_and_seed();
@@ -375,6 +463,7 @@ int main(void)
     t_profiles();
     t_details();
     t_evolve_moves();
+    t_adopt();
     if (tu_fail) { printf("rpatch test FAILED\n"); return 1; }
     printf("rpatch test ok\n");
     return 0;

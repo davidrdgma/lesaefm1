@@ -49,12 +49,15 @@ enum { EASEL_RP_ORGANIC, EASEL_RP_RHYTHMIC, EASEL_RP_CHAOTIC, EASEL_RP_DRONE, EA
 typedef struct {
     uint32_t s;                           /* the generator */
     int8_t   vel[EASEL_PR_CORDS];         /* each cord's walk: its direction and speed (ORGANIC, DRONE: momentum) */
-    int8_t   home[EASEL_PR_CORDS];        /* each cord's depth as made (RHYTHMIC's levels; the walks' centre) */
+    int8_t   home[EASEL_PR_CORDS];        /* each depth as made or taken (RHYTHMIC's levels; the walks' centre) */
     uint32_t beat;                        /* EVOLVE's events so far (RHYTHMIC: the bar) */
 } easel_rp_t;
 typedef struct { uint8_t a[EASEL_MX_SRC_COUNT]; } easel_rp_act_t;   /* each source's activity now, 0..100 */
 
 void        easel_rp_seed(easel_rp_t *r, uint32_t seed);   /* 0 -> a fixed nonzero seed; the walks reset */
+/* the cords of c whose bit is set in which taken as they are (a preset's, a RECALL's, a RESTORE's, the player's): each
+ * walk's centre, RHYTHMIC's levels, its depth now, at rest (not the centre a cord before it in the slot had) */
+void        easel_rp_adopt(easel_rp_t *r, const easel_pr_cord_t *c, uint32_t which);
 const char *easel_rp_name(uint32_t prof);                  /* "ORGANIC" .. ; NULL past the last */
 uint32_t    easel_rp_glide(uint32_t prof);                 /* the depth glide the profile asks for, % a second */
 int         easel_rp_on_beat(uint32_t prof);               /* 1: EVOLVE's events on the beat (RHYTHMIC) */

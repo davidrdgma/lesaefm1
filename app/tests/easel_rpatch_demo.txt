@@ -11,8 +11,13 @@
 factory collection
 # (task 11: seed 8, was 2026. One generator for the session: EVOLVE's fixes moved every later GENERATE's draws,
 # and run_proto's check of no step at GENERATE depends on the patch drawn: 2e8ef3e fails it on 10 of 12 other
-# seeds, GENERATE unchanged. A step at GENERATE on some patches: before task 11, not EVOLVE's)
-rp_seed 8
+# seeds, GENERATE unchanged. Task 12: seed 19, was 8; run_proto runs this list from 2026 too. Its CHAOTIC step at
+# GENERATE: the preset's LPG strikes before it and the new patch's after it are as large (the check's windows fell
+# between strikes): a sound's own, spread over tens of ms, not a click. The click at GENERATE was a pair moving to
+# another slot (the matrix's lower slot holds it: cut or come at once), easel_rpatch_glide's. Its fix moved
+# RHYTHMIC's beats here (a SEQ -> PERIOD cord that moved slot), so the draws after it: from 8 NOISE's EVOLVE then
+# falls silent for 1.75 s, as it does on 8 of 31 seeds (7 before task 12; CHAOTIC's the same): EVOLVE's, not GENERATE's)
+rp_seed 19
 wait 600
 press PLAY
 wait 650

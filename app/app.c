@@ -3676,6 +3676,8 @@ static uint32_t rp_next, rp_at, rp_arm_until, rp_arm_acts, rp_beat_mark, rp_beat
 static uint32_t rp_ops, rp_events, rp_changes, rp_steps;   /* (counted: the tests, the report) */
 #ifdef PLAT_HOST
 static uint32_t host_rp_seed;                 /* (rp_seed N: a fixed seed for the next operation's first) */
+static uint32_t host_rp_jump, host_rp_dups;   /* (since "mark": a pair's change in a frame past the glide's step, pitch's
+                                               * intervals aside; frames with a pair in two slots: task 12) */
 #endif
 
 static void rp_read(uint32_t k, easel_pr_cord_t *c)
@@ -3759,7 +3761,22 @@ static void rp_cancel(void)                   /* the sound replaced (a preset, a
     rp_evolving = 0;
     rp_arm = RP_ARM_NONE;
     rp_hold();
+    easel_rp_adopt(&rp, rp_tgt, ~0u);         /* (its cords' walks round their own depths: task 12) */
     rp_extern = 1;
+}
+
+static int rp_leaving(uint32_t k, uint32_t s, uint32_t d)   /* another slot still on the pair s -> d, on its way out
+                                                              * of it: the matrix's lower slot holds a pair, a
+                                                              * higher one adds nothing, and the one taking over fades
+                                                              * at the matrix's 10 ms, not at the glide: the pair, gone
+                                                              * or come at once (task 12). Waited for: out, then in */
+{
+    uint32_t j;
+    for (j = 0; j < EASEL_PR_CORDS; j++)
+        if (j != k && rp_w[j].state != PAT_EMPTY && rp_w[j].src == s && rp_w[j].dst == d &&
+            (rp_tgt[j].state == PAT_EMPTY || rp_tgt[j].src != s || rp_tgt[j].dst != d))
+            return 1;
+    return 0;
 }
 
 static void rp_move(uint32_t k, uint32_t dt)  /* cord k a glide's step toward its target */
@@ -3774,33 +3791,59 @@ static void rp_move(uint32_t k, uint32_t dt)  /* cord k a glide's step toward it
     }
     rp_acc[k] = f - (float)st;
     if (w.state == PAT_EMPTY) {               /* a new cord: from 0 */
+        if (rp_leaving(k, t->src, t->dst))
+            return;                           /* (its pair still sounding in another slot, going: after it) */
         w.src = t->src;
         w.dst = t->dst;
         w.state = t->state;
         w.depth = 0;
         st = 0;
     }
-    to = t->state == PAT_EMPTY || w.src != t->src || w.dst != t->dst ? 0 : t->depth;   /* (a route: out first) */
-    if (w.dst == EASEL_MX_DST_PITCH)
-        st = 200;                             /* (pitch: a step, an interval, not a glide through the others) */
+    to = t->state == PAT_EMPTY || w.src != t->src || w.dst != t->dst || w.state != t->state ? 0 : t->depth;
+                                              /* (a route, OFF / ON: out first) */
+    if (w.dst == EASEL_MX_DST_PITCH || w.state == PAT_OFF)
+        st = 200;                             /* (pitch: a step, an interval, not a glide through the others; OFF:
+                                               * not heard) */
     if (to != w.depth && st) {
         int32_t d = to - w.depth;
         w.depth = (int8_t)(w.depth + (d > st ? st : d < -st ? -st : d));
     }
-    if (w.depth == 0 && to == 0) {            /* out: the cord gone, or its new route */
-        if (t->state == PAT_EMPTY) {
-            w.src = w.dst = 0;
+    if (w.depth == 0 && to == 0) {            /* out: the cord gone, or its new route, its new state */
+        if (t->state == PAT_EMPTY || ((w.src != t->src || w.dst != t->dst) && rp_leaving(k, t->src, t->dst))) {
+            w.src = w.dst = 0;                /* (a new route another slot still leaves: this one's freed, then in) */
             w.state = PAT_EMPTY;
-        } else if (w.src != t->src || w.dst != t->dst) {
+        } else {
             w.src = t->src;
             w.dst = t->dst;
+            w.state = t->state;
         }
     }
-    if (w.state != PAT_EMPTY && t->state != PAT_EMPTY && w.src == t->src && w.dst == t->dst)
-        w.state = t->state;
     rp_steps++;
     rp_write(k, &w);
 }
+
+#ifdef PLAT_HOST
+static uint32_t host_rp_eff(int8_t e[EASEL_MX_SRC_COUNT][EASEL_MX_DST_COUNT])   /* each pair as the matrix hears it
+                                                              * (the lowest slot on it; OFF: 0); the pairs twice */
+{
+    uint8_t seen[EASEL_MX_SRC_COUNT][EASEL_MX_DST_COUNT];
+    uint32_t k, n = 0;
+    memset(seen, 0, sizeof seen);
+    memset(e, 0, sizeof(int8_t) * EASEL_MX_SRC_COUNT * EASEL_MX_DST_COUNT);
+    for (k = 0; k < EASEL_PR_CORDS; k++) {
+        const easel_pr_cord_t *w = &rp_w[k];
+        if (w->state == PAT_EMPTY || w->src >= EASEL_MX_SRC_COUNT || w->dst >= EASEL_MX_DST_COUNT)
+            continue;
+        if (seen[w->src][w->dst]) {
+            n++;
+            continue;
+        }
+        seen[w->src][w->dst] = 1;
+        e[w->src][w->dst] = w->state == PAT_ON ? w->depth : 0;
+    }
+    return n;
+}
+#endif
 
 static uint32_t rp_ival(void) { return easel_rp_interval(&rp, rp_prof, rp_rate); }
 static uint16_t rp_op_glide(void)             /* GENERATE's, MUTATE's: the profile's, within RP_OP_GLIDE..RP_OP_GLIDE_MAX */
@@ -3821,6 +3864,7 @@ static void rp_frame(uint32_t now)            /* main loop, each frame: other ha
             continue;
         rp_w[k] = rp_tgt[k] = c;
         rp_acc[k] = 0.0f;
+        easel_rp_adopt(&rp, rp_tgt, 1u << k);   /* (its walk round its depth as set) */
         rp_extern = 1;
         if (rp_evolving)
             rp_pin |= 1u << k;                /* (the player's: EVOLVE leaves it) */
@@ -3846,8 +3890,27 @@ static void rp_frame(uint32_t now)            /* main loop, each frame: other ha
             rp_next = now + (easel_rp_on_beat(rp_prof) ? rp_ival() / 2u : rp_ival());
         }
     }
+#ifdef PLAT_HOST
+    {
+        int8_t e0[EASEL_MX_SRC_COUNT][EASEL_MX_DST_COUNT], e1[EASEL_MX_SRC_COUNT][EASEL_MX_DST_COUNT];
+        int32_t lim, j;
+        uint32_t s, d;
+        host_rp_eff(e0);
+#endif
     for (k = 0; k < EASEL_PR_CORDS; k++)
         rp_move(k, dt);
+#ifdef PLAT_HOST
+        host_rp_dups += host_rp_eff(e1) != 0;
+        lim = (int32_t)((uint32_t)rp_glide * dt / 1000u) + 1;   /* (a glide's step this frame, at most) */
+        for (s = 0; s < EASEL_MX_SRC_COUNT; s++)
+            for (d = 0; d < EASEL_MX_DST_COUNT; d++) {
+                j = e1[s][d] - e0[s][d];
+                j = (j < 0 ? -j : j) - lim;
+                if (d != EASEL_MX_DST_PITCH && j > (int32_t)host_rp_jump)
+                    host_rp_jump = (uint32_t)j;
+            }
+    }
+#endif
 }
 
 static int rp_armed(uint32_t now)             /* RESTORE / CLEAR waiting for its second turn */
@@ -3965,6 +4028,7 @@ static void rp_restore(void)
     rp_evolving = 0;
     for (k = 0; k < EASEL_PR_CORDS; k++)
         rp_tgt[k] = rp_back[k];
+    easel_rp_adopt(&rp, rp_back, ~0u);        /* (the patch before RANDOM PATCH's: its own walks' centres) */
     rp_pin = 0;
     rp_glide = RP_FAST;
     rp_ops++;
@@ -9707,6 +9771,7 @@ int app_host_cmd(const char *cmd, const char *a, const char *b, const char *c, c
         hx_mark[7] = va_vt;                   /* (UNCERTAINTY's motion clock: va_vt_since) */
         hx_mark[8] = rp_events;               /* (RANDOM PATCH's EVOLVE events: rp_events_since) */
         hx_mark[9] = rp_steps;                /* (its glide steps written: rp_steps_since) */
+        host_rp_jump = host_rp_dups = 0;      /* (its pairs' changes: rp_jump, rp_dups) */
         hx_mark[10] = scr.n_pf;               /* (the patch field: drawn whole, its rows only, its pixels: pf_*_since) */
         hx_mark[11] = scr.n_pfa;
         hx_mark[12] = scr.pf_px;
@@ -10185,6 +10250,17 @@ int app_expect(const char *what, int *got)
         *got = rp_armed(plat_ms()) ? rp_arm : 0;
     else if (!strcmp(what, "rp_pins"))       /* cords held (edited by hand while EVOLVE ran) */
         *got = (int)__builtin_popcount(rp_pin);
+    else if (!strcmp(what, "rp_jump"))       /* since "mark": the largest change of a pair as the matrix hears it in a
+                                              * frame past the glide's step (pitch aside), %: 0 every change glides */
+        *got = (int)host_rp_jump;
+    else if (!strcmp(what, "rp_dups"))       /* since "mark": frames with a pair in two slots (one of them unheard) */
+        *got = (int)host_rp_dups;
+    else if (!strcmp(what, "rp_homes_off")) { /* cords whose walk's centre is not their depth now */
+        uint32_t k;
+        *got = 0;
+        for (k = 0; k < EASEL_PR_CORDS; k++)
+            *got += pat_state[k] != PAT_EMPTY && rp.home[k] != pat_depth[k];
+    }
     else if (!strcmp(what, "rp_ops"))        /* operations; EVOLVE's events; cords changed; glide steps written */
         *got = (int)rp_ops;
     else if (!strcmp(what, "rp_events"))

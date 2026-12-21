@@ -84,6 +84,15 @@ void easel_rp_seed(easel_rp_t *r, uint32_t seed)
     for (k = 0; k < NC; k++)
         r->vel[k] = r->home[k] = 0;
 }
+void easel_rp_adopt(easel_rp_t *r, const easel_pr_cord_t *c, uint32_t which)
+{
+    uint32_t k;
+    for (k = 0; k < NC; k++)
+        if (which >> k & 1u) {
+            r->home[k] = c[k].state != ST_EMPTY ? c[k].depth : 0;
+            r->vel[k] = 0;
+        }
+}
 const char *easel_rp_name(uint32_t prof) { return prof < EASEL_RP_PROFILES ? P[prof].name : 0; }
 uint32_t easel_rp_glide(uint32_t prof) { return prof < EASEL_RP_PROFILES ? P[prof].glide : 100u; }
 int easel_rp_on_beat(uint32_t prof) { return prof == EASEL_RP_RHYTHMIC; }

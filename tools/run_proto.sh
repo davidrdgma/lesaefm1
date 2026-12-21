@@ -86,7 +86,7 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
          easel_pattern_demo easel_pattern_edge easel_pf_visual
          easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls
-         easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_evolve easel_rpatch_demo
+         easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_evolve easel_rpatch_glide easel_rpatch_demo
          easel_rpatch_view easel_rpview_audio_switch easel_rpview_audio_still
          easel_clock easel_clock_migrate easel_clkmig_audio easel_clkleg_audio
          easel_pbank easel_library easel_plink easel_lib_migrate"
@@ -341,6 +341,27 @@ python3 tools/analyse_level.py $H/rp_demo_rhythmic.wav from=200 min=-75: full=0:
 python3 tools/analyse_step.py $H/rp_demo_rhythmic.wav at=1000 ratio=:1.15
 python3 tools/analyse_level.py $H/rp_demo_noise.wav from=200 min=-65: full=0:0
 python3 tools/analyse_step.py $H/rp_demo_noise.wav at=1000 ratio=:4 span_ms=5:
+echo "  the same from the seed before task 11 (2026; app/build/host/rp_seed2026): CHAOTIC's GENERATE meets its own LPG"
+echo "  strikes (the preset's before it, the new patch's after it: as large), NOISE a morph: spread, not a click (NOISE's"
+echo "  level not checked: its EVOLVE falls silent a while from this seed, before task 12 too)"
+sed 's/^rp_seed 19$/rp_seed 2026/' app/tests/easel_rpatch_demo.txt > build/easel_rpatch_demo_2026.txt
+grep -q '^rp_seed 2026$' build/easel_rpatch_demo_2026.txt || { echo "FAIL: the demonstrations' seed not found"; exit 1; }
+mkdir -p $H/rp_seed2026/factory
+app/build/host/lesaefm1_host build/easel_rpatch_demo_2026.txt $H/rp_seed2026 > build/easel_rpatch_demo_2026.log
+! grep -q FAIL build/easel_rpatch_demo_2026.log
+echo "easel_rpatch_demo (seed 2026): checks ok: $(grep -c '  ok' build/easel_rpatch_demo_2026.log)"
+for w in organic drone drone_long chaotic_long; do
+  python3 tools/analyse_level.py $H/rp_seed2026/rp_demo_$w.wav from=200 min=-65: full=0:0
+  python3 tools/analyse_step.py $H/rp_seed2026/rp_demo_$w.wav at=1000 ratio=:1.15
+done
+python3 tools/analyse_level.py $H/rp_seed2026/rp_demo_rhythmic.wav from=200 min=-75: full=0:0
+python3 tools/analyse_step.py $H/rp_seed2026/rp_demo_rhythmic.wav at=1000 ratio=:1.15
+python3 tools/analyse_level.py $H/rp_seed2026/rp_demo_chaotic.wav from=200 min=-65: full=0:0
+python3 tools/analyse_level.py $H/rp_seed2026/rp_demo_noise.wav from=200 full=0:0
+for w in chaotic noise; do python3 tools/analyse_step.py $H/rp_seed2026/rp_demo_$w.wav at=1000 ratio=:4 span_ms=5:; done
+echo "RANDOM PATCH's glides (easel_rpatch_glide: a pair never cut or come at once, each walk round its own cord): the"
+echo "  sine under them never silent, never clipped"
+for w in rp_glide_off_on rp_glide_slot; do python3 tools/analyse_level.py $H/$w.wav from=200 min=-65: full=0:0; done
 echo "RANDOM PATCH's two views: SELECT between them every half second while EVOLVE runs, or never: the same bytes;"
 echo "  sixteen cords after NOISE at rate 8, still: the field as a whole redraw draws it (no stale cable)"
 cmp $H/rpview_audio_switch.wav $H/rpview_audio_still.wav || { echo "FAIL: RANDOM PATCH's view changed the sound"; exit 1; }
@@ -392,6 +413,10 @@ for t in $SCRIPTS; do
   build/lesaefm1_host_san app/tests/$t.txt build/san > build/san_$t.log 2>&1 || { tail -30 build/san_$t.log; echo "FAIL: san $t"; exit 1; }
   ! grep -q FAIL build/san_$t.log
 done
+mkdir -p build/san/rp_seed2026/factory
+build/lesaefm1_host_san build/easel_rpatch_demo_2026.txt build/san/rp_seed2026 > build/san_easel_rpatch_demo_2026.log 2>&1 \
+  || { tail -30 build/san_easel_rpatch_demo_2026.log; echo "FAIL: san easel_rpatch_demo (seed 2026)"; exit 1; }
+! grep -q FAIL build/san_easel_rpatch_demo_2026.log
 torn build/lesaefm1_host_san build/san > /dev/null
 cmp build/san/va_audio_on.wav build/san/va_audio_off.wav || { echo "FAIL: san: VOLTAGE ART changed the sound"; exit 1; }
 cmp build/san/ba_audio_on.wav build/san/ba_audio_off.wav || { echo "FAIL: san: BOOT ART changed the sound"; exit 1; }

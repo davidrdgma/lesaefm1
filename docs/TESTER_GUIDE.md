@@ -84,6 +84,10 @@ The panel has a button for each module, three encoders on top and four knobs bel
   depths slowly (DRONE slowest: at RATE 8 an event every ~1.5 s, a long glide; listen for a minute), RHYTHMIC moves
   one cord per beat through accent levels, CHAOTIC and NOISE jump, re-route and add or remove cords. INTENSITY 0:
   nothing changes.
+- **GENERATE's glide**: no tick when GENERATE (or RESTORE) moves a connection you already have to another slot, or
+  turns an OFF cord ON: the old one fades out before the new one fades in. Try a cord of your own (PATCH page, e.g.
+  ENV -> TIMBRE 60 %) then GENERATE in ORGANIC a few times. After loading a preset, EVOLVE moves its cords around
+  their own depths, not around the previous patch's.
 - **HOME → EXPERIMENT**: K1 up takes a SNAPSHOT, down RECALLS it; K2 AMOUNT; K3 up MUTATE (a variation of the
   whole sound); K4 FREEZE (the random voltages hold).
 - None of these write to the flash: SAVE keeps the result as any edit.
