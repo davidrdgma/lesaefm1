@@ -704,16 +704,22 @@ static uint32_t udiv64_32(uint64_t n, uint32_t d, uint32_t *rem)   /* n / d (fit
  * carried. For a whole block (the usual case) its quotient and remainder are worked out once for a TEMPO and DIVISION
  * (udiv64_32), then each block costs two 32-bit additions; another n (the first block) the long way */
 typedef struct { uint32_t bpm, div, q, r; } ptn_cache_t;   /* a whole block's quotient and remainder, for a tempo */
+/* bpm x 24 x POS_STEP x n (< 2^45: exact in 64 bits). Out of line, in a function of its own that returns the product
+ * at once: the FM-1's CPU may leave a register a bit off when a 32 x 32 -> 64-bit multiply is inlined beside a load
+ * (felucca-bsp docs/CPU.md, its remedy; the build's note on ptn_adv). The same integers as before, the same results */
+static __attribute__((noinline)) uint64_t ptn_units(uint32_t bpm, uint32_t n)
+{
+    return (uint64_t)(bpm * 24u) * EASEL_PAT_POS_STEP * n;
+}
 static uint32_t ptn_adv(uint32_t n, uint32_t bpm, uint32_t *rem, ptn_cache_t *c)
 {
     uint32_t dv = ptn_div24(), den = 60u * 44100u * dv, q, r;
-    uint64_t b = (uint64_t)(bpm * 24u) * EASEL_PAT_POS_STEP;   /* (one 32 x 32 -> 64 product) */
     if (n != APP_BLOCK) {
-        q = udiv64_32(b * n + *rem, den, rem);
+        q = udiv64_32(ptn_units(bpm, n) + *rem, den, rem);
         return q;
     }
     if (bpm != c->bpm || dv != c->div) {
-        c->q = udiv64_32(b * APP_BLOCK, den, &c->r);
+        c->q = udiv64_32(ptn_units(bpm, APP_BLOCK), den, &c->r);
         c->bpm = bpm;
         c->div = dv;
     }
