@@ -80,10 +80,13 @@ The panel has a button for each module, three encoders on top and four knobs bel
 - **EDIT → RANDOM PATCH**: ALGO the profile (ORGANIC, RHYTHMIC, CHAOTIC, DRONE, NOISE).
   K1 up GENERATE / down RESTORE (asks); K2 INTENSITY; K3 up MUTATE / down CLEAR (asks); K4 EVOLVE (up starts,
   further up faster; down stops).
-- **EVOLVE by profile**: on an empty patch it first makes the profile's fewest cords. ORGANIC and DRONE walk the
-  depths slowly (DRONE slowest: at RATE 8 an event every ~1.5 s, a long glide; listen for a minute), RHYTHMIC moves
-  one cord per beat through accent levels, CHAOTIC and NOISE jump, re-route and add or remove cords. INTENSITY 0:
-  nothing changes.
+- **EVOLVE by profile**: on an empty patch it first makes the profile's fewest cords. At RATE 8 ORGANIC changes
+  gradually within a few seconds; DRONE slowly but continuously (an event every ~1.5 s, a long glide: clearly
+  different within ~10 s); RHYTHMIC moves one cord per beat through accent levels (on the pulser, the sequencer or
+  the arpeggiator, MIDI clock included; with no beat, on its own time after 2 s); CHAOTIC and NOISE jump, re-route
+  and add or remove cords. Also at INTENSITY 50 %, more gently; lower RATEs are slower. A cord whose source is not
+  moving (e.g. the modulator at audio rate, the pulser off) gets a moving source. Cords from PRESSURE only move the
+  sound while you press. INTENSITY 0: nothing changes.
 - **GENERATE's glide**: no tick when GENERATE (or RESTORE) moves a connection you already have to another slot, or
   turns an OFF cord ON: the old one fades out before the new one fades in. Try a cord of your own (PATCH page, e.g.
   ENV -> TIMBRE 60 %) then GENERATE in ORGANIC a few times. After loading a preset, EVOLVE moves its cords around

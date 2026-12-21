@@ -16,7 +16,9 @@ factory collection
 # between strikes): a sound's own, spread over tens of ms, not a click. The click at GENERATE was a pair moving to
 # another slot (the matrix's lower slot holds it: cut or come at once), easel_rpatch_glide's. Its fix moved
 # RHYTHMIC's beats here (a SEQ -> PERIOD cord that moved slot), so the draws after it: from 8 NOISE's EVOLVE then
-# falls silent for 1.75 s, as it does on 8 of 31 seeds (7 before task 12; CHAOTIC's the same): EVOLVE's, not GENERATE's)
+# falls silent for 1.75 s, as it does on 8 of 31 seeds (7 before task 12; CHAOTIC's the same): EVOLVE's, not GENERATE's.
+# Task 13: each demonstration from the seed again (rp_seed before its recording): what one profile draws no longer
+# moves the others' patches, a change to ORGANIC, RHYTHMIC, DRONE never CHAOTIC's or NOISE's demonstration)
 rp_seed 19
 wait 600
 press PLAY
@@ -35,6 +37,7 @@ expect pr_num 14
 expect pr_mod 0
 spin K2 20
 wait 30
+rp_seed 19
 wav rp_demo_organic.wav
 wait 1000
 spin K1 1
@@ -58,6 +61,7 @@ expect pr_num 18
 expect pr_mod 0
 spin ALGO 1
 wait 30
+rp_seed 19
 wav rp_demo_rhythmic.wav
 wait 1000
 spin K1 1
@@ -82,6 +86,7 @@ expect pr_mod 0
 spin ALGO 1
 spin K2 5
 wait 30
+rp_seed 19
 wav rp_demo_chaotic.wav
 wait 1000
 spin K1 1
@@ -106,6 +111,7 @@ spin ALGO 1
 spin K2 -5
 spin K4 -1
 wait 30
+rp_seed 19
 wav rp_demo_drone.wav
 wait 1000
 spin K1 1
@@ -129,6 +135,7 @@ expect pr_mod 0
 spin ALGO 1
 spin K2 15
 wait 30
+rp_seed 19
 wav rp_demo_noise.wav
 wait 1000
 spin K1 1
@@ -153,6 +160,7 @@ expect pr_mod 0
 spin ALGO -1
 spin K2 -5
 wait 30
+rp_seed 19
 wav rp_demo_drone_long.wav
 wait 1000
 spin K1 1
@@ -177,6 +185,7 @@ spin ALGO -1
 spin K2 -10
 spin K4 -3
 wait 30
+rp_seed 19
 wav rp_demo_chaotic_long.wav
 wait 1000
 spin K1 1

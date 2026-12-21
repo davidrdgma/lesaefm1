@@ -16,8 +16,8 @@
  * moves a patch, and how EVOLVE moves it (the events' interval and spread, a depth's walk, a route's change, the glide
  * the caller should use, events on the beat or on a clock):
  *   ORGANIC   smooth sources (the envelope, the slow modulator, pressure) into timbre, the gates, PM and AM; few
- *             cords, moderate; the depths walk with momentum (correlated: they keep a direction a while), slowly;
- *             routes rarely change
+ *             cords, moderate; the depths walk with momentum (correlated: they keep a direction a while), gradually
+ *             (RATE 8: most of a walk's way in some 5 s); routes rarely change
  *   RHYTHMIC  the pulser, the sequencer and the envelope into the gates, timbre, pitch (in musical intervals: a fifth,
  *             an octave) and the pulser's period; positive mostly; events on the beat (the caller's), each moving one
  *             cord to another of four levels of its own depth (an accent pattern), a route now and then on the bar
@@ -26,10 +26,14 @@
  *             random intervals (widely spread), depths jumping, routes often changing, cords coming and going, every
  *             destination's sum bounded
  *   DRONE     the slow modulator, the random values and the sequencer into timbre, PM, the modulator's frequency, AM;
- *             never pitch; few cords, shallow to moderate; very slow events, small correlated walks, a long glide
+ *             never pitch; few cords, shallow to moderate; slow events, correlated walks, a long glide (RATE 8: a
+ *             walk's way in some 10 s, never at rest)
  *   NOISE     the random values, the modulator and the pulser into PM, the modulator's frequency, AM, timbre; many
  *             cords, deep, either sign; fast events, large steps, a short glide; every destination's sum bounded
  *             (controlled instability: never past the matrix's full scale twice over)
+ * ORGANIC, RHYTHMIC, DRONE: EVOLVE moves what is heard. A cord whose source stands still (its activity under 20: the
+ * modulator at audio rate, the pulser or the sequencer off, the random values not drawn) is given a moving source, its
+ * destination and depth kept; a walk (ORGANIC, DRONE) at a full destination turns back as at its window's edge.
  *
  * MEANINGFUL ROUTES. A pair's chance is its source's weight x its destination's weight x the source's activity now
  * (easel_rp_act: the caller's 0..100 per source: a pulser switched off, a sequencer standing, a modulator at audio

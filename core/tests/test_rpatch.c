@@ -249,7 +249,7 @@ static void t_evolve_moves(void)
     easel_rp_t r;
     easel_pr_cord_t c[NC], s0[NC];
     uint32_t prof, ii, seed, k, e, conn, moved, empty_bad = 0, held_bad = 0, kept_touched = 0, lv_bad = 0, shrunk = 0;
-    uint32_t drone_still = 0, drone_mv[2] = {0, 0}, drone_conn = 0, chaos_conn = 0, org_mv[2] = {0, 0}, bad = 0;
+    uint32_t drone_still = 0, drone_mv[2] = {0, 0}, drone_n[2] = {0, 0}, drone_conn = 0, chaos_conn = 0, org_mv[2] = {0, 0}, bad = 0;
     /* (1) an empty patch (INIT's, a CLEAR's): every profile, 50 and 100 %, makes cords and moves them; ORGANIC,
      *     DRONE, RHYTHMIC had no cord to move and nothing to make one with: an event changed nothing, ever */
     for (prof = 0; prof < EASEL_RP_PROFILES; prof++)
@@ -335,6 +335,7 @@ static void t_evolve_moves(void)
                     bad += c[k].state && c[k].dst == EASEL_MX_DST_PITCH;
                 if (rate == 8) {
                     drone_mv[ii] += moved;
+                    drone_n[ii] += easel_rp_count(s0);   /* (per cord: fewer cords at 50 %, the intensity's own) */
                     drone_conn += conn;
                 }
             }
@@ -356,9 +357,9 @@ static void t_evolve_moves(void)
     TU_CHECK(!lv_bad && !shrunk, "RHYTHMIC: %u cords on fewer than 3 levels, %u shrunk to nothing", (unsigned)lv_bad,
              (unsigned)shrunk);
     TU_CHECK(!drone_still, "DRONE: %u of 160 runs still", (unsigned)drone_still);
-    TU_CHECK(drone_mv[0] * 10u >= drone_mv[1] * 4u && org_mv[0] * 10u >= org_mv[1] * 5u,
-             "below 100 %%: DRONE's motion %u of %u, ORGANIC's %u of %u", (unsigned)drone_mv[0], (unsigned)drone_mv[1],
-             (unsigned)org_mv[0], (unsigned)org_mv[1]);
+    TU_CHECK(drone_mv[0] * drone_n[1] * 10u >= drone_mv[1] * drone_n[0] * 4u && org_mv[0] * 10u >= org_mv[1] * 5u,
+             "below 100 %%: DRONE's motion %u in %u cords, %u in %u; ORGANIC's %u of %u", (unsigned)drone_mv[0],
+             (unsigned)drone_n[0], (unsigned)drone_mv[1], (unsigned)drone_n[1], (unsigned)org_mv[0], (unsigned)org_mv[1]);
     TU_CHECK(drone_conn * 20u < chaos_conn, "DRONE's route changes %u, CHAOTIC's %u", (unsigned)drone_conn,
              (unsigned)chaos_conn);
     printf("EVOLVE moves: an empty patch, every profile, 50 and 100 %%: cords made and moved (300 runs); every cord held: "
@@ -456,6 +457,150 @@ static void t_adopt(void)
            (unsigned)rh_n);
 }
 
+/* EVOLVE's pace (task 13), what a player hears at RATE 8: ORGANIC's cords most of their way within 5 s (8 events),
+ * DRONE's within 10 s (7), at 100 and 50 % (at 2e8ef3e..02a18fd: 6.6 and 4.7 points, 4.0 and 2.6); a cord on a source
+ * standing still (a modulator at audio rate, the pulser, the sequencer off: its depth unheard) given a moving one, its
+ * destination and depth kept (ORGANIC, RHYTHMIC, DRONE; never CHAOTIC's, NOISE's way); RHYTHMIC's accents at 50 %
+ * still accents; a walk at a full destination back the other way, not pressed against it */
+static void t_pace(void)
+{
+    static const uint32_t PROF[3] = {EASEL_RP_ORGANIC, EASEL_RP_RHYTHMIC, EASEL_RP_DRONE};
+    easel_rp_act_t still_act = ALL;
+    uint32_t k, seed, pi, ii, still0[3] = {0, 0, 0}, still[3] = {0, 0, 0}, moved = 0, kept = 0, rh = 0, rh_deep = 0;
+    uint32_t streaks = 0;
+    double pace[2][2];
+    still_act.a[EASEL_MX_SRC_MODOSC] = 5;    /* (rp_activity's: the modulator above 80 Hz, the pulser off, the
+                                              * sequencer standing) */
+    still_act.a[EASEL_MX_SRC_PULSER] = 5;
+    still_act.a[EASEL_MX_SRC_SEQ] = 10;
+    for (pi = 0; pi < 2; pi++)
+        for (ii = 0; ii < 2; ii++) {
+            uint32_t prof = pi ? EASEL_RP_DRONE : EASEL_RP_ORGANIC, inten = ii ? 50u : 100u, n = pi ? 7u : 8u, c = 0;
+            double d = 0;
+            for (seed = 1; seed <= 200; seed++) {
+                easel_rp_t r;
+                easel_pr_cord_t a[NC], s[NC];
+                uint32_t e, alive = 0;
+                memset(a, 0, sizeof a);
+                easel_rp_seed(&r, seed * 977u);
+                easel_rp_generate(&r, a, prof, inten, &ALL);
+                memcpy(s, a, sizeof a);
+                for (k = 0; k < NC; k++)
+                    alive |= (uint32_t)(a[k].state != 0) << k;
+                for (e = 0; e < n; e++)
+                    easel_rp_evolve(&r, a, prof, inten, &ALL, 0);
+                for (k = 0; k < NC; k++)
+                    if ((alive >> k & 1u) && a[k].state && a[k].src == s[k].src && a[k].dst == s[k].dst) {
+                        d += a[k].depth > s[k].depth ? a[k].depth - s[k].depth : s[k].depth - a[k].depth;
+                        c++;
+                    }
+            }
+            pace[pi][ii] = d / c;
+        }
+    for (pi = 0; pi < 3; pi++)
+        for (seed = 1; seed <= 200; seed++) {
+            easel_rp_t r;
+            easel_pr_cord_t a[NC], w[NC];
+            uint32_t e, prof = PROF[pi];
+            memset(a, 0, sizeof a);
+            easel_rp_seed(&r, seed * 131u);
+            easel_rp_generate(&r, a, prof, 100, &ALL);
+            for (k = 0; k < NC; k++)              /* (RHYTHMIC's pitch: its intervals held, no accent on them) */
+                still0[pi] += a[k].state && still_act.a[a[k].src] < 20u &&
+                              !(prof == EASEL_RP_RHYTHMIC && a[k].dst == EASEL_MX_DST_PITCH);
+            for (e = 0; e < 20u; e++) {
+                memcpy(w, a, sizeof a);
+                easel_rp_evolve(&r, a, prof, 100, &still_act, 0);
+                for (k = 0; k < NC; k++)
+                    if (w[k].state && a[k].state && w[k].dst == a[k].dst && w[k].src != a[k].src &&
+                        still_act.a[w[k].src] < 20u) {
+                        moved++;
+                        kept += a[k].depth == w[k].depth;
+                    }
+            }
+            for (k = 0; k < NC; k++)
+                still[pi] += a[k].state && still_act.a[a[k].src] < 20u &&
+                             !(prof == EASEL_RP_RHYTHMIC && a[k].dst == EASEL_MX_DST_PITCH);
+        }
+    for (seed = 1; seed <= 200; seed++) {    /* RHYTHMIC at 50 %: a cord's lowest accent at most half its highest */
+        easel_rp_t r;
+        easel_pr_cord_t a[NC], s[NC];
+        int32_t lo[NC], hi[NC];
+        uint32_t e, alive = 0;
+        memset(a, 0, sizeof a);
+        easel_rp_seed(&r, seed * 37u);
+        easel_rp_generate(&r, a, EASEL_RP_RHYTHMIC, 50, &ALL);
+        memcpy(s, a, sizeof a);
+        for (k = 0; k < NC; k++) {
+            lo[k] = 1000;
+            hi[k] = 0;
+            alive |= (uint32_t)(a[k].state && a[k].dst != EASEL_MX_DST_PITCH) << k;
+        }
+        for (e = 0; e < 64u; e++) {
+            easel_rp_evolve(&r, a, EASEL_RP_RHYTHMIC, 50, &ALL, 0);
+            for (k = 0; k < NC; k++) {
+                int32_t v = a[k].depth < 0 ? -a[k].depth : a[k].depth;
+                if (!(alive >> k & 1u))
+                    continue;
+                if (!a[k].state || a[k].src != s[k].src || a[k].dst != s[k].dst) {
+                    alive &= ~(1u << k);
+                    continue;
+                }
+                lo[k] = v < lo[k] ? v : lo[k];
+                hi[k] = v > hi[k] ? v : hi[k];
+            }
+        }
+        for (k = 0; k < NC; k++)
+            if (alive >> k & 1u) {
+                rh++;
+                rh_deep += lo[k] * 2 <= hi[k];
+            }
+    }
+    for (seed = 1; seed <= 200; seed++) {    /* DRONE: a cord still 10 events in a row at a full destination */
+        easel_rp_t r;
+        easel_pr_cord_t a[NC], w[NC];
+        uint32_t e, run[NC];
+        memset(a, 0, sizeof a);
+        memset(run, 0, sizeof run);
+        easel_rp_seed(&r, seed);
+        easel_rp_generate(&r, a, EASEL_RP_DRONE, 100, &ALL);
+        for (e = 0; e < 200u; e++) {
+            memcpy(w, a, sizeof a);
+            easel_rp_evolve(&r, a, EASEL_RP_DRONE, 100, &ALL, 0);
+            for (k = 0; k < NC; k++) {
+                int32_t j, sum = 0;
+                if (!a[k].state || w[k].src != a[k].src || w[k].dst != a[k].dst || w[k].depth != a[k].depth) {
+                    run[k] = 0;
+                    continue;
+                }
+                if (++run[k] != 10u)
+                    continue;
+                for (j = 0; j < (int32_t)NC; j++)
+                    if (a[j].state && a[j].dst == a[k].dst)
+                        sum += a[j].depth < 0 ? -a[j].depth : a[j].depth;
+                streaks += sum >= 2 * 40 - 2;     /* (DRONE's cap: 40 % x 2) */
+            }
+        }
+    }
+    TU_CHECK(pace[0][0] >= 8.0 && pace[0][1] >= 6.5 && pace[1][0] >= 8.0 && pace[1][1] >= 5.5,
+             "RATE 8: ORGANIC's cords %.1f / %.1f points in 5 s (100 / 50 %%), DRONE's %.1f / %.1f in 10 s",
+             pace[0][0], pace[0][1], pace[1][0], pace[1][1]);
+    TU_CHECK(still[0] * 50u <= still0[0] && still[1] * 50u <= still0[1] && still[2] * 50u <= still0[2] &&
+             moved > 500u && kept * 100u >= moved * 99u,
+             "still sources: ORGANIC %u -> %u, RHYTHMIC %u -> %u, DRONE %u -> %u cords in 20 events; %u given a moving "
+             "source, %u their depth kept", (unsigned)still0[0], (unsigned)still[0], (unsigned)still0[1],
+             (unsigned)still[1], (unsigned)still0[2], (unsigned)still[2], (unsigned)moved, (unsigned)kept);
+    TU_CHECK(rh > 300u && rh_deep * 10u >= rh * 9u, "RHYTHMIC at 50 %%: %u of %u cords with accents", (unsigned)rh_deep,
+             (unsigned)rh);
+    TU_CHECK(streaks <= 20u, "DRONE: %u walks pressed against a full destination", (unsigned)streaks);
+    printf("EVOLVE's pace at RATE 8: ORGANIC %.1f / %.1f points a cord in 5 s (100 / 50 %%), DRONE %.1f / %.1f in 10 s; "
+           "still sources: ORGANIC %u -> %u, RHYTHMIC %u -> %u, DRONE %u -> %u cords in 20 events (depth kept: %u of "
+           "%u); RHYTHMIC at 50 %%: %u of %u cords with accents; DRONE at a full destination: %u\n", pace[0][0],
+           pace[0][1], pace[1][0], pace[1][1], (unsigned)still0[0], (unsigned)still[0], (unsigned)still0[1],
+           (unsigned)still[1], (unsigned)still0[2], (unsigned)still[2], (unsigned)kept, (unsigned)moved,
+           (unsigned)rh_deep, (unsigned)rh, (unsigned)streaks);
+}
+
 int main(void)
 {
     t_zero_and_seed();
@@ -464,6 +609,7 @@ int main(void)
     t_details();
     t_evolve_moves();
     t_adopt();
+    t_pace();
     if (tu_fail) { printf("rpatch test FAILED\n"); return 1; }
     printf("rpatch test ok\n");
     return 0;

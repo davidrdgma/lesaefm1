@@ -34,7 +34,7 @@ static const prof_t P[EASEL_RP_PROFILES] = {
      {{EASEL_MX_SRC_ENV, EASEL_MX_DST_TIMBRE, 4}, {EASEL_MX_SRC_ENV, EASEL_MX_DST_LPG1, 3},
       {EASEL_MX_SRC_MODOSC, EASEL_MX_DST_PM, 3}, {EASEL_MX_SRC_PRESSURE, EASEL_MX_DST_TIMBRE, 3},
       {EASEL_MX_SRC_MODOSC, EASEL_MX_DST_AM, 2}, {EASEL_MX_SRC_MODOSC, EASEL_MX_DST_PITCH, 2}},
-     2, 5, 12, 45, 25, 0, 5, 45, 55, 25, 10, 6, 0, 60, 1, 2600, 30, 35},
+     2, 5, 12, 45, 25, 0, 5, 45, 55, 25, 20, 6, 0, 60, 1, 2600, 30, 35},
     {"RHYTHMIC", {1, 5, 9, 3, 2, 1, 1, 9, 1}, {5, 3, 7, 4, 1, 8, 4, 4},
      {{EASEL_MX_SRC_PULSER, EASEL_MX_DST_LPG1, 5}, {EASEL_MX_SRC_SEQ, EASEL_MX_DST_PITCH, 5},
       {EASEL_MX_SRC_PULSER, EASEL_MX_DST_TIMBRE, 3}, {EASEL_MX_SRC_SEQ, EASEL_MX_DST_TIMBRE, 3},
@@ -49,7 +49,7 @@ static const prof_t P[EASEL_RP_PROFILES] = {
      {{EASEL_MX_SRC_MODOSC, EASEL_MX_DST_TIMBRE, 4}, {EASEL_MX_SRC_MODOSC, EASEL_MX_DST_PM, 3},
       {EASEL_MX_SRC_RND1, EASEL_MX_DST_MODFREQ, 3}, {EASEL_MX_SRC_SEQ, EASEL_MX_DST_AM, 2},
       {EASEL_MX_SRC_PRESSURE, EASEL_MX_DST_TIMBRE, 2}, {EASEL_MX_SRC_RND2, EASEL_MX_DST_LPG2, 2}},
-     2, 5, 10, 50, 30, 0, 0, 40, 40, 20, 6, 4, 0, 55, 1, 6000, 40, 10},
+     2, 5, 10, 50, 30, 0, 0, 40, 40, 20, 16, 4, 0, 55, 1, 6000, 40, 10},
     {"NOISE", {7, 2, 5, 7, 7, 6, 6, 3, 1}, {2, 9, 7, 7, 9, 1, 2, 3},
      {{EASEL_MX_SRC_RND1, EASEL_MX_DST_PM, 4}, {EASEL_MX_SRC_RND2, EASEL_MX_DST_MODFREQ, 4},
       {EASEL_MX_SRC_MODOSC, EASEL_MX_DST_AM, 3}, {EASEL_MX_SRC_PULSER, EASEL_MX_DST_PM, 3},
@@ -303,6 +303,25 @@ uint32_t easel_rp_generate(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, uin
     return ch ? ch : 1u;                      /* (the same patch drawn again: still an operation done) */
 }
 
+static int revive(easel_rp_t *r, easel_pr_cord_t *c, const prof_t *p, const easel_rp_act_t *act, int32_t k)
+{                                             /* EVOLVE (ORGANIC, RHYTHMIC, DRONE): slot k's source standing still now
+                                               * (its activity under 20: a modulator at audio rate, the pulser, the
+                                               * sequencer off, the random values not drawn), its depth unheard however
+                                               * it moves: a source moving now, the same destination, the depth kept
+                                               * (task 13). 1 done */
+    int32_t q = -1, n;
+    if (!act || act->a[c[k].src] >= 20u)
+        return 0;
+    for (n = 0; n < 4 && (q < 0 || act->a[(uint32_t)q / ND] < 20u); n++)   /* (the draw a still source again, its
+                                                                          * weight and bonus: drawn again) */
+        q = pick(r, c, p, act, k, -1, (int32_t)c[k].dst);
+    if (q < 0 || act->a[(uint32_t)q / ND] < 20u)
+        return 0;
+    c[k].src = (uint8_t)((uint32_t)q / ND);
+    r->vel[k] = 0;
+    return 1;
+}
+
 static int step(easel_rp_t *r, easel_pr_cord_t *c, const prof_t *p, int32_t k, int32_t amt, int walk)
 {                                             /* slot k's depth a step (walk: with its momentum): 1 changed */
     int32_t v = c[k].depth, d, span = (int32_t)p->dmax - (int32_t)p->dmin + 10, h = r->home[k] ? r->home[k] : v;
@@ -322,8 +341,12 @@ static int step(easel_rp_t *r, easel_pr_cord_t *c, const prof_t *p, int32_t k, i
         r->vel[k] = (int8_t)(-r->vel[k] / 2);
     }
     v = fit(c, p, c[k].dst, k, v);
-    if (v == c[k].depth)
+    if (v == c[k].depth) {
+        if (walk)                             /* (its destination full: back the other way, as at its window's
+                                               * edge, not pressed against it event after event) */
+            r->vel[k] = (int8_t)(-r->vel[k]);
         return 0;
+    }
     c[k].depth = (int8_t)v;
     return 1;
 }
@@ -406,6 +429,10 @@ uint32_t easel_rp_evolve(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, uint3
             at = r->beat % ne;
             j = (int32_t)sel[at];
         }
+        if (j >= 0 && revive(r, c, p, act, j)) {
+            ch++;                             /* (a cord no beat is heard on: a moving source first) */
+            j = -1;
+        }
         if (j >= 0) {
             int32_t h, v;
             if (!r->home[j])                  /* (a cord not RANDOM PATCH's, a preset's: its depth now its own; each
@@ -413,7 +440,8 @@ uint32_t easel_rp_evolve(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, uint3
                 r->home[j] = c[j].depth;
             h = r->home[j];
             m = (int32_t)LEVEL[(r->beat / ne + at) % 8u];
-            m = 100 - (100 - m) * (int32_t)intensity / 100;   /* (a lower intensity: shallower accents) */
+            m = 100 - (100 - m) * (50 + (int32_t)intensity / 2) / 100;   /* (a lower intensity: shallower accents,
+                                                                          * still accents at 50 %: 3 / 4 of them) */
             v = fit(c, p, c[j].dst, j, h * m / 100);
             if (v && v != c[j].depth) {           /* (a level that does not fit: the cord as it is) */
                 c[j].depth = (int8_t)v;
@@ -445,7 +473,9 @@ uint32_t easel_rp_evolve(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, uint3
         } else if (prof == EASEL_RP_NOISE && !unipolar(c[k].dst) && pct(r, 20)) {   /* a polarity flip */
             c[k].depth = (int8_t)fit(c, p, c[k].dst, (int32_t)k, -c[k].depth);
             ch++;
-        } else
+        } else if (p->momentum && revive(r, c, p, act, (int32_t)k))
+            ch++;
+        else
             ch += (uint32_t)step(r, c, p, (int32_t)k, amt, p->momentum);
     }
     if (pct(r, (uint32_t)p->ev_route * intensity / 100u)) {

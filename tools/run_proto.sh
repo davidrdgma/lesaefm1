@@ -86,7 +86,7 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
          easel_pattern_demo easel_pattern_edge easel_pf_visual
          easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls
-         easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_evolve easel_rpatch_glide easel_rpatch_demo
+         easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_evolve easel_rpatch_glide easel_rpatch_pace easel_rpatch_demo
          easel_rpatch_view easel_rpview_audio_switch easel_rpview_audio_still
          easel_clock easel_clock_migrate easel_clkmig_audio easel_clkleg_audio
          easel_pbank easel_library easel_plink easel_lib_migrate"
@@ -331,34 +331,34 @@ echo "the panel: the module's button lit, as the platform got it (easel_nav: led
 echo "VOLTAGE ART and the sound: 42 s of TEST MATRIX, VOLTAGE ART up 10 s of it (on) or never (off): the same bytes"
 cmp $H/va_audio_on.wav $H/va_audio_off.wav || { echo "FAIL: VOLTAGE ART changed the sound"; exit 1; }
 python3 tools/analyse_mix.py $H/va_audio_on.wav full=0:0 lr=1:1
-echo "RANDOM PATCH: each profile's demonstration never silent, never clipped; no click at GENERATE (NOISE: a deep"
-echo "  morph, spread over milliseconds, not a click)"
-for w in organic chaotic drone drone_long chaotic_long; do
+echo "RANDOM PATCH: each profile's demonstration (its own seed: never another profile's draws before it) never silent,"
+echo "  never clipped; no click at GENERATE: no step there above the sounds around it, or one spread over milliseconds (a"
+echo "  morph, an LPG's strike), never a click's few samples (task 12: the ratio alone failed 339 of 1180 GENERATEs, each"
+echo "  a strike or a morph by the patch drawn; the click a pair moving slot made: easel_rpatch_glide)"
+rp_step() {
+  python3 tools/analyse_step.py "$1" at=1000 ratio=:1.15 > build/rp_step.out ||
+    python3 tools/analyse_step.py "$1" at=1000 ratio=:4 span_ms=5: > build/rp_step.out
+  rp_s=$?; cat build/rp_step.out; return $rp_s
+}
+for w in organic chaotic drone noise drone_long chaotic_long; do
   python3 tools/analyse_level.py $H/rp_demo_$w.wav from=200 min=-65: full=0:0
-  python3 tools/analyse_step.py $H/rp_demo_$w.wav at=1000 ratio=:1.15
+  rp_step $H/rp_demo_$w.wav
 done
 python3 tools/analyse_level.py $H/rp_demo_rhythmic.wav from=200 min=-75: full=0:0   # (gated by the pulser)
-python3 tools/analyse_step.py $H/rp_demo_rhythmic.wav at=1000 ratio=:1.15
-python3 tools/analyse_level.py $H/rp_demo_noise.wav from=200 min=-65: full=0:0
-python3 tools/analyse_step.py $H/rp_demo_noise.wav at=1000 ratio=:4 span_ms=5:
-echo "  the same from the seed before task 11 (2026; app/build/host/rp_seed2026): CHAOTIC's GENERATE meets its own LPG"
-echo "  strikes (the preset's before it, the new patch's after it: as large), NOISE a morph: spread, not a click (NOISE's"
-echo "  level not checked: its EVOLVE falls silent a while from this seed, before task 12 too)"
+rp_step $H/rp_demo_rhythmic.wav
+echo "  the same from the seed before task 11 (2026; app/build/host/rp_seed2026)"
 sed 's/^rp_seed 19$/rp_seed 2026/' app/tests/easel_rpatch_demo.txt > build/easel_rpatch_demo_2026.txt
 grep -q '^rp_seed 2026$' build/easel_rpatch_demo_2026.txt || { echo "FAIL: the demonstrations' seed not found"; exit 1; }
 mkdir -p $H/rp_seed2026/factory
 app/build/host/lesaefm1_host build/easel_rpatch_demo_2026.txt $H/rp_seed2026 > build/easel_rpatch_demo_2026.log
 ! grep -q FAIL build/easel_rpatch_demo_2026.log
 echo "easel_rpatch_demo (seed 2026): checks ok: $(grep -c '  ok' build/easel_rpatch_demo_2026.log)"
-for w in organic drone drone_long chaotic_long; do
+for w in organic chaotic drone noise drone_long chaotic_long; do
   python3 tools/analyse_level.py $H/rp_seed2026/rp_demo_$w.wav from=200 min=-65: full=0:0
-  python3 tools/analyse_step.py $H/rp_seed2026/rp_demo_$w.wav at=1000 ratio=:1.15
+  rp_step $H/rp_seed2026/rp_demo_$w.wav
 done
 python3 tools/analyse_level.py $H/rp_seed2026/rp_demo_rhythmic.wav from=200 min=-75: full=0:0
-python3 tools/analyse_step.py $H/rp_seed2026/rp_demo_rhythmic.wav at=1000 ratio=:1.15
-python3 tools/analyse_level.py $H/rp_seed2026/rp_demo_chaotic.wav from=200 min=-65: full=0:0
-python3 tools/analyse_level.py $H/rp_seed2026/rp_demo_noise.wav from=200 full=0:0
-for w in chaotic noise; do python3 tools/analyse_step.py $H/rp_seed2026/rp_demo_$w.wav at=1000 ratio=:4 span_ms=5:; done
+rp_step $H/rp_seed2026/rp_demo_rhythmic.wav
 echo "RANDOM PATCH's glides (easel_rpatch_glide: a pair never cut or come at once, each walk round its own cord): the"
 echo "  sine under them never silent, never clipped"
 for w in rp_glide_off_on rp_glide_slot; do python3 tools/analyse_level.py $H/$w.wav from=200 min=-65: full=0:0; done

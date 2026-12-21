@@ -10255,6 +10255,16 @@ int app_expect(const char *what, int *got)
         *got = (int)host_rp_jump;
     else if (!strcmp(what, "rp_dups"))       /* since "mark": frames with a pair in two slots (one of them unheard) */
         *got = (int)host_rp_dups;
+    else if (!strcmp(what, "rp_still")) {    /* cords on a source standing still now (rp_activity under 20: heard
+                                              * nowhere, however EVOLVE moves them), pitch aside */
+        easel_rp_act_t a;
+        uint32_t k;
+        rp_activity(&a);
+        *got = 0;
+        for (k = 0; k < EASEL_PR_CORDS; k++)
+            *got += pat_state[k] != PAT_EMPTY && pat_src[k] >= 0 && pat_src[k] < (int8_t)EASEL_MX_SRC_COUNT &&
+                    pat_dst[k] != EASEL_MX_DST_PITCH && a.a[pat_src[k]] < 20u;
+    }
     else if (!strcmp(what, "rp_homes_off")) { /* cords whose walk's centre is not their depth now */
         uint32_t k;
         *got = 0;
