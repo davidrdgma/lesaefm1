@@ -377,19 +377,33 @@ uint32_t easel_rp_evolve(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, uint3
         return 0;
     intensity = intensity > 100u ? 100u : intensity;
     r->beat++;
+    for (k = 0, n = 0; k < NC; k++)           /* fewer cords to move than the profile's fewest (an empty patch, a CLEAR,
+                                               * every cord held): one made, from 0. ORGANIC, DRONE, RHYTHMIC make none
+                                               * else, CHAOTIC, NOISE none past their count with the held ones: no
+                                               * event changed anything, ever */
+        n += c[k].state != ST_EMPTY && !(keep >> k & 1u);
+    if (n < nfor(p, intensity, 0) && free_slot(c, keep) >= 0)
+        ch += (uint32_t)put(r, c, p, act, free_slot(c, keep), intensity);
     if (prof == EASEL_RP_RHYTHMIC) {          /* on the beat: one cord to its next level; a route on the bar */
+        static uint8_t sel[NC];               /* (as pick's w: not on the stack, no stack protector; main loop only) */
+        uint32_t ne = 0, at = 0;
         int32_t j = -1, m = 0;
-        n = easel_rp_count(c);
-        for (k = 0; k < NC && n; k++) {       /* (the beat's cord: round the used ones) */
-            uint32_t kk = (r->beat + k) % NC;
-            if (c[kk].state != ST_EMPTY && !(keep >> kk & 1u)) {
-                j = (int32_t)kk;
-                break;
-            }
+        for (k = 0; k < NC; k++)              /* (the beats' cords: the used ones in turn, pitch's intervals aside) */
+            if (c[k].state != ST_EMPTY && !(keep >> k & 1u) && !(p->pitch_q && c[k].dst == EASEL_MX_DST_PITCH))
+                sel[ne++] = (uint8_t)k;
+        if (ne) {                             /* each cord in turn, each turn its next level (every cord through the
+                                               * whole pattern: the slots' count, 16, a multiple of the pattern's 8,
+                                               * left most cords on one level) */
+            at = r->beat % ne;
+            j = (int32_t)sel[at];
         }
-        if (j >= 0 && !(p->pitch_q && c[j].dst == EASEL_MX_DST_PITCH)) {
-            int32_t h = r->home[j] ? r->home[j] : c[j].depth, v;
-            m = (int32_t)LEVEL[r->beat % 8u];
+        if (j >= 0) {
+            int32_t h, v;
+            if (!r->home[j])                  /* (a cord not RANDOM PATCH's, a preset's: its depth now its own; each
+                                               * level of the last one shrank it to nothing, and there it stood) */
+                r->home[j] = c[j].depth;
+            h = r->home[j];
+            m = (int32_t)LEVEL[(r->beat / ne + at) % 8u];
             m = 100 - (100 - m) * (int32_t)intensity / 100;   /* (a lower intensity: shallower accents) */
             v = fit(c, p, c[j].dst, j, h * m / 100);
             if (v && v != c[j].depth) {           /* (a level that does not fit: the cord as it is) */
@@ -405,6 +419,11 @@ uint32_t easel_rp_evolve(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, uint3
         return ch;
     }
     amt = ((int32_t)p->dmax - (int32_t)p->dmin + 10) * (int32_t)p->ev_step * (int32_t)intensity / 10000;
+    if (p->momentum)                          /* the correlated walks (ORGANIC, DRONE): the intensity's share as a new
+                                               * depth's (25 + 75 i / 100 %), rounded (the same at 100); not down to
+                                               * single steps, momentum lost, below DRONE's 67 %, ORGANIC's 47 % */
+        amt = (((int32_t)p->dmax - (int32_t)p->dmin + 10) * (int32_t)p->ev_step * (25 + 75 * (int32_t)intensity / 100) +
+               5000) / 10000;
     for (k = 0; k < NC; k++) {
         if (c[k].state == ST_EMPTY || (keep >> k & 1u) || !pct(r, p->ev_touch))
             continue;

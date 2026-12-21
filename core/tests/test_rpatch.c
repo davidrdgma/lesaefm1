@@ -220,12 +220,161 @@ static void t_details(void)
            "kept, the rates in order\n", (unsigned)pulser, (unsigned)total, (unsigned)kept, (unsigned)cords);
 }
 
+/* EVOLVE never stands still where it can move (task 11, the FM-1's validation: DRONE static for a minute at 100 %,
+ * rate 8; ORGANIC, RHYTHMIC barely moving below 100 %). A minute (or five) of events at the rate's mean interval. */
+static uint32_t ev_run(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, uint32_t inten, uint32_t rate, uint32_t ms,
+                       uint32_t keep, uint32_t *conn, uint32_t *moved)
+{
+    easel_pr_cord_t was[NC];
+    uint32_t t = 0, n = 0, k;
+    *conn = *moved = 0;
+    for (;;) {
+        uint32_t iv = easel_rp_interval(r, prof, rate);
+        t += easel_rp_on_beat(prof) ? iv / 2u : iv;
+        if (t > ms)
+            return n;
+        memcpy(was, c, sizeof was);
+        easel_rp_evolve(r, c, prof, inten, &ALL, keep);
+        n++;
+        for (k = 0; k < NC; k++)
+            if (was[k].state != c[k].state || was[k].src != c[k].src || was[k].dst != c[k].dst)
+                (*conn)++;
+            else if (c[k].state)
+                *moved += (uint32_t)(c[k].depth > was[k].depth ? c[k].depth - was[k].depth : was[k].depth - c[k].depth);
+    }
+}
+static void t_evolve_moves(void)
+{
+    static const uint32_t INT[2] = {50, 100};
+    easel_rp_t r;
+    easel_pr_cord_t c[NC], s0[NC];
+    uint32_t prof, ii, seed, k, e, conn, moved, empty_bad = 0, held_bad = 0, kept_touched = 0, lv_bad = 0, shrunk = 0;
+    uint32_t drone_still = 0, drone_mv[2] = {0, 0}, drone_conn = 0, chaos_conn = 0, org_mv[2] = {0, 0}, bad = 0;
+    /* (1) an empty patch (INIT's, a CLEAR's): every profile, 50 and 100 %, makes cords and moves them; ORGANIC,
+     *     DRONE, RHYTHMIC had no cord to move and nothing to make one with: an event changed nothing, ever */
+    for (prof = 0; prof < EASEL_RP_PROFILES; prof++)
+        for (ii = 0; ii < 2; ii++)
+            for (seed = 1; seed <= 30; seed++) {
+                memset(c, 0, sizeof c);
+                easel_rp_seed(&r, seed * 131u + prof);
+                ev_run(&r, c, prof, INT[ii], 8, 60000u, 0, &conn, &moved);
+                bad += !easel_rp_valid(c, prof);
+                if (!easel_rp_count(c) || moved + 10u * conn < 20u)   /* (a cord made, and moving: its walk may
+                                               * cross 0, the patch still heard changing) */
+                    empty_bad++;
+            }
+    /* (2) every cord held (edited by hand while EVOLVE ran): untouched; EVOLVE makes one of its own to move */
+    for (prof = 0; prof < EASEL_RP_PROFILES; prof++)
+        for (seed = 1; seed <= 20; seed++) {
+            uint32_t keep = 0;
+            memset(c, 0, sizeof c);
+            easel_rp_seed(&r, seed * 17u);
+            easel_rp_generate(&r, c, prof, 100, &ALL);
+            for (k = 0; k < NC; k++)
+                keep |= (uint32_t)(c[k].state != 0) << k;
+            memcpy(s0, c, sizeof c);
+            ev_run(&r, c, prof, 100, 8, 60000u, keep, &conn, &moved);
+            for (k = 0; k < NC; k++)
+                if (keep >> k & 1u)
+                    kept_touched += memcmp(&c[k], &s0[k], sizeof c[k]) != 0;
+            held_bad += easel_rp_count(c) <= easel_rp_count(s0);
+        }
+    /* (3) RHYTHMIC: every cord through the accents (16 slots, a pattern of 8: most cords held one level); a preset's
+     *     cord (no home) on its own depth's levels, not shrunk level after level to nothing */
+    for (seed = 1; seed <= 40; seed++) {
+        uint8_t seen[NC][256];
+        int32_t least[NC];
+        memset(c, 0, sizeof c);
+        memset(seen, 0, sizeof seen);
+        easel_rp_seed(&r, seed * 7u);
+        if (seed & 1u)
+            easel_rp_generate(&r, c, EASEL_RP_RHYTHMIC, INT[seed / 2u % 2u], &ALL);
+        else {
+            c[0] = (easel_pr_cord_t){EASEL_MX_SRC_PULSER, EASEL_MX_DST_LPG1, 2, 40};
+            c[1] = (easel_pr_cord_t){EASEL_MX_SRC_SEQ, EASEL_MX_DST_TIMBRE, 2, 30};
+            c[2] = (easel_pr_cord_t){EASEL_MX_SRC_ENV, EASEL_MX_DST_PM, 2, -25};
+        }
+        for (k = 0; k < NC; k++)
+            least[k] = 127;
+        memcpy(s0, c, sizeof c);
+        for (e = 0; e < 120; e++) {           /* (within a bar's route changes: the routes kept, mostly) */
+            easel_rp_evolve(&r, c, EASEL_RP_RHYTHMIC, INT[seed / 2u % 2u], &ALL, 0);
+            for (k = 0; k < NC; k++)
+                if (c[k].state && c[k].src == s0[k].src && c[k].dst == s0[k].dst) {
+                    int32_t a = c[k].depth < 0 ? -c[k].depth : c[k].depth;
+                    seen[k][(uint8_t)c[k].depth] = 1;
+                    least[k] = a < least[k] ? a : least[k];
+                }
+        }
+        for (k = 0; k < NC; k++)
+            if (c[k].state && s0[k].state && c[k].src == s0[k].src && c[k].dst == s0[k].dst &&
+                c[k].dst != EASEL_MX_DST_PITCH) {
+                uint32_t v, n = 0;
+                int32_t a0 = s0[k].depth < 0 ? -s0[k].depth : s0[k].depth;
+                for (v = 0; v < 256; v++)
+                    n += seen[k][v];
+                lv_bad += n < 3u && a0 >= 8;
+                shrunk += least[k] * 5 < a0;  /* (the shallowest level at 100 %: 25 % of its own) */
+            }
+    }
+    /* (4) DRONE: slow and continuous, never CHAOTIC. Generated at 50 and 100 %: five minutes at rate 4, one at rate 8,
+     *     moving every time; its motion and its route changes far below CHAOTIC's */
+    for (ii = 0; ii < 2; ii++)
+        for (seed = 1; seed <= 40; seed++) {
+            uint32_t rate;
+            for (rate = 4; rate <= 8; rate += 4) {
+                memset(c, 0, sizeof c);
+                easel_rp_seed(&r, seed * 911u);
+                easel_rp_generate(&r, c, EASEL_RP_DRONE, INT[ii], &ALL);
+                memcpy(s0, c, sizeof c);
+                ev_run(&r, c, EASEL_RP_DRONE, INT[ii], rate, rate == 4 ? 300000u : 60000u, 0, &conn, &moved);
+                drone_still += moved + 10u * conn < 10u * easel_rp_count(s0);   /* (still: under 10 % a cord moved in
+                                               * all; a walk may come back near where it began, its motion still heard) */
+                bad += !easel_rp_valid(c, EASEL_RP_DRONE);
+                for (k = 0; k < NC; k++)
+                    bad += c[k].state && c[k].dst == EASEL_MX_DST_PITCH;
+                if (rate == 8) {
+                    drone_mv[ii] += moved;
+                    drone_conn += conn;
+                }
+            }
+            memset(c, 0, sizeof c);
+            easel_rp_seed(&r, seed * 911u);
+            easel_rp_generate(&r, c, EASEL_RP_CHAOTIC, INT[ii], &ALL);
+            ev_run(&r, c, EASEL_RP_CHAOTIC, INT[ii], 8, 60000u, 0, &conn, &moved);
+            chaos_conn += conn;
+            memset(c, 0, sizeof c);           /* ORGANIC: its walk at 50 % not a fraction of its walk at 100 % */
+            easel_rp_seed(&r, seed * 911u);
+            easel_rp_generate(&r, c, EASEL_RP_ORGANIC, 100, &ALL);
+            ev_run(&r, c, EASEL_RP_ORGANIC, INT[ii], 8, 60000u, 0, &conn, &moved);
+            org_mv[ii] += moved;
+        }
+    TU_CHECK(!bad, "EVOLVE: %u invalid", (unsigned)bad);
+    TU_CHECK(!empty_bad, "an empty patch: %u of 300 runs did not move", (unsigned)empty_bad);
+    TU_CHECK(!kept_touched && !held_bad, "every cord held: %u touched, %u runs made none of their own",
+             (unsigned)kept_touched, (unsigned)held_bad);
+    TU_CHECK(!lv_bad && !shrunk, "RHYTHMIC: %u cords on fewer than 3 levels, %u shrunk to nothing", (unsigned)lv_bad,
+             (unsigned)shrunk);
+    TU_CHECK(!drone_still, "DRONE: %u of 160 runs still", (unsigned)drone_still);
+    TU_CHECK(drone_mv[0] * 10u >= drone_mv[1] * 4u && org_mv[0] * 10u >= org_mv[1] * 5u,
+             "below 100 %%: DRONE's motion %u of %u, ORGANIC's %u of %u", (unsigned)drone_mv[0], (unsigned)drone_mv[1],
+             (unsigned)org_mv[0], (unsigned)org_mv[1]);
+    TU_CHECK(drone_conn * 20u < chaos_conn, "DRONE's route changes %u, CHAOTIC's %u", (unsigned)drone_conn,
+             (unsigned)chaos_conn);
+    printf("EVOLVE moves: an empty patch, every profile, 50 and 100 %%: cords made and moved (300 runs); every cord held: "
+           "untouched, one of its own; RHYTHMIC: every cord through its levels, none shrunk; DRONE: 160 runs never still, "
+           "motion at 50 %% %u of %u at 100 %%, route changes %u (CHAOTIC %u); ORGANIC at 50 %% %u of %u\n",
+           (unsigned)drone_mv[0], (unsigned)drone_mv[1], (unsigned)drone_conn, (unsigned)chaos_conn, (unsigned)org_mv[0],
+           (unsigned)org_mv[1]);
+}
+
 int main(void)
 {
     t_zero_and_seed();
     t_valid_and_capacity();
     t_profiles();
     t_details();
+    t_evolve_moves();
     if (tu_fail) { printf("rpatch test FAILED\n"); return 1; }
     printf("rpatch test ok\n");
     return 0;

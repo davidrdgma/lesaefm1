@@ -67,7 +67,8 @@ uint32_t    easel_rp_generate(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, 
 uint32_t    easel_rp_mutate(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, uint32_t intensity,
                             const easel_rp_act_t *act, uint32_t keep);   /* a part changed, the rest as it was */
 uint32_t    easel_rp_evolve(easel_rp_t *r, easel_pr_cord_t *c, uint32_t prof, uint32_t intensity,
-                            const easel_rp_act_t *act, uint32_t keep);   /* one event of EVOLVE */
+                            const easel_rp_act_t *act, uint32_t keep);   /* one event of EVOLVE (fewer cords it may
+                                                                          * move than the profile's fewest: one made) */
 /* 1: every cord in range, no pair twice, no negative LPG drive, every destination within cap (prof < PROFILES: that
  * profile's caps; else the matrix's limits only) */
 int         easel_rp_valid(const easel_pr_cord_t *c, uint32_t prof);

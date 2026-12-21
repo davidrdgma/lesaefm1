@@ -1,0 +1,121 @@
+# LESAEFM1 RANDOM PATCH: EVOLVE never stands still where it can move (task 11, the FM-1's validation of 2e8ef3e:
+# DRONE static for over a minute at INTENSITY 100 %, RATE 8; ORGANIC and RHYTHMIC barely moving below 100 %).
+# The page as easel_rpatch.txt (EDIT, SELECT: page 20; ALGO 0 ORGANIC, 1 RHYTHMIC, 2 CHAOTIC, 3 DRONE, 4 NOISE;
+# K1 up GENERATE; K2 INTENSITY; K3 down CLEAR (a second turn); K4 EVOLVE, up: on and faster, down: off).
+# rp_steps_since: glide steps written to the table since "mark" (the patch heard moving); rp_cords: cords in use.
+rp_seed 4711
+wait 600
+tap EDIT
+spin SELECT 1
+wait 30
+expect page 20
+expect rp_cords 0
+
+# 1. INTENSITY 0 is still no mutation: an empty patch, DRONE, EVOLVE at rate 8 for 10 s: events, no cord
+spin ALGO 3
+wait 30
+expect rp_prof 3
+spin K2 -50
+wait 30
+expect rp_int 0
+spin K4 6
+wait 30
+expect rp_evolving 1
+expect rp_rate 8
+mark
+wait 10000
+expect rp_events_since >4
+expect rp_changes 0
+expect rp_cords 0
+expect rp_steps_since 0
+spin K4 -1
+wait 30
+expect rp_evolving 0
+
+# 2. the report: an empty patch, DRONE, 100 %, rate 8, a minute. Before: every event changed nothing (no cord to
+#    move, none made). Now: its fewest cords made (from 0, its long glide), then walking, slowly; never pitch
+spin K2 100
+wait 30
+expect rp_int 100
+spin K4 1
+wait 30
+expect rp_evolving 1
+expect rp_rate 8
+mark
+wait 30000
+expect rp_cords >0
+expect rp_steps_since >50
+mark
+wait 30000
+expect rp_cords >1
+expect rp_cords <6
+expect rp_steps_since >20
+expect rp_valid 1
+expect rp_valid_prof 1
+shot rp_evolve_drone_empty.png
+spin K4 -1
+wait 30
+expect rp_evolving 0
+
+# 3. DRONE generated at 50 %, rate 8: moving the whole minute (each half), slowly (far fewer steps than NOISE's)
+spin K2 -50
+wait 30
+expect rp_int 50
+spin K1 1
+wait 15000
+expect rp_moving 0
+spin K4 1
+wait 30
+expect rp_evolving 1
+mark
+wait 30000
+expect rp_steps_since >20
+mark
+wait 30000
+expect rp_steps_since >20
+expect rp_steps_since <1500
+expect rp_valid_prof 1
+spin K4 -1
+wait 30
+
+# 4. CLEAR, then ORGANIC at 50 %, rate 8: cords made and walking (before: nothing, ever)
+spin K3 -1
+spin K3 -1
+wait 3000
+expect rp_cords 0
+spin ALGO -3
+wait 30
+expect rp_prof 0
+spin K4 1
+wait 30
+expect rp_evolving 1
+mark
+wait 30000
+expect rp_cords >0
+expect rp_steps_since >10
+expect rp_valid_prof 1
+spin K4 -1
+wait 30
+
+# 5. RHYTHMIC generated at 50 %, rate 8, no beat playing (the clock's events): the patch moving all along (each cord
+#    through its accents: core/tests/test_rpatch.c, t_evolve_moves; before, most held a single level)
+spin ALGO 1
+wait 30
+expect rp_prof 1
+spin K1 1
+wait 3000
+expect rp_moving 0
+spin K4 1
+wait 30
+expect rp_evolving 1
+wait 3000
+mark
+wait 20000
+expect rp_steps_since >300
+mark
+wait 20000
+expect rp_steps_since >300
+expect rp_valid_prof 1
+spin K4 -1
+wait 30
+expect rp_evolving 0

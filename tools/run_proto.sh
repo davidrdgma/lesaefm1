@@ -86,7 +86,7 @@ SCRIPTS="easel_basic easel_keys easel_mod easel_lpg easel_lpg_demo easel_mix eas
          easel_va_audio_on easel_va_audio_off easel_nav easel_preset_ui easel_pattern easel_pattern_mix easel_pattern_midi
          easel_pattern_demo easel_pattern_edge easel_pf_visual
          easel_factory easel_factory_demo easel_arp easel_upgrade easel_controls
-         easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_demo
+         easel_art easel_ba_audio_on easel_ba_audio_off easel_rpatch easel_rpatch_evolve easel_rpatch_demo
          easel_rpatch_view easel_rpview_audio_switch easel_rpview_audio_still
          easel_clock easel_clock_migrate easel_clkmig_audio easel_clkleg_audio
          easel_pbank easel_library easel_plink easel_lib_migrate"
