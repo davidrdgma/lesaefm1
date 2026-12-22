@@ -1,6 +1,6 @@
 # The source of a LESAEFM1 firmware
 
-Every LESAEFM1 firmware package (`.fwsc`) is built from public source. Whoever distributes a package must make this
+Every LESAEFM1 firmware package (`.fwsc`) is built from source available to its recipients. The repository is private during the beta. Whoever distributes a package must make this
 source available with it, as the MPL-2.0 (section 3.2) and the GUST Font License (LPPL section 7, for the "LESAE
 Sans" tables) require.
 
@@ -8,7 +8,7 @@ A package corresponds to exactly three trees:
 
 | Tree | Where | Version |
 | --- | --- | --- |
-| LESAEFM1 | the `lesaefm1` repository (URL: to be filled in when it is published) | the commit or tag named in the release notes |
+| LESAEFM1 | <https://github.com/davidrdgma/lesaefm1> | the commit or tag named in the release notes |
 | fm1-base | <https://github.com/charlesvestal/fm1-base> | `c191340ae6b302e0eb8bd5645d76b09b946ba83e` |
 | felucca-bsp | <https://github.com/hugelton/felucca-bsp> (fm1-base's `bsp/` submodule) | `34a15b91507691be3cec026fb39f41b902e8379a` |
 

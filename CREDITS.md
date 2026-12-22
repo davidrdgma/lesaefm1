@@ -1,7 +1,7 @@
 # Credits
 
 **LESAEFM1**: the synthesis engine (`core/`), the instrument (`app/`) and its tests: the LESAEFM1 maintainer
-(name to be confirmed before the first public release). MPL-2.0.
+(LESAEFM1 Developer). MPL-2.0.
 
 Built on:
 

@@ -15,11 +15,11 @@ companion = true               # the companion services: the saved settings as a
 # the site (tools/make_site.py, tools/publish_site.sh)
 title = "LESAEFM1"             # the name the hubs and the installer show (else it would be usb_manufacturer's)
 tagline = "An open-source West Coast synthesis firmware."
-# repo = "https://..."         # TO FILL IN when the repository is published (lesaefm1): a --release build needs it
+repo = "https://github.com/davidrdgma/lesaefm1"
 licence = "MPL-2.0"
 credits = "Built on fm1-base (Charles Vestal and contributors) and felucca-bsp (Leo Kuroshita, Hügelton Instruments)."
 # firmware.json, for firmware hubs (docs/FIRMWARE-JSON.md): the build writes it from these and the keys above
-# author = "..."               # TO FILL IN: the maintainer's name as it should appear (a --release build needs it)
+author = "LESAEFM1 Developer"
 description = "LESAEFM1 is an independent, open-source West Coast synthesis firmware for the FM1: a complex oscillator with wavefolding, FM and AM, an envelope, dual low pass gates, a pulser, a source of uncertainty, a five-stage voltage sequencer, a pattern sequencer, an arpeggiator with a master clock, a virtual patch field with RANDOM PATCH, MUTATE and EVOLVE, a spring reverb, Voltage Art, and 32 factory presets. Immediate to play, deep in sound, free to experiment. Beta."
 tags = ["synth", "sequencer", "generative", "experimental"]   # from the list in docs/FIRMWARE-JSON.md
 # install = "https://..."      # TO FILL IN: the page that installs it (a --release build needs it)
