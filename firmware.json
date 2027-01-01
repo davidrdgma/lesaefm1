@@ -2,15 +2,18 @@
   "schema": 1,
   "id": "lesaefm1",
   "name": "LESAEFM1",
+  "author": "LESAEFM1 Developer",
   "license": "MPL-2.0",
   "tagline": "An open-source West Coast synthesis firmware.",
   "description": "LESAEFM1 is an independent, open-source West Coast synthesis firmware for the FM1: a complex oscillator with wavefolding, FM and AM, an envelope, dual low pass gates, a pulser, a source of uncertainty, a five-stage voltage sequencer, a pattern sequencer, an arpeggiator with a master clock, a virtual patch field with RANDOM PATCH, MUTATE and EVOLVE, a spring reverb, Voltage Art, and 32 factory presets. Immediate to play, deep in sound, free to experiment. Beta.",
   "tags": ["synth", "sequencer", "generative", "experimental"],
+  "install": "https://github.com/davidrdgma/lesaefm1/releases",
+  "source": "https://github.com/davidrdgma/lesaefm1",
   "screenshot": "docs/img/lesaefm1.png",
   "hardware": {
     "models": ["FM-1"],
     "flash": ["856014", "B36014"],
-    "features": ["bluetooth-midi", "bluetooth-midi-devices", "usb-audio-in", "usb-audio-out", "velocity", "pressure", "screen-reader", "companion"]
+    "features": ["usb-audio-in", "usb-audio-out", "velocity", "pressure", "screen-reader", "companion"]
   },
   "credits": "Built on fm1-base (Charles Vestal and contributors) and felucca-bsp (Leo Kuroshita, Hügelton Instruments)."
 }

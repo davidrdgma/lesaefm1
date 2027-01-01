@@ -8,7 +8,7 @@ where a statement rests on another project's documentation rather than on a lice
 
 | Component | Licence | Where | Notes |
 | --- | --- | --- | --- |
-| LESAEFM1's own code (`app/`, `core/`) | MPL-2.0 (`LICENSE`) | this repository | SPDX header in each file; copyright holder to be confirmed (NOTICE) |
+| LESAEFM1's own code (`app/`, `core/`) | MPL-2.0 (`LICENSE`) | this repository | SPDX header in each file; copyright holder as identified in NOTICE |
 | fm1-base platform code (`device/`, `lib/`, `include/`, the parts the build compiles) | MPL-2.0 | fm1-base c191340 | origin of each part and the permissions that made it MPL-2.0: fm1-base `LICENSING.md` |
 | felucca-bsp (board support, update loader `loader/ota.bin`) | MPL-2.0 | fm1-base `bsp/` (34a15b9) | its `NOTICE` names the contributors and agreements |
 | "LESAE Sans" bitmap tables (`app/easel_font.h`) | GUST Font License (LPPL 1.3c instance) | this repository | Derived Work of TeX Gyre Heros 2.004; obligations met as `fonts/NOTICE.md` describes |
@@ -34,7 +34,6 @@ for this inventory to hold.
 | What | Licence | Notes |
 | --- | --- | --- |
 | `fonts/tex-gyre-heros/` (the unmodified fonts) | GUST Font License | kept so the Derived Work's source travels with it (LPPL 6d) |
-| `voltage_art_refs/` | the project's own drawings (matplotlib output) | concept references for Voltage Art; they still show the former name "EASEL" (see the release notes) |
 | `app/tests/fixtures/*.img.gz` | the project's own | flash images made by earlier builds of this firmware's simulator, for the migration tests |
 
 ## Promotional material (outside the repository)

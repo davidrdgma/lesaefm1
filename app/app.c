@@ -7952,7 +7952,7 @@ static void ex_box(uint32_t now, int all)
     scr.n_box++;
 }
 
-/* VOLTAGE ART: the instrument as a picture while the hands are off the panel (voltage_art_refs/: the four designs, in
+/* VOLTAGE ART: the instrument as a picture while the hands are off the panel (original concept sketches: the four designs, in
  * the panel's colours). Over the page, not instead of it: `page` stays what it was, every key, button and knob keeps
  * doing what it does there (the note plays, the knob moves its value) and, as it does, VOLTAGE ART goes and the page
  * comes back whole. Up after VA_IDLE_MS with no key, pressure, button or encoder (MIDI in is not the hands) and none

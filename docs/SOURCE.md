@@ -24,7 +24,7 @@ SDK version fm1-base's build pins by SHA-256 (`tools/build.py`, AC79NN_SDK_V1.2.
     cd lesaefm1
     python3 ~/fm1-base/tools/build.py app --no-ble  # -> app/build/lesaefm1-usb.fwsc (USB only)
 
-A release build adds `--release X.Y` (see `docs/RELEASE.md` for what it still needs).
+Public beta v0.1 uses the USB-only build without --release to preserve the stable identity FM-1_773100. The version is recorded by the GitHub release tag.
 
 A release should ship, beside the package: `LICENSE`, `NOTICE`, `THIRD_PARTY.md`, `LICENSES/`,
 `fonts/tex-gyre-heros/GUST-FONT-LICENSE.txt` and `fonts/NOTICE.md`, and a pointer to this source.

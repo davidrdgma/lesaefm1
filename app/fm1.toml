@@ -22,6 +22,6 @@ credits = "Built on fm1-base (Charles Vestal and contributors) and felucca-bsp (
 author = "LESAEFM1 Developer"
 description = "LESAEFM1 is an independent, open-source West Coast synthesis firmware for the FM1: a complex oscillator with wavefolding, FM and AM, an envelope, dual low pass gates, a pulser, a source of uncertainty, a five-stage voltage sequencer, a pattern sequencer, an arpeggiator with a master clock, a virtual patch field with RANDOM PATCH, MUTATE and EVOLVE, a spring reverb, Voltage Art, and 32 factory presets. Immediate to play, deep in sound, free to experiment. Beta."
 tags = ["synth", "sequencer", "generative", "experimental"]   # from the list in docs/FIRMWARE-JSON.md
-# install = "https://..."      # TO FILL IN: the page that installs it (a --release build needs it)
+install = "https://github.com/davidrdgma/lesaefm1/releases"
 # site = "https://..."
 screenshot = "docs/img/lesaefm1.png"   # for the hubs' cards: a square PNG, 240 x 240: the simulator's own screen
